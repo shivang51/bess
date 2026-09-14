@@ -84,6 +84,9 @@ set(Header_Files
 
 	"include/bess_core/scene_driver.h"
 
+	"include/bess_core/scene_v2/scene_base.h"
+	"include/bess_core/scene_v2/components_scene.h"
+
 	"include/bess_core/asset_manager/asset_loader.h"
 	"include/bess_core/asset_manager/asset_manager.h"
 	"include/bess_core/asset_manager/asset_id.h"
@@ -167,6 +170,8 @@ set(Source_Files
 	"src/bess_core/scene/scene_ui/controls/toggle_btn_comp.cpp"
 	"src/bess_core/scene/scene_ui/controls/tree_node_comp.cpp"
 	"src/bess_core/scene_driver.cpp"
+	"src/bess_core/scene_v2/scene_base.cpp"
+	"src/bess_core/scene_v2/components_scene.cpp"
 	"src/bess_core/g_app_context.cpp"
 	
 	"src/bess_core/renderer/font.cpp"
