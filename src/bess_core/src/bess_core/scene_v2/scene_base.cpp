@@ -89,17 +89,30 @@ namespace Bess::Canvas {
             return false;
         }
 
-        // Remove children first if specified
-        if (removeChildren) {
-            auto nodeItr = m_sceneTree->uuidToNode.find(uuid);
-            if (nodeItr != m_sceneTree->uuidToNode.end()) {
-                std::vector<UUID> childIds;
-                childIds.reserve(nodeItr->second->children.size());
-                for (const auto &childNode : nodeItr->second->children) {
-                    childIds.push_back(childNode->entity->getId());
-                }
+        auto nodeItr = m_sceneTree->uuidToNode.find(uuid);
+        if (nodeItr != m_sceneTree->uuidToNode.end()) {
+            std::vector<UUID> childIds;
+            childIds.reserve(nodeItr->second->children.size());
+            for (const auto &childNode : nodeItr->second->children) {
+                childIds.push_back(childNode->entity->getId());
+            }
+
+            if (removeChildren) {
                 for (const auto &childId : childIds) {
                     removeEntity(childId, true);
+                }
+            } else {
+                const auto newParentId = entity->getParentId();
+                for (const auto &childId : childIds) {
+                    auto err = reparentEntity(childId, newParentId);
+                    if (err.hasError()) {
+                        BESS_WARN("[SceneState] Failed to reparent {} under "
+                                  "{} while removing {}: {}",
+                                  childId,
+                                  newParentId,
+                                  uuid,
+                                  err.msg);
+                    }
                 }
             }
         }
