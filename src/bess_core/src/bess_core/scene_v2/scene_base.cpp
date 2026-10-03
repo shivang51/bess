@@ -35,21 +35,33 @@ namespace Bess::Canvas {
         return m_entities.contains(uuid);
     }
 
-    bool ISceneState::addEntity(const std::shared_ptr<ISceneEntity> &entity) {
+    SceneStateError
+    ISceneState::addEntity(const std::shared_ptr<ISceneEntity> &entity) {
         if (!entity) {
             BESS_ERROR("Cannot add null entity to scene state");
-            return false;
+            return {
+                SceneStateError::Type::invalidEntity,
+                "Entity is null",
+            };
         }
 
-        BESS_ASSERT(m_sceneTree,
-                    "Scene tree is not initialized. Call init() first.");
+        if (!m_sceneTree) {
+            BESS_ERROR("Scene tree is null");
+            return {
+                SceneStateError::Type::unknown,
+                "Scene tree is null",
+            };
+        }
 
         const auto id = entity->getId();
         if (m_entities.contains(id)) {
             BESS_WARN("[SceneState] Entity with uuid {} already exists "
                       "in the scene. Skipping addEntity.",
                       (uint64_t)id);
-            return false;
+            return {
+                SceneStateError::Type::entityExists,
+                std::format("Entity {} already exists", id),
+            };
         }
 
         m_entities[id] = entity;
@@ -78,15 +90,16 @@ namespace Bess::Canvas {
 
         assignRuntimeId(id);
 
-        return true;
+        return SceneStateError::none();
     }
 
-    bool ISceneState::removeEntity(const UUID &uuid, bool removeChildren) {
+    SceneStateError ISceneState::removeEntity(const UUID &uuid,
+                                              bool removeChildren) {
         auto entity = getEntity(uuid);
         if (!entity) {
             BESS_WARN("[SceneState] Entity {} not found. Skipping removal.",
                       (uint64_t)uuid);
-            return false;
+            return SceneStateError::none();
         }
 
         auto nodeItr = m_sceneTree->uuidToNode.find(uuid);
@@ -153,7 +166,7 @@ namespace Bess::Canvas {
         m_rtIdToUuidMap.erase(rtId);
         m_uuidToRtIdMap.erase(uuid);
 
-        return true;
+        return SceneStateError::none();
     }
 
     void ISceneState::trashAll() {

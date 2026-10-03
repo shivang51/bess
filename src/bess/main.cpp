@@ -1,5 +1,7 @@
 #include "application.h"
 #include "args_parser.h"
+#include "bess_core/scene_v2/components_scene.h"
+#include "bess_core/scene_v2/scene_base.h"
 #include "crash_detail_helper.h"
 #include <filesystem>
 #include <iostream>
@@ -8,10 +10,41 @@ bool isValidStartDir();
 bool validateStartDir(char **argv);
 Bess::AppStartupFlags prepareFlags(const AppArgs &args);
 
+class TestEntity : public Bess::Canvas::ISceneEntity {};
+
 int main(int argc, char **argv) {
 
+    // Bess::Canvas::ComponentsScene scene;
+    // scene.init();
+    //
+    // auto ent1 = std::make_shared<TestEntity>();
+    // auto ent2 = std::make_shared<TestEntity>();
+    // auto ent3 = std::make_shared<TestEntity>();
+    // auto ent4 = std::make_shared<TestEntity>();
+    //
+    // auto err = scene.addEntity(ent1);
+    // err = scene.addEntity(ent2);
+    // err = scene.addEntity(ent3);
+    // err = scene.addEntity(ent4);
+    //
+    // auto state = scene.getSceneState();
+    // state->getSceneTree()->print();
+    //
+    // std::cout << "POST REPARENTING" << std::endl;
+    //
+    // state->reparentEntity(ent2->getId(), ent1->getId());
+    // state->reparentEntity(ent3->getId(), ent2->getId());
+    // state->reparentEntity(ent4->getId(), ent1->getId());
+    // state->getSceneTree()->print();
+    //
+    // state->removeEntity(ent2->getId());
+    // state->getSceneTree()->print();
+    //
+    // state->removeEntity(ent2->getId());
+    // state->getSceneTree()->print();
+
     if (!validateStartDir(argv)) {
-        std::cerr << "[-] Wrong working directory. Expected 'assets/' folder. "
+        std::cerr << "[-] Wrong working directory. Expected 'assets/' folder."
                      "Exiting."
                   << std::endl;
         return -1;

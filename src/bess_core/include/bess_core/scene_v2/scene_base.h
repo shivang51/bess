@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bess_core/scene/scene.h"
 #include "common/bess_api.h"
 
 #include "bess_core/scene/scene_draw_context.h"
@@ -54,18 +55,52 @@ namespace Bess::Canvas {
             roots.clear();
             uuidToNode.clear();
         }
+
+        void print() const {
+            for (const auto &node : roots) {
+                log_node(node);
+            }
+        }
+
+      private:
+        void log_node(const std::shared_ptr<STreeNode> &node,
+                      int level = 0) const {
+            if (!node)
+                return;
+
+            std::string indent;
+            for (int i = 0; i < level; i++) {
+                indent += "-";
+            }
+
+            if (!indent.empty()) {
+                indent += " ";
+            }
+
+            std::cout << indent << node->entity->getId() << std::endl;
+
+            for (const auto &node : node->children) {
+                log_node(node, level + 1);
+            }
+        }
     };
 
     struct BESS_API SceneStateError {
         enum class Type : uint8_t {
             none,
             entityNotFound,
+            entityExists,
             parentNotFound,
             invalidReparenting,
+            invalidEntity,
             unknown
         } type = Type::none;
 
         std::string msg;
+
+        static SceneStateError none() {
+            return {Type::none, ""};
+        }
 
         bool hasError() const {
             return type != Type::none;
@@ -77,6 +112,10 @@ namespace Bess::Canvas {
 
         bool operator!=(const SceneStateError &other) const {
             return !(*this == other);
+        }
+
+        bool operator!() const {
+            return !hasError();
         }
     };
 
@@ -95,19 +134,21 @@ namespace Bess::Canvas {
 
         std::shared_ptr<ISceneEntity> getEntity(const UUID &uuid) const;
         bool hasEntity(const UUID &uuid) const;
-        bool addEntity(const std::shared_ptr<ISceneEntity> &entity);
-        bool removeEntity(const UUID &uuid, bool removeChildren = true);
+        SceneStateError addEntity(const std::shared_ptr<ISceneEntity> &entity);
+        SceneStateError removeEntity(const UUID &uuid,
+                                     bool removeChildren = true);
 
         MAKE_GETTER(std::shared_ptr<SceneTree>, SceneTree, m_sceneTree)
-
-      private:
-        void trashAll();
 
         // Reparent an entity to a new parent. Returns a SceneStateError if the
         // operation fails. Updates in the scene tree and entity's parent ID if
         // successful.
         SceneStateError reparentEntity(const UUID &entityId,
                                        const UUID &newParentId);
+
+      private:
+        void trashAll();
+
         void resetSceneTree();
         uint32_t getAvailRuntimeId();
         uint32_t assignRuntimeId(const UUID &uuid);
@@ -144,9 +185,14 @@ namespace Bess::Canvas {
         virtual void postDestroy();
 
         virtual void update(TimeMs ts) = 0;
-        virtual void draw(SceneDrawContext &ctx) = 0;
+        virtual void draw(View2D &view) = 0;
 
         virtual void clear();
+
+        virtual SceneStateError
+        addEntity(const std::shared_ptr<ISceneEntity> &entity) {
+            return m_sceneState->addEntity(entity);
+        }
 
         MAKE_GETTER_SETTER(std::shared_ptr<ISceneState>,
                            SceneState,

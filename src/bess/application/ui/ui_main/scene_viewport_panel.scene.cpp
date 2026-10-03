@@ -284,11 +284,13 @@ namespace Bess::UI {
                              ->getSubSystem<SimEngine::SimulationEngine>(),
         };
 
-        m_attachedScene->draw(view);
+        // m_attachedScene->draw(view);
+        //
+        // if (m_attachedScene->getIsFirstFrame()) {
+        //     m_attachedScene->setIsFirstFrame(false);
+        // }
 
-        if (m_attachedScene->getIsFirstFrame()) {
-            m_attachedScene->setIsFirstFrame(false);
-        }
+        m_attachedSceneV2->draw(view);
     }
 
     void SceneViewportPanel::updatePickingIds(bool mouseMoved) {

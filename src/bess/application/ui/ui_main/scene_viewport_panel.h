@@ -3,6 +3,7 @@
 #include "bess_core/renderer/texture.h"
 #include "bess_core/scene/scene.h"
 #include "bess_core/scene/scene_ui/layout.h"
+#include "bess_core/scene_v2/scene_base.h"
 #include "bess_core/viewport.h"
 #include "common/bess_api.h"
 #include "common/bess_uuid.h"
@@ -119,6 +120,7 @@ namespace Bess::UI {
         bool m_isResized = false;
         UUID m_nextSceneId = UUID::null;
         std::shared_ptr<Canvas::Scene> m_attachedScene;
+        std::shared_ptr<Canvas::ISceneBase> m_attachedSceneV2;
         std::shared_ptr<Core::Renderer::ITexture> m_sceneTexture = nullptr;
         std::shared_ptr<Core::Renderer::ITexture> m_pickingTexture = nullptr;
         std::shared_ptr<Camera> m_camera = nullptr;

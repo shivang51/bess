@@ -24,6 +24,32 @@ namespace Bess::Canvas {
         Core::Renderer::TextureHandle pickingRenderTarget;
         std::shared_ptr<Core::Viewport::ViewportContext> viewportCtx;
         std::shared_ptr<SimEngine::SimulationEngine> simEngine;
+
+        void beginFrame(Core::Renderer::Color clearColor) const {
+            BESS_ASSERT(viewportCtx,
+                        "Viewport context is required to draw the scene");
+            BESS_ASSERT(camera, "Camera is required to draw the scene");
+            BESS_ASSERT(renderer, "Renderer is required to draw the scene");
+            BESS_ASSERT(drawRenderTarget,
+                        "Draw render target is required to draw the scene");
+            BESS_ASSERT(pickingRenderTarget,
+                        "Picking render target is required to draw the scene");
+
+            const auto &extent = viewportCtx->transform.size;
+            renderer->beginFrame({
+                .extent = {(uint32_t)extent.x, (uint32_t)extent.y},
+                .clearColor = clearColor,
+                .shouldClear = true,
+                .targetTexture = drawRenderTarget,
+                .pickingTexture = pickingRenderTarget,
+                .cameraTransform = glm::value_ptr(camera->getTransform()),
+            });
+        }
+
+        void endFrame() const {
+            BESS_ASSERT(renderer, "Renderer is required to draw the scene");
+            renderer->endFrame();
+        }
     };
 
     struct BESS_API ViewportUpdateContext {
