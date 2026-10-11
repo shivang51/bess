@@ -3,11 +3,11 @@
 #include "bess_core/scene/scene.h"
 #include "common/bess_api.h"
 
-#include "bess_core/scene/scene_draw_context.h"
 #include "bess_core/scene/scene_state/components/scene_component_types.h"
 #include "common/bess_uuid.h"
 #include "common/class_helpers.h"
 #include "common/types.h"
+#include "entt/entt.hpp"
 #include <memory>
 #include <stack>
 
@@ -32,7 +32,7 @@ namespace Bess::Canvas {
         Transform m_transform;
     };
 
-    typedef uint32_t SEntRuntimeId;
+    typedef entt::entity SEntRuntimeId;
 
     struct BESS_API STreeNode {
         std::shared_ptr<ISceneEntity> entity;
@@ -132,6 +132,11 @@ namespace Bess::Canvas {
         virtual void destroy();
         virtual void clear();
 
+        // temporary will hide latter
+        entt::registry &getRegistry() {
+            return m_registry;
+        }
+
         std::shared_ptr<ISceneEntity> getEntity(const UUID &uuid) const;
         bool hasEntity(const UUID &uuid) const;
         SceneStateError addEntity(const std::shared_ptr<ISceneEntity> &entity);
@@ -162,7 +167,9 @@ namespace Bess::Canvas {
         HashMap<UUID, SEntRuntimeId> m_uuidToRtIdMap;
         std::stack<SEntRuntimeId> m_freeRuntimeIds;
 
-        SEntRuntimeId m_nextRTId = 1;
+        entt::registry m_registry;
+
+        SEntRuntimeId m_nextRTId = SEntRuntimeId{0};
     };
 
     class BESS_API ISceneBase {

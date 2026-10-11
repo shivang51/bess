@@ -179,7 +179,7 @@ namespace Bess::Canvas {
         if (m_sceneTree) {
             m_sceneTree->clear();
         }
-        m_nextRTId = 1; // Reset next runtime ID
+        m_nextRTId = SEntRuntimeId(0); // Reset next runtime ID
     }
 
     SceneStateError ISceneState::reparentEntity(const UUID &entityId,
@@ -301,16 +301,20 @@ namespace Bess::Canvas {
     }
 
     uint32_t ISceneState::getAvailRuntimeId() {
-        if (!m_freeRuntimeIds.empty()) {
-            SEntRuntimeId id = m_freeRuntimeIds.top();
-            m_freeRuntimeIds.pop();
-            return id;
-        }
-
-        return m_nextRTId++;
+        BESS_ASSERT(false,
+                    "getAvailRuntimeId() should not be called in this context");
+        // if (!m_freeRuntimeIds.empty()) {
+        //     SEntRuntimeId id = m_freeRuntimeIds.top();
+        //     m_freeRuntimeIds.pop();
+        //     return id;
+        // }
+        //
+        // return m_nextRTId++;
     }
 
     uint32_t ISceneState::assignRuntimeId(const UUID &uuid) {
+        BESS_ASSERT(false,
+                    "assignRuntimeId() should not be called in this context");
         auto entity = getEntity(uuid);
         if (!entity) {
             BESS_ERROR("Entity {} not found for runtime ID assignment", uuid);
@@ -321,11 +325,13 @@ namespace Bess::Canvas {
             return 0; // Already assigned
         }
 
-        SEntRuntimeId newRuntimeId = getAvailRuntimeId();
-        m_rtIdToUuidMap[newRuntimeId] = entity->getId();
-        m_uuidToRtIdMap[entity->getId()] = newRuntimeId;
+        return 0;
 
-        return newRuntimeId;
+        // SEntRuntimeId newRuntimeId = getAvailRuntimeId();
+        // m_rtIdToUuidMap[newRuntimeId] = entity->getId();
+        // m_uuidToRtIdMap[entity->getId()] = newRuntimeId;
+        //
+        // return newRuntimeId;
     }
 
     void ISceneBase::preInit() {
