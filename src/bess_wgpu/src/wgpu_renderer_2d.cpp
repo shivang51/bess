@@ -2549,9 +2549,17 @@ namespace Bess::Wgpu {
                 m_impl->transparentPrimitiveBatch.push(0, submitOrder, scissor),
                 props);
         } else {
-            makeCircleInstanceInPlace(
-                m_impl->opaquePrimitiveBatch.push(0, submitOrder, scissor),
-                props);
+            // Solid fill writes depth. The antialiased fringe is a second
+            // draw so it blends with whatever is already behind it.
+            auto &interior =
+                m_impl->opaquePrimitiveBatch.push(0, submitOrder, scissor);
+            makeCircleInstanceInPlace(interior, props);
+            interior.primitiveData[2] = 1.f;
+
+            auto &fringe =
+                m_impl->transparentPrimitiveBatch.push(0, submitOrder, scissor);
+            makeCircleInstanceInPlace(fringe, props);
+            fringe.primitiveData[2] = 2.f;
         }
         m_impl->stats.quadCount = m_impl->quadStatsCount();
     }
