@@ -49,6 +49,7 @@ namespace Bess::UI {
     void SceneViewportPanel::updateScene(TimeMs ts) {
         (void)ts;
         if (!m_attachedScene || !m_camera) {
+            BESS_WARN("No scene or camera attached to the viewport panel");
             return;
         }
 
@@ -74,8 +75,7 @@ namespace Bess::UI {
             m_viewportCtx->pickingReadbackRequest.active ||
             m_pendingSelectionReadback.active;
 
-        if (m_pickingTexture && shouldProcessPicking &&
-            !m_attachedScene->getIsFirstFrame() && !inpCtx.isDragging) {
+        if (m_pickingTexture && shouldProcessPicking && !inpCtx.isDragging) {
             updatePickingIds(mouseMoved && m_isViewportHovered);
         }
 

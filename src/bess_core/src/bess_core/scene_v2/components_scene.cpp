@@ -1,7 +1,9 @@
 #include "bess_core/scene_v2/components_scene.h"
+#include "bess_core/scene/scene_event_builder.h"
 #include "bess_core/scene/scene_state/components/scene_component_types.h"
 #include "bess_core/scene_v2/scene_base.h"
 #include "bess_core/settings/viewport_theme.h"
+#include "bess_core/sub_systems/input_sub_system.h"
 #include "common/bess_uuid.h"
 #include "common/types.h"
 #include "entt/fwd.hpp"
@@ -144,6 +146,10 @@ namespace Bess::Canvas {
                     .size = transform.scale,
                     .zIndex = parentPos.z + transform.position.z,
                     .color = ViewportTheme::colors.componentBG,
+                    .id =
+                        PickingId{
+                            .runtimeId = (uint32_t)entity,
+                        },
                 });
             } else if (reg.all_of<Entt::Port>(entity)) {
                 view.renderer->drawCircle({
@@ -151,10 +157,15 @@ namespace Bess::Canvas {
                     .radius = transform.scale.x,
                     .zIndex = parentPos.z + transform.position.z,
                     .color = ViewportTheme::colors.stateLow,
+                    .id =
+                        PickingId{
+                            .runtimeId = (uint32_t)entity,
+                        },
                 });
             }
 
             const auto &children = reg.try_get<Entt::Children>(entity);
+
             if (children) {
                 for (const auto &child : children->children) {
                     drawEntity(
@@ -175,11 +186,14 @@ namespace Bess::Canvas {
     } // namespace
 
     void ComponentsScene::init() {
-        m_sceneState = std::make_shared<ISceneState>();
-        m_sceneState->init();
+        if (!m_sceneState) {
+            m_sceneState = std::make_shared<ISceneState>();
+            m_sceneState->init();
+        }
 
         auto &reg = m_sceneState->getRegistry();
         auto ent = reg.create();
+
         auto &childrenComp = reg.emplace<Entt::Children>(ent);
         childrenComp.children.reserve(4);
         auto &children = childrenComp.children;
@@ -252,6 +266,13 @@ namespace Bess::Canvas {
         view.beginFrame(ViewportTheme::colors.background);
 
         drawReg(m_sceneState->getRegistry(), view);
+
+        view.renderer->drawFont(
+            std::format("{}", view.viewportCtx->inputCtx.pickingId.runtimeId),
+            {
+                .position = glm::vec3(-100.f, -100.f, 2.f),
+                .color = ViewportTheme::colors.text,
+            });
 
         view.endFrame();
     }

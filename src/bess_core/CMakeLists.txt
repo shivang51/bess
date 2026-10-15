@@ -86,6 +86,7 @@ set(Header_Files
 
 	"include/bess_core/scene_v2/scene_base.h"
 	"include/bess_core/scene_v2/components_scene.h"
+	"include/bess_core/viewport_client/viewport_client.h"
 
 	"include/bess_core/asset_manager/asset_loader.h"
 	"include/bess_core/asset_manager/asset_manager.h"
@@ -189,6 +190,7 @@ set(Source_Files
 	"src/bess_core/sub_systems/input_sub_system.cpp"
 	
 	"src/bess_core/scene/scene_ui/layout.cpp"
+	"src/bess_core/viewport_client/viewport_client.cpp"
 )
 
 source_group("src" FILES ${Source_Files})

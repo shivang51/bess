@@ -110,13 +110,13 @@ namespace Bess::Canvas {
             return;
         }
 
-        m_sceneLayers.push_back(std::make_unique<GridLayer>());
-        m_sceneLayers.push_back(std::make_unique<ComponentsLayer>());
-        m_sceneLayers.push_back(std::make_unique<HoverLayer>());
-        m_sceneLayers.push_back(std::make_unique<OverlayLayer>());
+        // m_sceneLayers.push_back(std::make_unique<GridLayer>());
+        // m_sceneLayers.push_back(std::make_unique<ComponentsLayer>());
+        // m_sceneLayers.push_back(std::make_unique<HoverLayer>());
+        // m_sceneLayers.push_back(std::make_unique<OverlayLayer>());
         m_sceneLayers.push_back(std::make_unique<InteractionLayer>());
-        m_sceneLayers.push_back(std::make_unique<UIComponentsLayer>());
-        m_sceneLayers.push_back(std::make_unique<SceneWidgetsLayer>());
+        // m_sceneLayers.push_back(std::make_unique<UIComponentsLayer>());
+        // m_sceneLayers.push_back(std::make_unique<SceneWidgetsLayer>());
 
         // auto screenOverlayLayer =
         // std::make_unique<ScreenSpaceOverlayLayer>();
@@ -208,9 +208,9 @@ namespace Bess::Canvas {
         auto updateCtx = makeVpUpdateContext(
             m_state, ctx.camera, ctx.viewportCtx, ctx.renderer);
 
-        for (auto &layer : m_sceneLayers) {
-            layer->viewportUpdate(ts, updateCtx);
-        }
+        // for (auto &layer : m_sceneLayers) {
+        //     layer->viewportUpdate(ts, updateCtx);
+        // }
     }
 
     void Scene::draw(const View2D &view) {

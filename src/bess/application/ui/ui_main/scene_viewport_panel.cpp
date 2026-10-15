@@ -54,6 +54,11 @@ namespace Bess::UI {
 
         m_flags |=
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+
+        m_client.init();
+
+        // temp
+        m_client.attachScene(m_attachedSceneV2);
     }
 
     void SceneViewportPanel::update(TimeMs ts) {
@@ -126,6 +131,8 @@ namespace Bess::UI {
         };
 
         if (!sceneDriver->getIsPaused()) {
+            m_client.update(ts, ctx);
+            // FIX ME: Move this to client
             m_attachedScene->viewportUpdate(ts, ctx);
             updateScene(ts);
         }

@@ -5,6 +5,7 @@
 #include "bess_core/scene/scene_ui/layout.h"
 #include "bess_core/scene_v2/scene_base.h"
 #include "bess_core/viewport.h"
+#include "bess_core/viewport_client/viewport_client.h"
 #include "common/bess_api.h"
 #include "common/bess_uuid.h"
 #include "common/class_helpers.h"
@@ -128,5 +129,6 @@ namespace Bess::UI {
         std::shared_ptr<Core::Viewport::ViewportContext> m_viewportCtx;
         PendingPickingReadback m_pendingSelectionReadback;
         std::vector<const Canvas::SceneState *> m_rootToSceneStatePtrs;
+        Core::ViewportClient m_client;
     };
 } // namespace Bess::UI
