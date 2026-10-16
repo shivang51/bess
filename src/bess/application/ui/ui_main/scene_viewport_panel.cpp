@@ -133,9 +133,18 @@ namespace Bess::UI {
         if (!sceneDriver->getIsPaused()) {
             m_client.update(ts, ctx);
             const auto &mousePos = m_viewportCtx->inputCtx.mousePos;
-            ctx.renderer->requestPickingId(m_pickingTexture->getHandle(),
-                                           static_cast<uint32_t>(mousePos.x),
-                                           static_cast<uint32_t>(mousePos.y));
+            const auto &viewportSize = m_viewportCtx->transform.size;
+
+            if (mousePos.x < 0.f || mousePos.y < 0.f ||
+                mousePos.x >= static_cast<float>(viewportSize.x) ||
+                mousePos.y >= static_cast<float>(viewportSize.y)) {
+                m_viewportCtx->inputCtx.pickingId = PickingId::invalid();
+            } else {
+                ctx.renderer->requestPickingId(
+                    m_pickingTexture->getHandle(),
+                    static_cast<uint32_t>(mousePos.x),
+                    static_cast<uint32_t>(mousePos.y));
+            }
         }
 
         if (m_nextSceneId != UUID::null) {

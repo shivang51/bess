@@ -51,11 +51,13 @@ namespace Bess::Core {
         Core::Renderer::PickingReadbackResult pickingResult;
         if (ctx.renderer->tryGetPickingIds(pickingResult) &&
             !pickingResult.empty()) {
-            BESS_TRACE("Picking result: {}",
-                       pickingResult.ids.front().runtimeId);
             viewportCtx->inputCtx.pickingId = pickingResult.firstOrInvalid();
         }
 
         const auto &pickingId = viewportCtx->inputCtx.pickingId;
+
+        if (pickingId.isValid()) {
+            BESS_TRACE("Picking result: {}", pickingId.runtimeId);
+        }
     }
 } // namespace Bess::Core
