@@ -1,6 +1,8 @@
 #include "bess_core/viewport_client/viewport_client.h"
 #include "bess_core/scene/scene.h"
+#include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/sub_systems/input_sub_system.h"
+#include "entt/entity/fwd.hpp"
 
 namespace Bess::Core {
     void ViewportClient::init() {
@@ -56,8 +58,32 @@ namespace Bess::Core {
 
         const auto &pickingId = viewportCtx->inputCtx.pickingId;
 
+        auto &reg = m_attachedScene->getSceneState()->getRegistry();
+        reg.clear<Canvas::EnttComp::EntityHovered>();
+        reg.clear<Canvas::EnttComp::ParentHovered>();
+
         if (pickingId.isValid()) {
-            BESS_TRACE("Picking result: {}", pickingId.runtimeId);
+
+            BESS_TRACE("Hovered Entity result: {}", pickingId.runtimeId);
+
+            const auto entity = (entt::entity)pickingId.runtimeId;
+
+            if (reg.valid(entity)) {
+                auto &comp =
+                    reg.emplace_or_replace<Canvas::EnttComp::EntityHovered>(
+                        entity);
+
+                if (reg.all_of<Canvas::EnttComp::Parent>(entity)) {
+                    const auto &parent =
+                        reg.get<Canvas::EnttComp::Parent>(entity);
+                    if (reg.valid(parent.entId)) {
+                        reg.emplace_or_replace<Canvas::EnttComp::ParentHovered>(
+                            parent.entId, entity);
+                    }
+                }
+            } else {
+                BESS_WARN("Invalid Entity {}", pickingId.runtimeId);
+            }
         }
     }
 } // namespace Bess::Core
