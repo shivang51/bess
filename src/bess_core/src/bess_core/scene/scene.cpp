@@ -433,6 +433,7 @@ namespace Bess::Canvas {
 
         bool wasHandled = false;
         bool wasConsumed = false;
+
         for (auto &layer : std::ranges::reverse_view(m_sceneLayers)) {
             if (wasConsumed && !layer->shouldReceiveConsumedEvent(evt)) {
                 continue;

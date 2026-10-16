@@ -132,9 +132,10 @@ namespace Bess::UI {
 
         if (!sceneDriver->getIsPaused()) {
             m_client.update(ts, ctx);
-            // FIX ME: Move this to client
-            m_attachedScene->viewportUpdate(ts, ctx);
-            updateScene(ts);
+            const auto &mousePos = m_viewportCtx->inputCtx.mousePos;
+            ctx.renderer->requestPickingId(m_pickingTexture->getHandle(),
+                                           static_cast<uint32_t>(mousePos.x),
+                                           static_cast<uint32_t>(mousePos.y));
         }
 
         if (m_nextSceneId != UUID::null) {

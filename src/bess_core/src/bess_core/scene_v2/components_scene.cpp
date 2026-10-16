@@ -1,9 +1,7 @@
 #include "bess_core/scene_v2/components_scene.h"
-#include "bess_core/scene/scene_event_builder.h"
 #include "bess_core/scene/scene_state/components/scene_component_types.h"
 #include "bess_core/scene_v2/scene_base.h"
 #include "bess_core/settings/viewport_theme.h"
-#include "bess_core/sub_systems/input_sub_system.h"
 #include "common/bess_uuid.h"
 #include "common/types.h"
 #include "entt/fwd.hpp"
@@ -14,8 +12,6 @@ namespace Bess::Canvas {
 #define INP_SLOT_TAG "i_slot"
 #define OUT_SLOT_TAG "o_slot"
 #define COMP_TAG "comp"
-
-        class TestEntity : public Bess::Canvas::ISceneEntity {};
 
         inline float getYOff(bool reset = false) {
             static float yOff = 0.f;

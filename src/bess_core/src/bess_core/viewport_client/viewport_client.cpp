@@ -45,60 +45,17 @@ namespace Bess::Core {
 
             viewportCtx->inputCtx.dMousePos =
                 worldPos - camera->toWorldPos(viewportCtx->inputCtx.mousePos);
-            viewportCtx->inputCtx.mousePos = worldPos;
+            viewportCtx->inputCtx.mousePos = viewportPos;
         }
 
-        auto &selCtx = ctx.viewportCtx->selBoxCtx;
-        auto &request = ctx.viewportCtx->pickingReadbackRequest;
-
-        if (request.active) {
-            return;
+        Core::Renderer::PickingReadbackResult pickingResult;
+        if (ctx.renderer->tryGetPickingIds(pickingResult) &&
+            !pickingResult.empty()) {
+            BESS_TRACE("Picking result: {}",
+                       pickingResult.ids.front().runtimeId);
+            viewportCtx->inputCtx.pickingId = pickingResult.firstOrInvalid();
         }
 
-        if (selCtx.queueSelInNextFrame) {
-            selCtx.queueSelInNextFrame = false;
-            selCtx.queueForSel = true;
-            return;
-        }
-
-        if (!selCtx.queueForSel) {
-            return;
-        }
-
-        selCtx.queueForSel = false;
-
-        const auto viewportSize = ctx.viewportCtx->transform.size;
-        const uint32_t width =
-            viewportSize.x > 1.f ? static_cast<uint32_t>(viewportSize.x) : 1u;
-        const uint32_t height =
-            viewportSize.y > 1.f ? static_cast<uint32_t>(viewportSize.y) : 1u;
-
-        const float minX = std::min(selCtx.start.x, selCtx.end.x);
-        const float minY = std::min(selCtx.start.y, selCtx.end.y);
-        const float maxX = std::max(selCtx.start.x, selCtx.end.x);
-        const float maxY = std::max(selCtx.start.y, selCtx.end.y);
-
-        const auto x0 = static_cast<uint32_t>(
-            std::clamp(std::floor(minX), 0.f, static_cast<float>(width - 1u)));
-        const auto y0 = static_cast<uint32_t>(
-            std::clamp(std::floor(minY), 0.f, static_cast<float>(height - 1u)));
-        const auto x1 =
-            static_cast<uint32_t>(std::clamp(std::ceil(maxX),
-                                             static_cast<float>(x0 + 1u),
-                                             static_cast<float>(width)));
-        const auto y1 =
-            static_cast<uint32_t>(std::clamp(std::ceil(maxY),
-                                             static_cast<float>(y0 + 1u),
-                                             static_cast<float>(height)));
-
-        request = {
-            .x = x0,
-            .y = y0,
-            .width = x1 - x0,
-            .height = y1 - y0,
-            .active = true,
-        };
-
-        // Move in rest of picking logic from the client
+        const auto &pickingId = viewportCtx->inputCtx.pickingId;
     }
 } // namespace Bess::Core
