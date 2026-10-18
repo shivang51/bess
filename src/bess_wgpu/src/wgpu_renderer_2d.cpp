@@ -435,12 +435,14 @@ namespace Bess::Wgpu {
         uint64_t nextDrawSubmitOrder = 1;
         wgpu::TextureFormat pickingFormat = wgpu::TextureFormat::Undefined;
         Core::Renderer::TextureHandle pickingTextureHandle = 0;
-        QueuedPickingReadback queuedPickingReadback;
+        HashMap<Core::Renderer::TextureHandle, QueuedPickingReadback>
+            queuedPickingReadbacks;
         std::array<std::shared_ptr<AsyncPickingReadbackSlot>, 3>
             pickingReadbackSlots;
         size_t nextPickingReadbackSlot = 0;
         uint64_t nextPickingReadbackSequence = 1;
-        uint64_t lastDeliveredPickingReadbackSequence = 0;
+        HashMap<Core::Renderer::TextureHandle, uint64_t>
+            lastDeliveredPickingReadbackSequenceByTexture;
 
         void createDevice();
         void createOffscreenTarget();
@@ -459,11 +461,17 @@ namespace Bess::Wgpu {
         void queueCommandBuffer(wgpu::CommandBuffer commandBuffer);
         void flushPendingCommandBuffers();
         void recordQueuedPickingReadback();
+        // Returns false when no readback slot is free and the request must stay
+        // queued. Returns true when the request was recorded or dropped.
+        bool recordPickingReadbackRequest(const QueuedPickingReadback &request);
         void beginRecordedPickingReadbackMaps();
         void processAsyncEvents() const;
+        void sweepDiscardedPickingReadbacks();
+        void releasePickingReadbacksFor(Core::Renderer::TextureHandle texture);
         [[nodiscard]] std::shared_ptr<AsyncPickingReadbackSlot>
         acquirePickingReadbackSlot(uint64_t requiredSize);
         [[nodiscard]] bool tryConsumePickingReadback(
+            Core::Renderer::TextureHandle texture,
             Core::Renderer::PickingReadbackResult &result);
         [[nodiscard]] bool hasPickingReadbackWork() const noexcept;
         void resetPickingReadbacks() noexcept;
@@ -796,17 +804,11 @@ namespace Bess::Wgpu {
         return nullptr;
     }
 
-    void WgpuRenderer2D::Impl::recordQueuedPickingReadback() {
-        if (!queuedPickingReadback.queued) {
-            return;
-        }
-
-        QueuedPickingReadback request = queuedPickingReadback;
-        queuedPickingReadback.queued = false;
-
+    bool WgpuRenderer2D::Impl::recordPickingReadbackRequest(
+        const QueuedPickingReadback &request) {
         if (request.resource.texture == nullptr ||
             request.resource.format != wgpu::TextureFormat::RG32Uint) {
-            return;
+            return true;
         }
 
         const uint32_t bytesPerPixel =
@@ -819,8 +821,7 @@ namespace Bess::Wgpu {
 
         auto slot = acquirePickingReadbackSlot(requiredSize);
         if (slot == nullptr) {
-            queuedPickingReadback = request;
-            return;
+            return false;
         }
 
         slot->state = AsyncPickingReadbackSlot::State::CopyRecorded;
@@ -832,6 +833,8 @@ namespace Bess::Wgpu {
         slot->paddedBytesPerRow = paddedBytesPerRow;
         slot->unpaddedBytesPerRow = unpaddedBytesPerRow;
         slot->sequence = request.sequence;
+        slot->texture = request.resource.handle;
+        slot->discard = false;
         slot->mapStatus = wgpu::MapAsyncStatus::Error;
         slot->mapError.clear();
 
@@ -849,6 +852,25 @@ namespace Bess::Wgpu {
 
         wgpu::Extent3D copySize{request.region.width, request.region.height, 1};
         commandEncoder.CopyTextureToBuffer(&source, &destination, &copySize);
+        return true;
+    }
+
+    void WgpuRenderer2D::Impl::recordQueuedPickingReadback() {
+        sweepDiscardedPickingReadbacks();
+        if (queuedPickingReadbacks.empty()) {
+            return;
+        }
+
+        std::vector<Core::Renderer::TextureHandle> finished;
+        finished.reserve(queuedPickingReadbacks.size());
+        for (const auto &[handle, request] : queuedPickingReadbacks) {
+            if (recordPickingReadbackRequest(request)) {
+                finished.push_back(handle);
+            }
+        }
+        for (const Core::Renderer::TextureHandle handle : finished) {
+            queuedPickingReadbacks.erase(handle);
+        }
     }
 
     void WgpuRenderer2D::Impl::beginRecordedPickingReadbackMaps() {
@@ -888,9 +910,60 @@ namespace Bess::Wgpu {
         }
     }
 
+    void WgpuRenderer2D::Impl::sweepDiscardedPickingReadbacks() {
+        for (auto &slot : pickingReadbackSlots) {
+            if (slot == nullptr || !slot->discard) {
+                continue;
+            }
+            if (slot->state == AsyncPickingReadbackSlot::State::Ready) {
+                slot->buffer.Unmap();
+                slot->state = AsyncPickingReadbackSlot::State::Idle;
+                slot->discard = false;
+                slot->texture = 0;
+            } else if (slot->state == AsyncPickingReadbackSlot::State::Failed ||
+                       slot->state == AsyncPickingReadbackSlot::State::Idle) {
+                slot->state = AsyncPickingReadbackSlot::State::Idle;
+                slot->discard = false;
+                slot->texture = 0;
+            }
+        }
+    }
+
+    void WgpuRenderer2D::Impl::releasePickingReadbacksFor(
+        Core::Renderer::TextureHandle texture) {
+        queuedPickingReadbacks.erase(texture);
+
+        for (auto &slot : pickingReadbackSlots) {
+            if (slot == nullptr || slot->texture != texture) {
+                continue;
+            }
+            slot->discard = true;
+            if (slot->state == AsyncPickingReadbackSlot::State::Ready) {
+                slot->buffer.Unmap();
+                slot->state = AsyncPickingReadbackSlot::State::Idle;
+                slot->discard = false;
+                slot->texture = 0;
+            } else if (slot->state == AsyncPickingReadbackSlot::State::Failed) {
+                slot->state = AsyncPickingReadbackSlot::State::Idle;
+                slot->discard = false;
+                slot->texture = 0;
+            }
+        }
+
+        lastDeliveredPickingReadbackSequenceByTexture.erase(texture);
+    }
+
     bool WgpuRenderer2D::Impl::tryConsumePickingReadback(
+        Core::Renderer::TextureHandle texture,
         Core::Renderer::PickingReadbackResult &result) {
         processAsyncEvents();
+        sweepDiscardedPickingReadbacks();
+        if (texture == 0) {
+            return false;
+        }
+
+        const uint64_t lastDelivered =
+            lastDeliveredPickingReadbackSequenceByTexture[texture];
 
         std::shared_ptr<AsyncPickingReadbackSlot> newestReady;
         for (auto &slot : pickingReadbackSlots) {
@@ -899,12 +972,14 @@ namespace Bess::Wgpu {
             }
             if (slot->state == AsyncPickingReadbackSlot::State::Failed) {
                 slot->state = AsyncPickingReadbackSlot::State::Idle;
+                slot->discard = false;
                 continue;
             }
-            if (slot->state != AsyncPickingReadbackSlot::State::Ready) {
+            if (slot->state != AsyncPickingReadbackSlot::State::Ready ||
+                slot->discard || slot->texture != texture) {
                 continue;
             }
-            if (slot->sequence <= lastDeliveredPickingReadbackSequence) {
+            if (slot->sequence <= lastDelivered) {
                 slot->buffer.Unmap();
                 slot->state = AsyncPickingReadbackSlot::State::Idle;
                 continue;
@@ -921,7 +996,8 @@ namespace Bess::Wgpu {
 
         for (auto &slot : pickingReadbackSlots) {
             if (slot == nullptr || slot == newestReady ||
-                slot->state != AsyncPickingReadbackSlot::State::Ready) {
+                slot->state != AsyncPickingReadbackSlot::State::Ready ||
+                slot->texture != texture) {
                 continue;
             }
             if (slot->sequence < newestReady->sequence) {
@@ -965,12 +1041,13 @@ namespace Bess::Wgpu {
 
         newestReady->buffer.Unmap();
         newestReady->state = AsyncPickingReadbackSlot::State::Idle;
-        lastDeliveredPickingReadbackSequence = newestReady->sequence;
+        lastDeliveredPickingReadbackSequenceByTexture[texture] =
+            newestReady->sequence;
         return true;
     }
 
     bool WgpuRenderer2D::Impl::hasPickingReadbackWork() const noexcept {
-        if (queuedPickingReadback.queued) {
+        if (!queuedPickingReadbacks.empty()) {
             return true;
         }
         for (const auto &slot : pickingReadbackSlots) {
@@ -986,7 +1063,7 @@ namespace Bess::Wgpu {
     }
 
     void WgpuRenderer2D::Impl::resetPickingReadbacks() noexcept {
-        queuedPickingReadback = {};
+        queuedPickingReadbacks.clear();
         for (auto &slot : pickingReadbackSlots) {
             if (slot != nullptr &&
                 (slot->state == AsyncPickingReadbackSlot::State::Mapping ||
@@ -996,7 +1073,7 @@ namespace Bess::Wgpu {
             slot = nullptr;
         }
         nextPickingReadbackSlot = 0;
-        lastDeliveredPickingReadbackSequence = 0;
+        lastDeliveredPickingReadbackSequenceByTexture.clear();
     }
 
     const TextureResource &WgpuRenderer2D::Impl::getTexture(
@@ -2304,22 +2381,24 @@ namespace Bess::Wgpu {
         clamped.width = std::min(region.width, resource.width - region.x);
         clamped.height = std::min(region.height, resource.height - region.y);
 
-        m_impl->queuedPickingReadback.resource = resource;
-        m_impl->queuedPickingReadback.region = clamped;
-        m_impl->queuedPickingReadback.sequence =
-            m_impl->nextPickingReadbackSequence++;
+        QueuedPickingReadback &queued =
+            m_impl->queuedPickingReadbacks[region.texture];
+        queued.resource = resource;
+        queued.region = clamped;
+        queued.sequence = m_impl->nextPickingReadbackSequence++;
         if (m_impl->nextPickingReadbackSequence == 0) {
             m_impl->nextPickingReadbackSequence = 1;
         }
-        m_impl->queuedPickingReadback.queued = true;
+        queued.queued = true;
     }
 
     bool WgpuRenderer2D::tryGetPickingIds(
+        Core::Renderer::TextureHandle texture,
         Core::Renderer::PickingReadbackResult &result) {
         if (m_impl->device == nullptr) {
             return false;
         }
-        return m_impl->tryConsumePickingReadback(result);
+        return m_impl->tryConsumePickingReadback(texture, result);
     }
 
     bool WgpuRenderer2D::isPickingReadbackPending() const noexcept {
@@ -2423,10 +2502,7 @@ namespace Bess::Wgpu {
 
     void
     WgpuRenderer2D::unregisterTexture(Core::Renderer::TextureHandle texture) {
-        if (m_impl->queuedPickingReadback.queued &&
-            m_impl->queuedPickingReadback.resource.handle == texture) {
-            m_impl->queuedPickingReadback = {};
-        }
+        m_impl->releasePickingReadbacksFor(texture);
         m_impl->textures.erase(texture);
         m_impl->recreateTextureBindGroups();
     }

@@ -309,6 +309,8 @@ namespace Bess::Wgpu::Renderer2DDetail {
         uint32_t paddedBytesPerRow = 0;
         uint32_t unpaddedBytesPerRow = 0;
         uint64_t sequence = 0;
+        Core::Renderer::TextureHandle texture = 0;
+        bool discard = false;
         wgpu::MapAsyncStatus mapStatus = wgpu::MapAsyncStatus::Error;
         std::string mapError;
 

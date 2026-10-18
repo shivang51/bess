@@ -104,6 +104,9 @@ namespace Bess::UI {
 
         void onSceneAttached();
 
+        void updatePointer();
+        void setEdgePanCursorHidden(bool hidden);
+
         void updateNets();
 
         glm::vec2 getSceneMousePos();
@@ -116,6 +119,9 @@ namespace Bess::UI {
       private:
         bool m_isfirstTimeDraw;
         bool m_isViewportHovered = false;
+        bool m_ownsPointer = false;
+        bool m_pointerCaptured = false;
+        bool m_edgePanCursorHidden = false;
         ImVec2 m_localPos;
         std::string m_viewportName;
         bool m_isResized = false;

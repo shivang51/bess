@@ -198,8 +198,11 @@ namespace Bess::Core::Renderer {
                        uint32_t height);
         virtual void requestPickingIds(const TextureReadbackRegion &region) = 0;
         void requestPickingId(TextureHandle texture, uint32_t x, uint32_t y);
+        // Returns the newest completed readback for `texture` only. A result
+        // requested for another texture stays queued for that texture's owner.
         [[nodiscard]] virtual bool
-        tryGetPickingIds(PickingReadbackResult &result) = 0;
+        tryGetPickingIds(TextureHandle texture,
+                         PickingReadbackResult &result) = 0;
         [[nodiscard]] virtual bool
         isPickingReadbackPending() const noexcept = 0;
 

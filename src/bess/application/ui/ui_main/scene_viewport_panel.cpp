@@ -128,22 +128,26 @@ namespace Bess::UI {
             .renderer = GAppContext::getInstance()
                             .getSubSystem<RendererContext>()
                             ->getRenderer(),
+            .pickingTexture =
+                m_pickingTexture ? m_pickingTexture->getHandle() : 0,
         };
 
         if (!sceneDriver->getIsPaused()) {
             m_client.update(ts, ctx);
             const auto &mousePos = m_viewportCtx->inputCtx.mousePos;
             const auto &viewportSize = m_viewportCtx->transform.size;
+            const bool mouseInside = mousePos.x >= 0.f && mousePos.y >= 0.f &&
+                                     mousePos.x < viewportSize.x &&
+                                     mousePos.y < viewportSize.y;
 
-            if (mousePos.x < 0.f || mousePos.y < 0.f ||
-                mousePos.x >= static_cast<float>(viewportSize.x) ||
-                mousePos.y >= static_cast<float>(viewportSize.y)) {
-                m_viewportCtx->inputCtx.pickingId = PickingId::invalid();
-            } else {
+            if (m_ownsPointer && mouseInside && m_pickingTexture &&
+                ctx.renderer) {
                 ctx.renderer->requestPickingId(
                     m_pickingTexture->getHandle(),
                     static_cast<uint32_t>(mousePos.x),
                     static_cast<uint32_t>(mousePos.y));
+            } else if (!m_ownsPointer) {
+                m_viewportCtx->inputCtx.pickingId = PickingId::invalid();
             }
         }
 
@@ -218,22 +222,23 @@ namespace Bess::UI {
                                              viewportPanelSize.y};
         }
 
-        const auto offset = ImGui::GetCursorPos();
         if (m_sceneTexture) {
             ImGui::Image((ImTextureRef)m_sceneTexture->getView(),
                          ImVec2(viewportPanelSize.x, viewportPanelSize.y));
+            const ImVec2 imageMin = ImGui::GetItemRectMin();
             m_isViewportHovered = ImGui::IsItemHovered();
+            m_localPos = imageMin;
+            m_viewportCtx->transform.pos = {imageMin.x, imageMin.y};
+            updatePointer();
         } else {
+            m_isViewportHovered = false;
+            m_ownsPointer = false;
+            m_pointerCaptured = false;
             ImGui::SetCursorPos({100, 100});
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.f, 0.f, 1.f));
             ImGui::Text("No valid scene texture attached.");
             ImGui::PopStyleColor();
         }
-
-        const auto gPos = ImGui::GetMainViewport()->Pos;
-        m_localPos = ImGui::GetWindowPos();
-        m_viewportCtx->transform.pos = {m_localPos.x + gPos.x + offset.x,
-                                        m_localPos.y + gPos.y + offset.y};
 
         const auto &pickingId = m_viewportCtx->inputCtx.pickingId;
 
@@ -463,13 +468,14 @@ namespace Bess::UI {
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8);
 
         // Force height 34
-        ImGui::BeginChild("SceneBottomRightControls",
-                          ImVec2(0, 34),
-                          ImGuiChildFlags_AlwaysUseWindowPadding |
-                              ImGuiChildFlags_AlwaysAutoResize |
-                              ImGuiChildFlags_AutoResizeX,
-                          NO_MOVE_FLAGS | ImGuiWindowFlags_NoScrollbar |
-                              ImGuiWindowFlags_NoNav);
+        ImGui::BeginChild(
+            std::format("SceneBottomRightControls{}", m_viewportCtx->viewportId)
+                .c_str(),
+            ImVec2(0, 34),
+            ImGuiChildFlags_AlwaysUseWindowPadding |
+                ImGuiChildFlags_AlwaysAutoResize | ImGuiChildFlags_AutoResizeX,
+            NO_MOVE_FLAGS | ImGuiWindowFlags_NoScrollbar |
+                ImGuiWindowFlags_NoNav);
 
         const float windowHeight = 34.0f;
         const float sliderHeight = ImGui::GetFrameHeight();

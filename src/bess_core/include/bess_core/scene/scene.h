@@ -57,6 +57,7 @@ namespace Bess::Canvas {
         std::shared_ptr<Camera> camera;
         std::shared_ptr<Core::Viewport::ViewportContext> viewportCtx;
         std::shared_ptr<Core::Renderer::IRenderer2D> renderer;
+        Core::Renderer::TextureHandle pickingTexture = 0;
     };
 
     class BESS_API Scene {

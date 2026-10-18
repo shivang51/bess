@@ -123,6 +123,7 @@ namespace {
             const Bess::Core::Renderer::TextureReadbackRegion &) override {
         }
         [[nodiscard]] bool tryGetPickingIds(
+            Bess::Core::Renderer::TextureHandle,
             Bess::Core::Renderer::PickingReadbackResult &) override {
             return false;
         }

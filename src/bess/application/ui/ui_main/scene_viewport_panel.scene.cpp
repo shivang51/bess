@@ -12,6 +12,7 @@
 #include "ui/icons/CodIcons_Remapped.h"
 #include "ui/icons/FontAwesomeIcons_Remapped.h"
 #include "ui/project_api.h"
+#include <GLFW/glfw3.h>
 #include <algorithm>
 #include <cstdint>
 
@@ -58,15 +59,13 @@ namespace Bess::UI {
 
         const auto &frameInputState = inputSystem->getFrameInpState();
 
-        bool mouseMoved = false;
-        if (frameInputState.hasMouseMoved) {
-            mouseMoved = true;
-            const auto &mouseMoveState = inputSystem->getMouseMoveState();
-            handleMouseMove(mouseMoveState.pos);
-        }
+        const bool mouseMoved = frameInputState.hasMouseMoved;
 
         if (frameInputState.hasMouseBtnEvent) {
-            releaseMouseButtonOutsideViewport(frameInputState.mouseBtnState);
+            const ImVec2 screenMouse = ImGui::GetMousePos();
+            MouseButtonState buttonState = frameInputState.mouseBtnState;
+            buttonState.pos = {screenMouse.x, screenMouse.y};
+            releaseMouseButtonOutsideViewport(buttonState);
         }
 
         auto &inpCtx = m_viewportCtx->inputCtx;
@@ -110,59 +109,109 @@ namespace Bess::UI {
                inputCtx.isDragging || m_viewportCtx->selBoxCtx.draw;
     }
 
-    void SceneViewportPanel::handleMouseMove(const glm::vec2 &mousePos) {
-        auto window = Pages::MainPage::getInstance()->getParentWindow();
-        if (!window) {
+    void SceneViewportPanel::setEdgePanCursorHidden(bool hidden) {
+        if (m_edgePanCursorHidden == hidden) {
             return;
         }
 
-        if (isInsideViewport(mousePos)) {
-            window->setEnableCursor(true);
+        ImGuiViewport *viewport = ImGui::GetWindowViewport();
+        if (viewport == nullptr || viewport->PlatformHandle == nullptr) {
             return;
         }
 
-        const auto &inpCtx = m_viewportCtx->inputCtx;
-        const bool isLeftPressed = inpCtx.isLeftMousePressed;
+        glfwSetInputMode(static_cast<GLFWwindow *>(viewport->PlatformHandle),
+                         GLFW_CURSOR,
+                         hidden ? GLFW_CURSOR_HIDDEN : GLFW_CURSOR_NORMAL);
+        m_edgePanCursorHidden = hidden;
+    }
 
-        if (isLeftPressed) {
-            auto newPos = mousePos;
-            auto vel = glm::vec2(0.f);
+    void SceneViewportPanel::updatePointer() {
+        const bool leftDown = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+        const bool middleDown = ImGui::IsMouseDown(ImGuiMouseButton_Middle);
+        const bool rightDown = ImGui::IsMouseDown(ImGuiMouseButton_Right);
+        const bool anyDown = leftDown || middleDown || rightDown;
+        if (m_isViewportHovered &&
+            (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+             ImGui::IsMouseClicked(ImGuiMouseButton_Middle) ||
+             ImGui::IsMouseClicked(ImGuiMouseButton_Right))) {
+            m_pointerCaptured = true;
+        }
+        if (!anyDown) {
+            m_pointerCaptured = false;
+        }
 
-            if (mousePos.x < m_viewportCtx->transform.pos.x) {
-                vel.x = -kEdgePanStep;
-            } else if (mousePos.x > m_viewportCtx->transform.pos.x +
-                                        m_viewportCtx->transform.size.x) {
-                vel.x = kEdgePanStep;
-            }
+        m_ownsPointer = m_isViewportHovered || m_pointerCaptured;
+        if (!m_ownsPointer) {
+            m_viewportCtx->inputCtx.dMousePos = {0.f, 0.f};
+            setEdgePanCursorHidden(false);
+            return;
+        }
 
-            if (mousePos.y < m_viewportCtx->transform.pos.y) {
-                vel.y = -kEdgePanStep;
-            } else if (mousePos.y > m_viewportCtx->transform.pos.y +
-                                        m_viewportCtx->transform.size.y) {
-                vel.y = kEdgePanStep;
-            }
-
-            newPos.x = std::clamp(
-                newPos.x,
-                m_viewportCtx->transform.pos.x + kViewportInsetPx,
-                m_viewportCtx->transform.pos.x +
-                    m_viewportCtx->transform.size.x - kViewportInsetPx);
-            newPos.y = std::clamp(
-                newPos.y,
-                m_viewportCtx->transform.pos.y + kViewportInsetPx,
-                m_viewportCtx->transform.pos.y +
-                    m_viewportCtx->transform.size.y - kViewportInsetPx);
-
-            m_camera->incrementPos(vel);
-
-            window->setEnableCursor(false);
-            window->setMousePos(newPos);
-
-            m_attachedScene->onMouseMove(
-                {newPos.x, newPos.y}, m_camera, m_viewportCtx);
+        const ImVec2 screenMouse = ImGui::GetMousePos();
+        const glm::vec2 screen = {screenMouse.x, screenMouse.y};
+        const glm::vec2 previous = m_viewportCtx->inputCtx.mousePos;
+        glm::vec2 local = {screen.x - m_viewportCtx->transform.pos.x,
+                           screen.y - m_viewportCtx->transform.pos.y};
+        const bool inside = isInsideViewport(screen);
+        if (m_pointerCaptured && leftDown && !inside) {
+            handleMouseMove(screen);
+            local = m_viewportCtx->inputCtx.mousePos;
         } else {
-            window->setEnableCursor(true);
+            setEdgePanCursorHidden(false);
         }
+
+        if (m_camera) {
+            m_viewportCtx->inputCtx.dMousePos =
+                m_camera->toWorldPos(local) - m_camera->toWorldPos(previous);
+        }
+        m_viewportCtx->inputCtx.mousePos = local;
+    }
+
+    void SceneViewportPanel::handleMouseMove(const glm::vec2 &mousePos) {
+        if (!m_camera || isInsideViewport(mousePos)) {
+            setEdgePanCursorHidden(false);
+            return;
+        }
+
+        const auto &origin = m_viewportCtx->transform.pos;
+        const auto &size = m_viewportCtx->transform.size;
+        glm::vec2 velocity = {0.f, 0.f};
+        if (mousePos.x < origin.x) {
+            velocity.x = -kEdgePanStep;
+        } else if (mousePos.x > origin.x + size.x) {
+            velocity.x = kEdgePanStep;
+        }
+        if (mousePos.y < origin.y) {
+            velocity.y = -kEdgePanStep;
+        } else if (mousePos.y > origin.y + size.y) {
+            velocity.y = kEdgePanStep;
+        }
+
+        const glm::vec2 clampedScreen = {
+            std::clamp(mousePos.x,
+                       origin.x + kViewportInsetPx,
+                       origin.x + size.x - kViewportInsetPx),
+            std::clamp(mousePos.y,
+                       origin.y + kViewportInsetPx,
+                       origin.y + size.y - kViewportInsetPx),
+        };
+        m_camera->incrementPos(velocity);
+
+        ImGuiViewport *viewport = ImGui::GetWindowViewport();
+        if (viewport != nullptr && viewport->PlatformHandle != nullptr) {
+            glfwSetCursorPos(
+                static_cast<GLFWwindow *>(viewport->PlatformHandle),
+                static_cast<double>(clampedScreen.x - viewport->Pos.x),
+                static_cast<double>(clampedScreen.y - viewport->Pos.y));
+            setEdgePanCursorHidden(true);
+        }
+
+        if (m_attachedScene) {
+            m_attachedScene->onMouseMove(
+                clampedScreen, m_camera, m_viewportCtx);
+        }
+        m_viewportCtx->inputCtx.mousePos = {clampedScreen.x - origin.x,
+                                            clampedScreen.y - origin.y};
     }
 
     void SceneViewportPanel::releaseMouseButtonOutsideViewport(
@@ -306,8 +355,13 @@ namespace Bess::UI {
             return;
         }
 
+        const auto pickingHandle = textureHandle(m_pickingTexture);
+        if (pickingHandle == 0) {
+            return;
+        }
+
         Core::Renderer::PickingReadbackResult pickingResult;
-        if (renderer->tryGetPickingIds(pickingResult) &&
+        if (renderer->tryGetPickingIds(pickingHandle, pickingResult) &&
             !pickingResult.empty()) {
             const bool isSelectionResult =
                 m_pendingSelectionReadback.matches(pickingResult.x,
@@ -346,11 +400,6 @@ namespace Bess::UI {
         }
 
         if (m_pendingSelectionReadback.active) {
-            return;
-        }
-
-        const auto pickingHandle = textureHandle(m_pickingTexture);
-        if (pickingHandle == 0) {
             return;
         }
 

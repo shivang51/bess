@@ -102,6 +102,7 @@ namespace {
             const Bess::Core::Renderer::TextureReadbackRegion &) override {
         }
         [[nodiscard]] bool tryGetPickingIds(
+            Bess::Core::Renderer::TextureHandle,
             Bess::Core::Renderer::PickingReadbackResult &) override {
             return false;
         }
@@ -568,8 +569,7 @@ TEST_F(UiLayoutTests, IntTextBoxRejectsOverflowingEdits) {
     input.setValue(5);
 
     int invalidCount = 0;
-    input.setInvalidCallback(
-        [&](const std::string &) { ++invalidCount; });
+    input.setInvalidCallback([&](const std::string &) { ++invalidCount; });
     input.onFocusGained({});
     for (const char32_t codepoint : std::u32string_view(U"2147483648")) {
         EXPECT_TRUE(input.onKeyEvent(textInputEvent(codepoint)));
@@ -906,42 +906,40 @@ TEST_F(UiLayoutTests, ScalarAndTextBoxUseTheSameCursorThickness) {
     textBox.onDraw(drawCtx);
     ASSERT_FALSE(renderer->quads.empty());
 
-    EXPECT_FLOAT_EQ(scalarCursorWidth,
-                    Bess::Canvas::UI::kTextBoxCursorWidth);
+    EXPECT_FLOAT_EQ(scalarCursorWidth, Bess::Canvas::UI::kTextBoxCursorWidth);
     EXPECT_FLOAT_EQ(scalarCursorWidth, renderer->quads.back().size.x);
 }
 
 TEST_F(UiLayoutTests, TextBoxCursorMovesBeforeHorizontalViewportScrolls) {
     const auto renderer = std::make_shared<LayoutTestRenderer2D>();
     const Bess::Core::Renderer::FontProps fontProps{.fontSize = 8.f};
-    const float viewportWidth =
-        renderer->measureText("6789", fontProps).x;
+    const float viewportWidth = renderer->measureText("6789", fontProps).x;
 
     Bess::Canvas::UI::TextBoxContext input;
     input.focus("0123456789", 64);
 
-    const auto initialRange = input.visibleRangeForCursor(
-        renderer, viewportWidth, fontProps);
+    const auto initialRange =
+        input.visibleRangeForCursor(renderer, viewportWidth, fontProps);
     ASSERT_GT(initialRange.first, 0u);
     ASSERT_EQ(input.cursorPos(), 10u);
 
     while (input.cursorPos() > initialRange.first) {
         input.handleEvent(keyEvent(Bess::KeyCode::arrowLeft));
-        const auto range = input.visibleRangeForCursor(
-            renderer, viewportWidth, fontProps);
+        const auto range =
+            input.visibleRangeForCursor(renderer, viewportWidth, fontProps);
         EXPECT_EQ(range.first, initialRange.first);
     }
 
     ASSERT_EQ(input.cursorPos(), initialRange.first);
     input.handleEvent(keyEvent(Bess::KeyCode::arrowLeft));
-    const auto scrolledRange = input.visibleRangeForCursor(
-        renderer, viewportWidth, fontProps);
+    const auto scrolledRange =
+        input.visibleRangeForCursor(renderer, viewportWidth, fontProps);
     EXPECT_LT(scrolledRange.first, initialRange.first);
     EXPECT_EQ(scrolledRange.first, input.cursorPos());
 
     input.handleEvent(keyEvent(Bess::KeyCode::arrowRight));
-    const auto movedRightRange = input.visibleRangeForCursor(
-        renderer, viewportWidth, fontProps);
+    const auto movedRightRange =
+        input.visibleRangeForCursor(renderer, viewportWidth, fontProps);
     EXPECT_EQ(movedRightRange.first, scrolledRange.first);
 }
 
@@ -949,8 +947,7 @@ TEST_F(UiLayoutTests, TextBoxDrawsCaretRelativeToVisibleText) {
     Bess::Canvas::SceneState sceneState;
     const auto renderer = std::make_shared<LayoutTestRenderer2D>();
     const Bess::Core::Renderer::FontProps fontProps{.fontSize = 8.f};
-    const float viewportWidth =
-        renderer->measureText("6789", fontProps).x;
+    const float viewportWidth = renderer->measureText("6789", fontProps).x;
 
     Bess::Canvas::UI::TextBoxComp input;
     input.setValue("0123456789");
@@ -1009,14 +1006,14 @@ TEST_F(UiLayoutTests, DropdownChevronRespectsCustomWidth) {
         chevronNode->getDrawPos().x + (chevronNode->getDrawSize().x * 0.5f);
     EXPECT_LE(chevronRight, dropdownRight - dropdownNode->getPadding().right);
 
-    const float dropdownTop = dropdownNode->getDrawPos().y -
-                              (dropdownNode->getDrawSize().y * 0.5f);
-    const float dropdownBottom = dropdownNode->getDrawPos().y +
-                                 (dropdownNode->getDrawSize().y * 0.5f);
-    const float chevronTop = chevronNode->getDrawPos().y -
-                             (chevronNode->getDrawSize().y * 0.5f);
-    const float chevronBottom = chevronNode->getDrawPos().y +
-                                (chevronNode->getDrawSize().y * 0.5f);
+    const float dropdownTop =
+        dropdownNode->getDrawPos().y - (dropdownNode->getDrawSize().y * 0.5f);
+    const float dropdownBottom =
+        dropdownNode->getDrawPos().y + (dropdownNode->getDrawSize().y * 0.5f);
+    const float chevronTop =
+        chevronNode->getDrawPos().y - (chevronNode->getDrawSize().y * 0.5f);
+    const float chevronBottom =
+        chevronNode->getDrawPos().y + (chevronNode->getDrawSize().y * 0.5f);
     EXPECT_GE(chevronTop, dropdownTop + dropdownNode->getPadding().top);
     EXPECT_LE(chevronBottom,
               dropdownBottom - dropdownNode->getPadding().bottom);
@@ -1209,14 +1206,13 @@ TEST_F(UiLayoutTests, UIStyleShadowAppliesToBaseAndCustomFrameControls) {
                             Bess::Canvas::UI::UIElementStyle{
                                 .shadow = shadow,
                             });
-    auto progress =
-        ui.progressBar("load",
-                       0.5f,
-                       0.f,
-                       1.f,
-                       Bess::Canvas::UI::UIElementStyle{
-                           .shadow = shadow,
-                       });
+    auto progress = ui.progressBar("load",
+                                   0.5f,
+                                   0.f,
+                                   1.f,
+                                   Bess::Canvas::UI::UIElementStyle{
+                                       .shadow = shadow,
+                                   });
     progress->setShowLabel(false);
     progress->setShowValue(false);
     auto tree = ui.treeNode("tree",
@@ -1268,12 +1264,12 @@ TEST_F(UiLayoutTests, ToggleButtonRespectsConfiguredBorderAndShadowStyle) {
     const auto renderer = std::make_shared<LayoutTestRenderer2D>();
     const auto shadow = testShadow();
 
-    auto toggle = ui.toggleButton("toggle",
-                                  Bess::Canvas::UI::UIElementStyle{
-                                      .shadow = shadow,
-                                      .borderSize =
-                                          Bess::Core::Style::BorderSize(2.f),
-                                  });
+    auto toggle =
+        ui.toggleButton("toggle",
+                        Bess::Canvas::UI::UIElementStyle{
+                            .shadow = shadow,
+                            .borderSize = Bess::Core::Style::BorderSize(2.f),
+                        });
     toggle->setShowLabel(false);
 
     auto prepareCtx = uiPrepareContext(sceneState, renderer);
@@ -1332,8 +1328,7 @@ TEST_F(UiLayoutTests, ToggleButtonTrackStaysAboveTransparentParentRow) {
 
     size_t toggleQuadCount = 0;
     for (const auto &quad : renderer->quads) {
-        if (quad.id.runtimeId != toggle->getRuntimeId() ||
-            quad.id.info != 1u) {
+        if (quad.id.runtimeId != toggle->getRuntimeId() || quad.id.info != 1u) {
             continue;
         }
         ++toggleQuadCount;

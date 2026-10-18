@@ -68,6 +68,7 @@ namespace Bess::Wgpu {
         void requestPickingIds(
             const Core::Renderer::TextureReadbackRegion &region) override;
         [[nodiscard]] bool tryGetPickingIds(
+            Core::Renderer::TextureHandle texture,
             Core::Renderer::PickingReadbackResult &result) override;
         [[nodiscard]] bool isPickingReadbackPending() const noexcept override;
 
