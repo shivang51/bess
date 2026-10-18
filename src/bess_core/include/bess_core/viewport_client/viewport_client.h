@@ -6,6 +6,7 @@
 /// Will be responsible to deliver events, picking ids, etc
 /// to attached scene.
 namespace Bess::Core {
+
     class ViewportClient {
       public:
         ViewportClient() = default;
@@ -21,6 +22,14 @@ namespace Bess::Core {
         void update(TimeMs ts, const Canvas::ViewportUpdateContext &ctx);
 
       private:
+        void updateHoverState(const Canvas::ViewportUpdateContext &ctx,
+                              const PickingId &pickingId);
+
+      private:
         std::shared_ptr<Canvas::ISceneBase> m_attachedScene = nullptr;
+
+        struct PrevFrameState {
+            PickingId prevPickingId = PickingId::invalid();
+        } m_prevFrameState;
     };
 } // namespace Bess::Core

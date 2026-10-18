@@ -67,5 +67,23 @@ namespace Bess::Canvas::EnttComp {
 
     struct Animations {
         HashMap<std::string, std::shared_ptr<Bess::Core::AnimationBase>> anims;
+
+        // Plays the specified animation and stops all other animations in the
+        // map.
+        // If animation is not found, it will stop all other animations.
+        void playAndStopOthers(const std::string &animName) {
+            for (auto &[_, anim] : anims) {
+                anim->stop();
+            }
+
+            const auto it = anims.find(animName);
+            if (it != anims.end()) {
+                it->second->play(true);
+            }
+        }
+
+        bool hasAnimation(const std::string &animName) const {
+            return anims.contains(animName);
+        }
     };
 }; // namespace Bess::Canvas::EnttComp

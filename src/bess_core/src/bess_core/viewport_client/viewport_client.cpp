@@ -6,9 +6,12 @@
 
 namespace Bess::Core {
     void ViewportClient::init() {
+        m_prevFrameState = {};
     }
 
     void ViewportClient::shutdown() {
+        m_attachedScene = nullptr;
+        m_prevFrameState = {};
     }
 
     void ViewportClient::destroy() {
@@ -58,83 +61,41 @@ namespace Bess::Core {
 
         const auto &pickingId = viewportCtx->inputCtx.pickingId;
 
-        auto &reg = m_attachedScene->getSceneState()->getRegistry();
+        updateHoverState(ctx, pickingId);
 
-        const auto hoveredView = reg.view<Canvas::EnttComp::EntityHovered>();
+        m_prevFrameState.prevPickingId = pickingId;
+    }
 
-        entt::entity prevHoveredEntity = entt::null;
+    void
+    ViewportClient::updateHoverState(const Canvas::ViewportUpdateContext &ctx,
+                                     const PickingId &pickingId) {
 
-        if (hoveredView.size() > 0) {
-            prevHoveredEntity = *hoveredView.begin();
+        // If pickingId did not change, no need to update hover state
+        if (m_prevFrameState.prevPickingId == pickingId) {
+            return;
         }
 
-        reg.clear<Canvas::EnttComp::EntityHovered>();
-        reg.clear<Canvas::EnttComp::ParentHovered>();
+        auto &reg = m_attachedScene->getSceneState()->getRegistry();
+        const auto prevEntity =
+            (entt::entity)m_prevFrameState.prevPickingId.runtimeId;
 
-        if (pickingId.isValid()) {
-            const auto entity = (entt::entity)pickingId.runtimeId;
-
-            if (reg.valid(entity)) {
-                auto &comp =
-                    reg.emplace_or_replace<Canvas::EnttComp::EntityHovered>(
-                        entity);
-
-                if (reg.all_of<Canvas::EnttComp::Parent>(entity)) {
-                    const auto &parent =
-                        reg.get<Canvas::EnttComp::Parent>(entity);
-                    if (reg.valid(parent.entId)) {
-                        reg.emplace_or_replace<Canvas::EnttComp::ParentHovered>(
-                            parent.entId, entity);
-                    }
-                }
-            } else {
-                BESS_WARN("Picked entity {} is not valid in the registry",
-                          (uint32_t)entity);
+        // Remove hover state from previous entity if it was valid
+        if (m_prevFrameState.prevPickingId.isValid() && reg.valid(prevEntity)) {
+            reg.remove<Canvas::EnttComp::EntityHovered>(prevEntity);
+            auto anim = reg.try_get<Canvas::EnttComp::Animations>(prevEntity);
+            if (anim) {
+                anim->playAndStopOthers("OnHoverLeave");
             }
+        }
 
-            if (reg.valid(entity)) {
-                auto anim = reg.try_get<Canvas::EnttComp::Animations>(entity);
-                if (anim && prevHoveredEntity != entity &&
-                    anim->anims.contains("OnHover")) {
-                    auto hoverAnim = anim->anims.at("OnHover");
-                    hoverAnim->play(true);
-                }
+        const auto newEntity = (entt::entity)pickingId.runtimeId;
 
-                if (anim && prevHoveredEntity != entity &&
-                    anim->anims.contains("OnHoverLeave")) {
-                    auto hoverLaveAnim = anim->anims.at("OnHoverLeave");
-                    hoverLaveAnim->stop();
-                }
-            }
-
-            if (reg.valid(prevHoveredEntity)) {
-                auto anim = reg.try_get<Canvas::EnttComp::Animations>(
-                    prevHoveredEntity);
-                if (anim && prevHoveredEntity != entity &&
-                    anim->anims.contains("OnHover")) {
-                    auto hoverAnim = anim->anims.at("OnHover");
-                    hoverAnim->stop();
-                }
-
-                if (anim && prevHoveredEntity != entity &&
-                    anim->anims.contains("OnHoverLeave")) {
-                    auto hoverLaveAnim = anim->anims.at("OnHoverLeave");
-                    hoverLaveAnim->play(true);
-                }
-            }
-        } else {
-            if (reg.valid(prevHoveredEntity)) {
-                auto anim = reg.try_get<Canvas::EnttComp::Animations>(
-                    prevHoveredEntity);
-                if (anim && anim->anims.contains("OnHover")) {
-                    auto hoverAnim = anim->anims.at("OnHover");
-                    hoverAnim->stop();
-                }
-
-                if (anim && anim->anims.contains("OnHoverLeave")) {
-                    auto hoverLaveAnim = anim->anims.at("OnHoverLeave");
-                    hoverLaveAnim->play(true);
-                }
+        // Add hover state to new entity if it is valid
+        if (pickingId.isValid() && reg.valid(newEntity)) {
+            reg.emplace_or_replace<Canvas::EnttComp::EntityHovered>(newEntity);
+            auto anim = reg.try_get<Canvas::EnttComp::Animations>(newEntity);
+            if (anim) {
+                anim->playAndStopOthers("OnHoverEnter");
             }
         }
     }

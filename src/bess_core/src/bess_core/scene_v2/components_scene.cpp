@@ -155,7 +155,7 @@ namespace Bess::Canvas {
 
         auto &animationComp = reg.emplace<EnttComp::Animations>(ent);
 
-        animationComp.anims["OnHover"] =
+        animationComp.anims["OnHoverEnter"] =
             animator->addVec(Core::AnimDesc<glm::vec2>{
                 .valPtr = &transform.scale,
                 .start = glm::vec2(100.f, 80.f),
