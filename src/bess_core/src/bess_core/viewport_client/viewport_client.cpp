@@ -10,6 +10,10 @@ namespace Bess::Core {
     }
 
     void ViewportClient::shutdown() {
+        if (m_attachedScene != nullptr) {
+            m_animSystem.detachFromScene(m_attachedScene);
+        }
+
         m_attachedScene = nullptr;
         m_prevFrameState = {};
     }
@@ -19,7 +23,17 @@ namespace Bess::Core {
 
     void ViewportClient::attachScene(
         const std::shared_ptr<Canvas::ISceneBase> &scene) {
+        if (scene == nullptr) {
+            BESS_ERROR("Cannot attach null scene to viewport client");
+            return;
+        }
+
+        if (m_attachedScene != nullptr) {
+            m_animSystem.detachFromScene(m_attachedScene);
+        }
+
         m_attachedScene = scene;
+        m_animSystem.attachToScene(scene);
     }
 
     void ViewportClient::update(TimeMs ts,
@@ -81,22 +95,15 @@ namespace Bess::Core {
 
         // Remove hover state from previous entity if it was valid
         if (m_prevFrameState.prevPickingId.isValid() && reg.valid(prevEntity)) {
-            reg.remove<Canvas::EnttComp::EntityHovered>(prevEntity);
-            auto anim = reg.try_get<Canvas::EnttComp::Animations>(prevEntity);
-            if (anim) {
-                anim->playAndStopOthers("OnHoverLeave");
-            }
+            reg.remove<Canvas::ECS::Comps::EntityHovered>(prevEntity);
         }
 
         const auto newEntity = (entt::entity)pickingId.runtimeId;
 
         // Add hover state to new entity if it is valid
         if (pickingId.isValid() && reg.valid(newEntity)) {
-            reg.emplace_or_replace<Canvas::EnttComp::EntityHovered>(newEntity);
-            auto anim = reg.try_get<Canvas::EnttComp::Animations>(newEntity);
-            if (anim) {
-                anim->playAndStopOthers("OnHoverEnter");
-            }
+            reg.emplace_or_replace<Canvas::ECS::Comps::EntityHovered>(
+                newEntity);
         }
     }
 } // namespace Bess::Core

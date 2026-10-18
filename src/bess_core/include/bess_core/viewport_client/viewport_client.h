@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bess_core/scene_v2/entt_systems.h"
 #include "bess_core/scene_v2/scene_base.h"
 #include <memory>
 
@@ -31,5 +32,7 @@ namespace Bess::Core {
         struct PrevFrameState {
             PickingId prevPickingId = PickingId::invalid();
         } m_prevFrameState;
+
+        ECS::Systems::AnimationSystem m_animSystem;
     };
 } // namespace Bess::Core

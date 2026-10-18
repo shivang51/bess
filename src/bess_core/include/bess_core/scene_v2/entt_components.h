@@ -1,3 +1,5 @@
+#pragma once
+
 #include "bess_core/animator/animator.h"
 #include "common/bess_uuid.h"
 #include "common/types.h"
@@ -6,7 +8,7 @@
 #include "entt/fwd.hpp"
 #include "sim_driver/sim_driver.h"
 
-namespace Bess::Canvas::EnttComp {
+namespace Bess::Canvas::ECS::Comps {
     struct Id {
         UUID id;
     };
@@ -57,7 +59,7 @@ namespace Bess::Canvas::EnttComp {
     };
 
     struct EntityHovered {
-        bool justlikethis = true;
+        UUID sceneId = UUID::null;
     };
 
     struct ParentHovered {
@@ -66,24 +68,34 @@ namespace Bess::Canvas::EnttComp {
     };
 
     struct Animations {
-        HashMap<std::string, std::shared_ptr<Bess::Core::AnimationBase>> anims;
+        typedef std::vector<std::shared_ptr<Bess::Core::AnimationBase>>
+            TAnimClips;
 
-        // Plays the specified animation and stops all other animations in the
-        // map.
-        // If animation is not found, it will stop all other animations.
-        void playAndStopOthers(const std::string &animName) {
-            for (auto &[_, anim] : anims) {
-                anim->stop();
+        // Map of <sceneId, map<animationName, clips>>
+        HashMap<UUID, HashMap<std::string, TAnimClips>> animations;
+
+        // Plays the specified clips for a scene and stops all other animations
+        // in that scene in the map. If animation is not found, it will stop all
+        // other animations.
+        void playAndStopOthers(const UUID &sceneId,
+                               const std::string &animName) {
+            if (!animations.contains(sceneId)) {
+                return;
+            }
+
+            const auto &anims = animations.at(sceneId);
+            for (const auto &[name, clips] : anims) {
+                for (const auto &clip : clips) {
+                    clip->stop();
+                }
             }
 
             const auto it = anims.find(animName);
             if (it != anims.end()) {
-                it->second->play(true);
+                for (const auto &clip : it->second) {
+                    clip->play(true);
+                }
             }
         }
-
-        bool hasAnimation(const std::string &animName) const {
-            return anims.contains(animName);
-        }
     };
-}; // namespace Bess::Canvas::EnttComp
+}; // namespace Bess::Canvas::ECS::Comps
