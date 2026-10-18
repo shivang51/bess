@@ -21,12 +21,15 @@ namespace Bess::Core {
         T end;
         TimeMs duration;
         Loop loop = Loop::none;
+        bool startFromCurrent = false;
     };
 
     class BESS_API AnimationBase {
       public:
         virtual ~AnimationBase() = default;
         virtual void update(TimeMs ts) = 0;
+        virtual void play(bool restart = false) = 0;
+        virtual void stop() = 0;
     };
 
     typedef std::function<void()> TOnAnimFinish;
@@ -46,6 +49,8 @@ namespace Bess::Core {
 
         MAKE_GETTER_SETTER(TimeMs, Duration, m_duration);
         MAKE_GETTER_SETTER(TimeMs, CurrTime, m_currTime);
+        MAKE_GETTER_SETTER(Loop, LoopMode, m_loop);
+        MAKE_GETTER_SETTER(bool, StartFromCurrent, m_startFromCurrent);
 
         MAKE_GETTER_SETTER(std::string, Label, m_label);
         MAKE_GETTER_SETTER(TOnAnimFinish, OnAnimFinish, m_onAnimFinish)
@@ -60,6 +65,7 @@ namespace Bess::Core {
             anim->m_startVal = desc.start;
             anim->m_endVal = desc.end;
             anim->m_loop = desc.loop;
+            anim->m_startFromCurrent = desc.startFromCurrent;
             return anim;
         }
 
@@ -108,8 +114,12 @@ namespace Bess::Core {
             }
         }
 
-        void play(bool restart = false) {
+        void play(bool restart = false) override {
             m_state = AnimationState::playing;
+
+            if (m_startFromCurrent) {
+                m_startVal = *m_currVal;
+            }
 
             if (restart) {
                 reset();
@@ -125,7 +135,7 @@ namespace Bess::Core {
             }
         }
 
-        void stop() {
+        void stop() override {
             m_state = AnimationState::stopped;
             reset();
         }
@@ -166,6 +176,8 @@ namespace Bess::Core {
         TMixerFn m_mixerFn = nullptr;
         std::string m_label = "Unlabeled";
         Loop m_loop = Loop::none;
+
+        bool m_startFromCurrent = false;
 
         TOnAnimFinish m_onAnimFinish = nullptr;
         TOnValChange m_onValChange = nullptr;

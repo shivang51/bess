@@ -1,3 +1,4 @@
+#include "bess_core/animator/animator.h"
 #include "common/bess_uuid.h"
 #include "common/types.h"
 #include "entt/entity/entity.hpp"
@@ -62,5 +63,9 @@ namespace Bess::Canvas::EnttComp {
     struct ParentHovered {
         // Child due to which parent got hovered
         entt::entity childEnt = entt::null;
+    };
+
+    struct Animations {
+        HashMap<std::string, std::shared_ptr<Bess::Core::AnimationBase>> anims;
     };
 }; // namespace Bess::Canvas::EnttComp

@@ -84,19 +84,10 @@ namespace Bess::Canvas {
 
             const auto &transform = reg.get<EnttComp::Transform>(entity);
 
-            const bool isHovered =
-                reg.any_of<EnttComp::ParentHovered, EnttComp::EntityHovered>(
-                    entity);
-
-            if (isHovered) {
-                BESS_TRACE("Hovered Entity: {}", (uint32_t)entity);
-            }
-
             if (reg.all_of<EnttComp::SimEngineHandle>(entity)) {
                 view.renderer->drawQuad({
                     .position = parentPos + transform.position,
-                    .size = transform.scale +
-                            (isHovered ? glm::vec2(20.f) : glm::vec2(0.f)),
+                    .size = transform.scale,
                     .zIndex = parentPos.z + transform.position.z,
                     .color = ViewportTheme::colors.componentBG,
                     .id =
@@ -158,6 +149,30 @@ namespace Bess::Canvas {
         auto &transform = reg.emplace<EnttComp::Transform>(ent);
         transform.scale = glm::vec2(100.f, 80.f);
         transform.position = glm::vec3(0.f, 0.f, 1.f);
+
+        const auto &animator =
+            GAppContext::getInstance().getSubSystem<Core::Animator>();
+
+        auto &animationComp = reg.emplace<EnttComp::Animations>(ent);
+
+        animationComp.anims["OnHover"] =
+            animator->addVec(Core::AnimDesc<glm::vec2>{
+                .valPtr = &transform.scale,
+                .start = glm::vec2(100.f, 80.f),
+                .end = glm::vec2(108.f, 88.f),
+                .duration = TimeMs(200),
+                .startFromCurrent = true,
+            });
+
+        animationComp.anims["OnHoverLeave"] =
+            animator->addVec(Core::AnimDesc<glm::vec2>{
+                .valPtr = &transform.scale,
+                .start = glm::vec2(108.f, 88.f),
+                .end = glm::vec2(100.f, 80.f),
+                .duration = TimeMs(200),
+                .startFromCurrent = true,
+            });
+
         reg.emplace<EnttComp::Label>(ent, "Test Component");
         reg.emplace<EnttComp::SimEngineHandle>(ent);
 

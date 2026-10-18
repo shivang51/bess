@@ -59,13 +59,19 @@ namespace Bess::Core {
         const auto &pickingId = viewportCtx->inputCtx.pickingId;
 
         auto &reg = m_attachedScene->getSceneState()->getRegistry();
+
+        const auto hoveredView = reg.view<Canvas::EnttComp::EntityHovered>();
+
+        entt::entity prevHoveredEntity = entt::null;
+
+        if (hoveredView.size() > 0) {
+            prevHoveredEntity = *hoveredView.begin();
+        }
+
         reg.clear<Canvas::EnttComp::EntityHovered>();
         reg.clear<Canvas::EnttComp::ParentHovered>();
 
         if (pickingId.isValid()) {
-
-            BESS_TRACE("Hovered Entity result: {}", pickingId.runtimeId);
-
             const auto entity = (entt::entity)pickingId.runtimeId;
 
             if (reg.valid(entity)) {
@@ -82,7 +88,53 @@ namespace Bess::Core {
                     }
                 }
             } else {
-                BESS_WARN("Invalid Entity {}", pickingId.runtimeId);
+                BESS_WARN("Picked entity {} is not valid in the registry",
+                          (uint32_t)entity);
+            }
+
+            if (reg.valid(entity)) {
+                auto anim = reg.try_get<Canvas::EnttComp::Animations>(entity);
+                if (anim && prevHoveredEntity != entity &&
+                    anim->anims.contains("OnHover")) {
+                    auto hoverAnim = anim->anims.at("OnHover");
+                    hoverAnim->play(true);
+                }
+
+                if (anim && prevHoveredEntity != entity &&
+                    anim->anims.contains("OnHoverLeave")) {
+                    auto hoverLaveAnim = anim->anims.at("OnHoverLeave");
+                    hoverLaveAnim->stop();
+                }
+            }
+
+            if (reg.valid(prevHoveredEntity)) {
+                auto anim = reg.try_get<Canvas::EnttComp::Animations>(
+                    prevHoveredEntity);
+                if (anim && prevHoveredEntity != entity &&
+                    anim->anims.contains("OnHover")) {
+                    auto hoverAnim = anim->anims.at("OnHover");
+                    hoverAnim->stop();
+                }
+
+                if (anim && prevHoveredEntity != entity &&
+                    anim->anims.contains("OnHoverLeave")) {
+                    auto hoverLaveAnim = anim->anims.at("OnHoverLeave");
+                    hoverLaveAnim->play(true);
+                }
+            }
+        } else {
+            if (reg.valid(prevHoveredEntity)) {
+                auto anim = reg.try_get<Canvas::EnttComp::Animations>(
+                    prevHoveredEntity);
+                if (anim && anim->anims.contains("OnHover")) {
+                    auto hoverAnim = anim->anims.at("OnHover");
+                    hoverAnim->stop();
+                }
+
+                if (anim && anim->anims.contains("OnHoverLeave")) {
+                    auto hoverLaveAnim = anim->anims.at("OnHoverLeave");
+                    hoverLaveAnim->play(true);
+                }
             }
         }
     }
