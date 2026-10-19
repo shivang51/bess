@@ -109,6 +109,7 @@ set(Header_Files
 	
 	"include/bess_core/sub_systems/input_sub_system.h"
 	"include/bess_core/sub_systems/input_sub_system_types.h"
+	"include/bess_core/sub_systems/action_system/action_sub_system.h"
 )
 
 source_group("include/bess_core" FILES ${Header_Files})
@@ -188,6 +189,7 @@ set(Source_Files
 	"src/bess_core/settings/viewport_theme.cpp"
 	
 	"src/bess_core/sub_systems/input_sub_system.cpp"
+	"src/bess_core/sub_systems/action_system/action_sub_system.cpp"
 	
 	"src/bess_core/scene/scene_ui/layout.cpp"
 	"src/bess_core/viewport_client/viewport_client.cpp"

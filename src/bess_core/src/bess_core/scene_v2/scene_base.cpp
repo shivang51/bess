@@ -7,7 +7,7 @@
 #include <queue>
 #include <ranges>
 
-namespace Bess::Canvas {
+namespace Bess::Core::Canvas {
     void ISceneState::init() {
         trashAll();
         m_sceneTree = std::make_shared<SceneTree>();
@@ -349,4 +349,4 @@ namespace Bess::Canvas {
 
     void ISceneBase::clear() {
     }
-} // namespace Bess::Canvas
+} // namespace Bess::Core::Canvas

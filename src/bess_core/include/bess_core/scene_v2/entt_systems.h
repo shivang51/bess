@@ -6,7 +6,7 @@
 #include "common/bess_uuid.h"
 #include "entt/entt.hpp"
 
-namespace Bess::Core::ECS::Systems {
+namespace Bess::Core::Canvas::ECS::Systems {
 
     class BESS_API ISystem {
       public:
@@ -14,10 +14,10 @@ namespace Bess::Core::ECS::Systems {
         virtual ~ISystem() = default;
 
         virtual void
-        attachToScene(const std::shared_ptr<Canvas::ISceneBase> &scene) = 0;
+        attachToScene(const std::shared_ptr<ISceneBase> &scene) = 0;
 
         virtual void
-        detachFromScene(const std::shared_ptr<Canvas::ISceneBase> &scene) = 0;
+        detachFromScene(const std::shared_ptr<ISceneBase> &scene) = 0;
     };
 
     class BESS_API AnimationSystem : ISystem {
@@ -26,7 +26,7 @@ namespace Bess::Core::ECS::Systems {
         ~AnimationSystem() override = default;
 
         void onHoverEnter(entt::registry &reg, entt::entity entity) {
-            auto anim = reg.try_get<Canvas::ECS::Comps::Animations>(entity);
+            auto anim = reg.try_get<ECS::Comps::Animations>(entity);
 
             if (anim) {
                 anim->playAndStopOthers(m_sceneId, "OnHoverEnter");
@@ -34,15 +34,14 @@ namespace Bess::Core::ECS::Systems {
         }
 
         void onHoverLeave(entt::registry &reg, entt::entity entity) {
-            auto anim = reg.try_get<Canvas::ECS::Comps::Animations>(entity);
+            auto anim = reg.try_get<ECS::Comps::Animations>(entity);
 
             if (anim) {
                 anim->playAndStopOthers(m_sceneId, "OnHoverLeave");
             }
         }
 
-        void attachToScene(
-            const std::shared_ptr<Canvas::ISceneBase> &scene) override {
+        void attachToScene(const std::shared_ptr<ISceneBase> &scene) override {
             m_sceneId = scene->getSceneId();
             const auto &sceneState = scene->getSceneState();
 
@@ -60,8 +59,8 @@ namespace Bess::Core::ECS::Systems {
                 .connect<&AnimationSystem::onHoverLeave>(this);
         }
 
-        void detachFromScene(
-            const std::shared_ptr<Canvas::ISceneBase> &scene) override {
+        void
+        detachFromScene(const std::shared_ptr<ISceneBase> &scene) override {
             const auto &sceneState = scene->getSceneState();
 
             if (!sceneState) {
@@ -81,4 +80,4 @@ namespace Bess::Core::ECS::Systems {
       private:
         UUID m_sceneId;
     };
-} // namespace Bess::Core::ECS::Systems
+} // namespace Bess::Core::Canvas::ECS::Systems

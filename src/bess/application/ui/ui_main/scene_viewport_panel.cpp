@@ -6,7 +6,6 @@
 #include "bess_core/scene/scene_draw_context.h"
 #include "bess_core/scene_driver.h"
 #include "bess_core/scene_v2/components_scene.h"
-#include "bess_core/sub_systems/input_sub_system.h"
 #include "bess_wgpu/wgpu_texture.h"
 #include "common/bess_uuid.h"
 #include "common/helpers.h"
@@ -49,7 +48,7 @@ namespace Bess::UI {
         m_pickingTexture->init();
 
         m_camera = std::make_shared<Camera>(800.f, 600.f);
-        m_attachedSceneV2 = std::make_shared<Canvas::ComponentsScene>();
+        m_attachedSceneV2 = std::make_shared<Core::Canvas::ComponentsScene>();
         m_attachedSceneV2->init();
 
         m_flags |=

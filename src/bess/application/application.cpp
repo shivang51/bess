@@ -2,6 +2,7 @@
 #include "bess_core/animator/animator.h"
 #include "bess_core/asset_manager/asset_manager.h"
 #include "bess_core/g_app_context.h"
+#include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/input_sub_system.h"
 #include "common/bess_assert.h"
 #include "common/logger.h"
@@ -85,6 +86,7 @@ namespace Bess {
 
         appCtx.addSubSystem<Config::Settings>();
         appCtx.addSubSystem<InputSubSystem>();
+        appCtx.addSubSystem<Core::ActionSystem::ActionSubSystem>();
         appCtx.addSubSystem<EventSystem::EventDispatcher>();
         appCtx.addSubSystem<Svc::WindowDropService>();
         m_mainWindow = appCtx.addSubSystem<Window>(800, 660, "Bess");

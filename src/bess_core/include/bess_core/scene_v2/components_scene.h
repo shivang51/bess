@@ -1,11 +1,10 @@
 #pragma once
 
-#include "bess_core/scene/scene.h"
 #include "common/bess_api.h"
 
 #include "bess_core/scene_v2/scene_base.h"
 
-namespace Bess::Canvas {
+namespace Bess::Core::Canvas {
     class BESS_API ComponentsScene : public ISceneBase {
       public:
         void init() override;
@@ -13,4 +12,4 @@ namespace Bess::Canvas {
         void update(TimeMs ts) override;
         void draw(View2D &view) override;
     };
-} // namespace Bess::Canvas
+} // namespace Bess::Core::Canvas

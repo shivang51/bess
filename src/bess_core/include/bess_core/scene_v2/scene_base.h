@@ -11,7 +11,10 @@
 #include <memory>
 #include <stack>
 
-namespace Bess::Canvas {
+namespace Bess::Core::Canvas {
+    using Transform = ::Bess::Canvas::Transform;
+    using View2D = ::Bess::Canvas::View2D;
+
     typedef std::string SEntityTag;
 
     class BESS_API ISceneEntity {
@@ -211,4 +214,4 @@ namespace Bess::Canvas {
         UUID m_uuid;
         std::shared_ptr<ISceneState> m_sceneState = nullptr;
     };
-} // namespace Bess::Canvas
+} // namespace Bess::Core::Canvas

@@ -1,12 +1,11 @@
 #include "bess_core/scene_v2/components_scene.h"
-#include "bess_core/scene/scene_state/components/scene_component_types.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/scene_base.h"
 #include "bess_core/settings/viewport_theme.h"
 #include "common/types.h"
 #include "entt/fwd.hpp"
 
-namespace Bess::Canvas {
+namespace Bess::Core::Canvas {
     namespace {
 #define INP_SLOT_TAG "i_slot"
 #define OUT_SLOT_TAG "o_slot"
@@ -21,61 +20,6 @@ namespace Bess::Canvas {
             yOff += 20.f;
             return yOff;
         }
-
-        void drawComp(const std::shared_ptr<STreeNode> &node,
-                      View2D &view,
-                      const glm::vec3 &pos) {
-            const auto &transform = node->entity->getTransform();
-            view.renderer->drawQuad({
-                .position = pos,
-                .size = transform.scale,
-                .zIndex = pos.z,
-                .color = ViewportTheme::colors.componentBG,
-            });
-        }
-
-        void drawSlot(const std::shared_ptr<STreeNode> &node,
-                      View2D &view,
-                      const glm::vec3 &pos) {
-            const auto &transform = node->entity->getTransform();
-            view.renderer->drawCircle({
-                .position = pos,
-                .radius = transform.scale.x,
-                .zIndex = pos.z,
-                .color = ViewportTheme::colors.stateLow,
-            });
-        }
-
-        void drawNode(const std::shared_ptr<STreeNode> &node,
-                      View2D &view,
-                      const glm::vec3 &parentPos = glm::vec3(0.f, 0.f, 0.f)) {
-            const auto &transform = node->entity->getTransform();
-
-            const glm::vec3 pos = transform.position + parentPos;
-
-            if (node->entity->getTag() == COMP_TAG) {
-                drawComp(node, view, pos);
-            } else if (node->entity->getTag() == INP_SLOT_TAG ||
-                       node->entity->getTag() == OUT_SLOT_TAG) {
-                drawSlot(node, view, pos);
-            }
-
-            for (const auto &child : node->children) {
-                drawNode(child, view, pos);
-            }
-        }
-
-        void drawTree(const std::vector<std::shared_ptr<STreeNode>> &roots,
-                      View2D &view) {
-            for (const auto &rootNode : roots) {
-                drawNode(rootNode, view);
-            }
-        }
-
-        struct NodeHandle {
-            entt::registry *registry;
-            entt::entity entity;
-        };
 
         void drawEntity(entt::registry &reg,
                         entt::entity entity,
@@ -240,4 +184,4 @@ namespace Bess::Canvas {
 
         view.endFrame();
     }
-} // namespace Bess::Canvas
+} // namespace Bess::Core::Canvas

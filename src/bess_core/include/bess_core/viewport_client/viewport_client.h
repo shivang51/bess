@@ -1,12 +1,16 @@
 #pragma once
 
+#include "bess_core/scene/scene.h"
 #include "bess_core/scene_v2/entt_systems.h"
 #include "bess_core/scene_v2/scene_base.h"
+#include "bess_core/sub_systems/input_sub_system_types.h"
 #include <memory>
 
 /// Will be responsible to deliver events, picking ids, etc
 /// to attached scene.
 namespace Bess::Core {
+
+    using ViewportUpdateContext = ::Bess::Canvas::ViewportUpdateContext;
 
     class ViewportClient {
       public:
@@ -20,19 +24,26 @@ namespace Bess::Core {
 
         void attachScene(const std::shared_ptr<Canvas::ISceneBase> &scene);
 
-        void update(TimeMs ts, const Canvas::ViewportUpdateContext &ctx);
+        void update(TimeMs ts, const ViewportUpdateContext &ctx);
 
       private:
-        void updateHoverState(const Canvas::ViewportUpdateContext &ctx,
-                              const PickingId &pickingId);
+        void updateHoverState(const ViewportUpdateContext &ctx);
+
+        void handelInput(const ViewportUpdateContext &ctx);
+
+        void handelLeftMouseAction(const MouseButtonAction &action);
+        void handelMiddleMouseAction(const MouseButtonAction &action);
+        void handelMouseMove(const MouseButtonAction &action);
 
       private:
         std::shared_ptr<Canvas::ISceneBase> m_attachedScene = nullptr;
 
-        struct PrevFrameState {
-            PickingId prevPickingId = PickingId::invalid();
-        } m_prevFrameState;
+        struct FrameState {
+            PickingId pickingId = PickingId::invalid();
+        } m_prevFrameState = {};
 
-        ECS::Systems::AnimationSystem m_animSystem;
+        FrameState m_frameState = {};
+
+        Canvas::ECS::Systems::AnimationSystem m_animSystem;
     };
 } // namespace Bess::Core

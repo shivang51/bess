@@ -8,7 +8,7 @@
 #include "entt/fwd.hpp"
 #include "sim_driver/sim_driver.h"
 
-namespace Bess::Canvas::ECS::Comps {
+namespace Bess::Core::Canvas::ECS::Comps {
     struct Id {
         UUID id;
     };
@@ -98,4 +98,8 @@ namespace Bess::Canvas::ECS::Comps {
             }
         }
     };
-}; // namespace Bess::Canvas::ECS::Comps
+
+    struct Selected {
+        bool justlikethat = false;
+    };
+}; // namespace Bess::Core::Canvas::ECS::Comps
