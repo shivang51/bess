@@ -2,6 +2,7 @@
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/scene_base.h"
 #include "bess_core/settings/viewport_theme.h"
+#include "common/bess_uuid.h"
 #include "common/types.h"
 #include "entt/fwd.hpp"
 
@@ -28,12 +29,15 @@ namespace Bess::Core::Canvas {
 
             const auto &transform = reg.get<ECS::Comps::Transform>(entity);
 
+            const bool isSelected = reg.all_of<ECS::Comps::Selected>(entity);
+
             if (reg.all_of<ECS::Comps::SimEngineHandle>(entity)) {
                 view.renderer->drawQuad({
                     .position = parentPos + transform.position,
                     .size = transform.scale,
                     .zIndex = parentPos.z + transform.position.z,
-                    .color = ViewportTheme::colors.componentBG,
+                    .color = isSelected ? ViewportTheme::colors.selectedComp
+                                        : ViewportTheme::colors.componentBG,
                     .id =
                         PickingId{
                             .runtimeId = (uint32_t)entity,
@@ -72,6 +76,83 @@ namespace Bess::Core::Canvas {
                 drawEntity(reg, entity, view);
             }
         }
+
+        void constructComp(entt::registry &reg,
+                           const glm::vec3 &pos,
+                           const UUID &sceneId) {
+            auto ent = reg.create();
+            auto parentEnt = ent;
+
+            auto &childrenComp = reg.emplace<ECS::Comps::Children>(ent);
+            childrenComp.children.reserve(4);
+            auto &children = childrenComp.children;
+
+            auto ent1 = reg.emplace<ECS::Comps::Id>(ent);
+
+            auto &transform = reg.emplace<ECS::Comps::Transform>(ent);
+            transform.scale = glm::vec2(100.f, 80.f);
+            transform.position = pos;
+
+            const auto &animator =
+                GAppContext::getInstance().getSubSystem<Core::Animator>();
+
+            auto &animationComp = reg.emplace<ECS::Comps::Animations>(ent);
+
+            animationComp.animations[sceneId]["OnHoverEnter"].emplace_back(
+                animator->addVec(Core::AnimDesc<glm::vec2>{
+                    .valPtr = &transform.scale,
+                    .start = glm::vec2(100.f, 80.f),
+                    .end = glm::vec2(108.f, 88.f),
+                    .duration = TimeMs(200),
+                    .startFromCurrent = true,
+                }));
+
+            animationComp.animations[sceneId]["OnHoverLeave"].emplace_back(
+                animator->addVec(Core::AnimDesc<glm::vec2>{
+                    .valPtr = &transform.scale,
+                    .start = glm::vec2(108.f, 88.f),
+                    .end = glm::vec2(100.f, 80.f),
+                    .duration = TimeMs(200),
+                    .startFromCurrent = true,
+                }));
+
+            reg.emplace<ECS::Comps::Label>(ent, "Test Component");
+            reg.emplace<ECS::Comps::SimEngineHandle>(ent);
+
+            ent = reg.create();
+            reg.emplace<ECS::Comps::Id>(ent);
+            reg.emplace<ECS::Comps::Transform>(
+                ent, glm::vec2(4.f, 4.f), glm::vec3(-40.f, -10.f, 0.001f));
+            reg.emplace<ECS::Comps::Parent>(ent, ent1.id, parentEnt);
+            reg.emplace<ECS::Comps::Port>(ent,
+                                          SimEngine::PortDirection::input,
+                                          SimEngine::SignalKind::digital,
+                                          0);
+
+            children.insert(ent);
+
+            ent = reg.create();
+            reg.emplace<ECS::Comps::Id>(ent);
+            reg.emplace<ECS::Comps::Transform>(
+                ent, glm::vec2(4.f, 4.f), glm::vec3(-40.f, 10.f, 0.001f));
+            reg.emplace<ECS::Comps::Parent>(ent, ent1.id, parentEnt);
+            reg.emplace<ECS::Comps::Port>(ent,
+                                          SimEngine::PortDirection::input,
+                                          SimEngine::SignalKind::digital,
+                                          1);
+            children.insert(ent);
+
+            ent = reg.create();
+            reg.emplace<ECS::Comps::Id>(ent);
+            reg.emplace<ECS::Comps::Transform>(
+                ent, glm::vec2(4.f, 4.f), glm::vec3(40.f, -10.f, 0.001f));
+            reg.emplace<ECS::Comps::Parent>(ent, ent1.id, parentEnt);
+            reg.emplace<ECS::Comps::Port>(ent,
+                                          SimEngine::PortDirection::output,
+                                          SimEngine::SignalKind::digital,
+                                          0);
+            children.insert(ent);
+        }
     } // namespace
 
     void ComponentsScene::init() {
@@ -81,78 +162,11 @@ namespace Bess::Core::Canvas {
         }
 
         auto &reg = m_sceneState->getRegistry();
-        auto ent = reg.create();
-        auto parentEnt = ent;
 
-        auto &childrenComp = reg.emplace<ECS::Comps::Children>(ent);
-        childrenComp.children.reserve(4);
-        auto &children = childrenComp.children;
-
-        auto ent1 = reg.emplace<ECS::Comps::Id>(ent);
-
-        auto &transform = reg.emplace<ECS::Comps::Transform>(ent);
-        transform.scale = glm::vec2(100.f, 80.f);
-        transform.position = glm::vec3(0.f, 0.f, 1.f);
-
-        const auto &animator =
-            GAppContext::getInstance().getSubSystem<Core::Animator>();
-
-        auto &animationComp = reg.emplace<ECS::Comps::Animations>(ent);
-
-        animationComp.animations[m_uuid]["OnHoverEnter"].emplace_back(
-            animator->addVec(Core::AnimDesc<glm::vec2>{
-                .valPtr = &transform.scale,
-                .start = glm::vec2(100.f, 80.f),
-                .end = glm::vec2(108.f, 88.f),
-                .duration = TimeMs(200),
-                .startFromCurrent = true,
-            }));
-
-        animationComp.animations[m_uuid]["OnHoverLeave"].emplace_back(
-            animator->addVec(Core::AnimDesc<glm::vec2>{
-                .valPtr = &transform.scale,
-                .start = glm::vec2(108.f, 88.f),
-                .end = glm::vec2(100.f, 80.f),
-                .duration = TimeMs(200),
-                .startFromCurrent = true,
-            }));
-
-        reg.emplace<ECS::Comps::Label>(ent, "Test Component");
-        reg.emplace<ECS::Comps::SimEngineHandle>(ent);
-
-        ent = reg.create();
-        reg.emplace<ECS::Comps::Id>(ent);
-        reg.emplace<ECS::Comps::Transform>(
-            ent, glm::vec2(4.f, 4.f), glm::vec3(-40.f, -10.f, 0.001f));
-        reg.emplace<ECS::Comps::Parent>(ent, ent1.id, parentEnt);
-        reg.emplace<ECS::Comps::Port>(ent,
-                                      SimEngine::PortDirection::input,
-                                      SimEngine::SignalKind::digital,
-                                      0);
-
-        children.insert(ent);
-
-        ent = reg.create();
-        reg.emplace<ECS::Comps::Id>(ent);
-        reg.emplace<ECS::Comps::Transform>(
-            ent, glm::vec2(4.f, 4.f), glm::vec3(-40.f, 10.f, 0.001f));
-        reg.emplace<ECS::Comps::Parent>(ent, ent1.id, parentEnt);
-        reg.emplace<ECS::Comps::Port>(ent,
-                                      SimEngine::PortDirection::input,
-                                      SimEngine::SignalKind::digital,
-                                      1);
-        children.insert(ent);
-
-        ent = reg.create();
-        reg.emplace<ECS::Comps::Id>(ent);
-        reg.emplace<ECS::Comps::Transform>(
-            ent, glm::vec2(4.f, 4.f), glm::vec3(40.f, -10.f, 0.001f));
-        reg.emplace<ECS::Comps::Parent>(ent, ent1.id, parentEnt);
-        reg.emplace<ECS::Comps::Port>(ent,
-                                      SimEngine::PortDirection::output,
-                                      SimEngine::SignalKind::digital,
-                                      0);
-        children.insert(ent);
+        constructComp(reg, glm::vec3(0, 0, 1.f), m_uuid);
+        constructComp(reg, glm::vec3(200, 0, 1.f), m_uuid);
+        constructComp(reg, glm::vec3(0, 200, 1.f), m_uuid);
+        constructComp(reg, glm::vec3(200, 200, 1.f), m_uuid);
     }
 
     void ComponentsScene::destroy() {

@@ -31,15 +31,21 @@ namespace Bess::Core {
 
         void handelInput(const ViewportUpdateContext &ctx);
 
+        void handelMouseMove(const ViewportUpdateContext &ctx);
+        void handelMouseWheel(const ViewportUpdateContext &ctx);
+
         void handelLeftMouseAction(const MouseButtonAction &action);
+        void handelRightMouseAction(const MouseButtonAction &action);
         void handelMiddleMouseAction(const MouseButtonAction &action);
-        void handelMouseMove(const MouseButtonAction &action);
 
       private:
         std::shared_ptr<Canvas::ISceneBase> m_attachedScene = nullptr;
 
         struct FrameState {
             PickingId pickingId = PickingId::invalid();
+            bool leftMousePressed = false;
+            bool middleMousePressed = false;
+            bool rightMousePressed = false;
         } m_prevFrameState = {};
 
         FrameState m_frameState = {};

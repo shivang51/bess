@@ -1,5 +1,4 @@
 #include "bess_core/viewport_client/viewport_client.h"
-#include "bess_core/scene/scene.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/input_sub_system.h"
@@ -167,6 +166,62 @@ namespace Bess::Core {
         if (handeledByAction) {
             return;
         }
+
+        const auto &frameInputState = inputSubSystem->getFrameInpState();
+
+        if (frameInputState.hasMouseBtnEvent) {
+            const auto &mouseBtn = frameInputState.mouseBtnState.button;
+            const auto &mouseAction = frameInputState.mouseBtnState.action;
+
+            if (mouseBtn == MouseButton::left) {
+                handelLeftMouseAction(mouseAction);
+            } else if (mouseBtn == MouseButton::right) {
+                handelRightMouseAction(mouseAction);
+            } else if (mouseBtn == MouseButton::middle) {
+                handelMiddleMouseAction(mouseAction);
+            }
+        }
+
+        if (frameInputState.hasMouseMoved) {
+            handelMouseMove(ctx);
+        }
+
+        if (frameInputState.hasMouseWheelScrolled) {
+            handelMouseWheel(ctx);
+        }
+    }
+
+    void ViewportClient::handelMouseMove(const ViewportUpdateContext &ctx) {
+        const auto &inputSubSystem =
+            GAppContext::getInstance().getSubSystem<InputSubSystem>();
+
+        if (inputSubSystem->isMouseBtnPressed(MouseButton::middle)) {
+            const auto &frameInputState = inputSubSystem->getFrameInpState();
+
+            const auto &mouseMove = inputSubSystem->getMouseMoveState();
+            ctx.camera->incrementPos(-mouseMove.delta);
+        }
+    }
+
+    void ViewportClient::handelMouseWheel(const ViewportUpdateContext &ctx) {
+
+        const auto &inputSubSystem =
+            GAppContext::getInstance().getSubSystem<InputSubSystem>();
+
+        const auto &frameInputState = inputSubSystem->getFrameInpState();
+
+        const auto &mouseWheel = inputSubSystem->getMouseWheelState();
+        const auto &delta = mouseWheel.offset;
+
+        if (inputSubSystem->isCtrlPressed()) {
+            const auto pos = ctx.viewportCtx->inputCtx.mousePos;
+            ctx.camera->incrementZoomToPoint(ctx.camera->toWorldPos(pos),
+                                             delta.y * 0.1f);
+        } else {
+            glm::vec2 dPos = delta;
+            dPos *= 10.f / ctx.camera->getZoom() * -1.f;
+            ctx.camera->incrementPos(dPos);
+        }
     }
 
     void
@@ -175,6 +230,7 @@ namespace Bess::Core {
             GAppContext::getInstance().getSubSystem<InputSubSystem>();
         const auto &frameInputState = inputSubSystem->getFrameInpState();
 
+        const bool isCtrlPressed = inputSubSystem->isCtrlPressed();
         const auto &pickingId = m_frameState.pickingId;
 
         const auto entity = (entt::entity)pickingId.runtimeId;
@@ -183,11 +239,63 @@ namespace Bess::Core {
 
         const bool isEntValid = pickingId.isValid() && reg.valid(entity);
 
+        m_frameState.leftMousePressed = action == MouseButtonAction::press;
+
+        const size_t selCount = reg.view<Canvas::ECS::Comps::Selected>().size();
+
         if (action == MouseButtonAction::press) {
+            // Clear selection if invlaid zone is clicked
             if (!isEntValid) {
                 reg.clear<Canvas::ECS::Comps::Selected>();
+            } else {
+                if (isCtrlPressed) {
+                    // Toggle selection if ctrl is pressed
+                    const bool isSelected =
+                        reg.all_of<Canvas::ECS::Comps::Selected>(entity);
+
+                    if (isSelected) {
+                        reg.remove<Canvas::ECS::Comps::Selected>(entity);
+                    } else {
+                        reg.emplace<Canvas::ECS::Comps::Selected>(entity);
+                    }
+                } else if (selCount <= 1) { // Only do clear selection on
+                                            // release, for good drag UX
+                    // Clear selection if ctrl is not pressed
+                    reg.clear<Canvas::ECS::Comps::Selected>();
+                    reg.emplace_or_replace<Canvas::ECS::Comps::Selected>(
+                        entity);
+                }
+            }
+        } else if (action == MouseButtonAction::doubleClick) {
+            // For better UX, I am toggeling on double click as well if ctrl is
+            // pressed. Makes it feel blazing fast
+            if (isCtrlPressed && isEntValid) {
+                // Toggle selection if ctrl is pressed
+                const bool isSelected =
+                    reg.all_of<Canvas::ECS::Comps::Selected>(entity);
+
+                if (isSelected) {
+                    reg.remove<Canvas::ECS::Comps::Selected>(entity);
+                } else {
+                    reg.emplace<Canvas::ECS::Comps::Selected>(entity);
+                }
+            }
+        } else if (action == MouseButtonAction::release) {
+            if (isEntValid && !isCtrlPressed && selCount > 1) {
+                // Clear selection if ctrl is not pressed
+                reg.clear<Canvas::ECS::Comps::Selected>();
+                reg.emplace_or_replace<Canvas::ECS::Comps::Selected>(entity);
             }
         }
+    }
+
+    void
+    ViewportClient::handelRightMouseAction(const MouseButtonAction &action) {
+    }
+
+    void
+    ViewportClient::handelMiddleMouseAction(const MouseButtonAction &action) {
+        m_frameState.middleMousePressed = action == MouseButtonAction::press;
     }
 
 } // namespace Bess::Core
