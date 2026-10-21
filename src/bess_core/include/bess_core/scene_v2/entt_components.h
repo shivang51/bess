@@ -1,6 +1,7 @@
 #pragma once
 
 #include "bess_core/animator/animator.h"
+#include "bess_core/sub_systems/input_sub_system_types.h"
 #include "common/bess_uuid.h"
 #include "common/types.h"
 #include "entt/entity/entity.hpp"
@@ -101,5 +102,24 @@ namespace Bess::Core::Canvas::ECS::Comps {
 
     struct Selected {
         bool justlikethat = false;
+    };
+
+    // Use this if we wish the component to receive mouse events.
+    struct MouseEvents {
+        bool (*onMouseMove)(const glm::vec2 &pos,
+                            const PickingId &info) = nullptr;
+
+        bool (*onMouseWheel)(const glm::vec2 &pos,
+                             const glm::vec2 &delta,
+                             const PickingId &info) = nullptr;
+
+        bool (*onMouseButton)(const glm::vec2 &pos,
+                              MouseButton button,
+                              MouseButtonAction action,
+                              const PickingId &info) = nullptr;
+    };
+
+    struct Dragable {
+        glm::vec2 offset = {0.f, 0.f};
     };
 }; // namespace Bess::Core::Canvas::ECS::Comps

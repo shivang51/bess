@@ -39,6 +39,8 @@ namespace Bess::Core {
     }
 
     void ViewportClient::update(TimeMs ts, const ViewportUpdateContext &ctx) {
+        if (!ctx.isFocused)
+            return;
 
         Core::Renderer::PickingReadbackResult pickingResult;
         const bool gotPicking =
@@ -195,11 +197,46 @@ namespace Bess::Core {
         const auto &inputSubSystem =
             GAppContext::getInstance().getSubSystem<InputSubSystem>();
 
+        auto &reg = m_attachedScene->getSceneState()->getRegistry();
+        entt::entity entity = (entt::entity)m_frameState.pickingId.runtimeId;
+        const bool isValidEntt =
+            m_frameState.pickingId.isValid() && reg.valid((entity));
+
+        const bool isDragable =
+            isValidEntt && reg.all_of<Canvas::ECS::Comps::Dragable>(entity);
+
         if (inputSubSystem->isMouseBtnPressed(MouseButton::middle)) {
             const auto &frameInputState = inputSubSystem->getFrameInpState();
 
             const auto &mouseMove = inputSubSystem->getMouseMoveState();
             ctx.camera->incrementPos(-mouseMove.delta);
+        } else if ((dragState.isActive || isDragable) &&
+                   inputSubSystem->isMouseBtnPressed(
+                       MouseButton::left)) { // If entity is valid and mouse
+                                             // left is pressed while moving
+
+            const auto &mousePos =
+                ctx.camera->toWorldPos(inputSubSystem->getMouseMoveState().pos);
+
+            if (!dragState.isActive) {
+                dragState.reset();
+                dragState.isActive = true;
+                auto selView = reg.group<Canvas::ECS::Comps::Selected,
+                                         Canvas::ECS::Comps::Transform,
+                                         Canvas::ECS::Comps::Dragable>();
+                for (const auto &ent : selView) {
+                    auto &transform =
+                        selView.get<Canvas::ECS::Comps::Transform>(ent);
+                    auto offset = glm::vec2(transform.position) - mousePos;
+                    dragState.ents.emplace_back(ent, offset);
+                }
+            }
+
+            for (auto &[ent, offset] : dragState.ents) {
+                auto &transform = reg.get<Canvas::ECS::Comps::Transform>(ent);
+                transform.position =
+                    glm::vec3(mousePos + offset, transform.position.z);
+            }
         }
     }
 
@@ -285,6 +322,10 @@ namespace Bess::Core {
                 // Clear selection if ctrl is not pressed
                 reg.clear<Canvas::ECS::Comps::Selected>();
                 reg.emplace_or_replace<Canvas::ECS::Comps::Selected>(entity);
+            }
+
+            if (dragState.isActive) {
+                dragState.reset();
             }
         }
     }

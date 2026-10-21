@@ -1,9 +1,11 @@
 #pragma once
 
 #include "bess_core/scene/scene.h"
+#include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/entt_systems.h"
 #include "bess_core/scene_v2/scene_base.h"
 #include "bess_core/sub_systems/input_sub_system_types.h"
+#include "entt/entity/fwd.hpp"
 #include <memory>
 
 /// Will be responsible to deliver events, picking ids, etc
@@ -47,6 +49,17 @@ namespace Bess::Core {
             bool middleMousePressed = false;
             bool rightMousePressed = false;
         } m_prevFrameState = {};
+
+        struct DragState {
+            bool isActive = false;
+            // pair is of  Transform* and offset (vec2) from the camera
+            std::vector<std::pair<entt::entity, glm::vec2>> ents;
+
+            void reset() {
+                isActive = false;
+                ents.clear();
+            }
+        } dragState = {};
 
         FrameState m_frameState = {};
 

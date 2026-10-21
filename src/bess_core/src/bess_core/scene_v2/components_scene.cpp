@@ -87,6 +87,7 @@ namespace Bess::Core::Canvas {
             childrenComp.children.reserve(4);
             auto &children = childrenComp.children;
 
+            reg.emplace<ECS::Comps::Dragable>(ent);
             auto ent1 = reg.emplace<ECS::Comps::Id>(ent);
 
             auto &transform = reg.emplace<ECS::Comps::Transform>(ent);
