@@ -24,15 +24,15 @@ namespace Bess::Canvas {
 
     void ScratchLayer::init(SceneLifecycleContext &ctx) {
 
-        Core::AnimDesc desc = {
-            .valPtr = &m_radius,
+        Core::AnimDesc<float> desc = {
+            .valPtr = []() { return &m_radius; },
             .start = 0.f,
             .end = 50.f,
             .duration = TimeMs(2000),
         };
 
-        Core::AnimDesc posAnimDesc = {
-            .valPtr = &m_pos,
+        Core::AnimDesc<glm::vec2> posAnimDesc = {
+            .valPtr = []() { return &m_pos; },
             .start = {0.f, 0.f},
             .end = {0.f, -100.f},
             .duration = TimeMs(2000),

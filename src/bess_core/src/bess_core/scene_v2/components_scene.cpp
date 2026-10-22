@@ -101,7 +101,10 @@ namespace Bess::Core::Canvas {
 
             animationComp.animations[sceneId]["OnHoverEnter"].emplace_back(
                 animator->addVec(Core::AnimDesc<glm::vec2>{
-                    .valPtr = &transform.scale,
+                    .valPtr =
+                        [ent, &reg]() {
+                            return &(reg.get<ECS::Comps::Transform>(ent).scale);
+                        },
                     .start = glm::vec2(100.f, 80.f),
                     .end = glm::vec2(108.f, 88.f),
                     .duration = TimeMs(200),
@@ -110,7 +113,10 @@ namespace Bess::Core::Canvas {
 
             animationComp.animations[sceneId]["OnHoverLeave"].emplace_back(
                 animator->addVec(Core::AnimDesc<glm::vec2>{
-                    .valPtr = &transform.scale,
+                    .valPtr =
+                        [ent, &reg]() {
+                            return &(reg.get<ECS::Comps::Transform>(ent).scale);
+                        },
                     .start = glm::vec2(108.f, 88.f),
                     .end = glm::vec2(100.f, 80.f),
                     .duration = TimeMs(200),

@@ -2,7 +2,6 @@
 
 #include "common/bess_api.h"
 
-#include "common/logger.h"
 #include "common/sub_system.h"
 #include "common/types.h"
 #include <functional>
@@ -16,7 +15,8 @@ namespace Bess::Core {
     enum class Loop : uint8_t { none, loop, loopReverse };
 
     template <typename T> struct AnimDesc {
-        T *valPtr = nullptr;
+        typedef std::function<T *()> TValResFn;
+        TValResFn valPtr = nullptr;
         T start;
         T end;
         TimeMs duration;
@@ -42,7 +42,9 @@ namespace Bess::Core {
             TMixerFn;
         typedef std::function<void(const TVal &value)> TOnValChange;
 
-        MAKE_GETTER_SETTER_PTR(TVal, CurrValPtr, m_currVal);
+        MAKE_GETTER_SETTER_PTR(AnimDesc<TVal>::TValResFn,
+                               CurrValPtr,
+                               m_currValCB);
         MAKE_GETTER_SETTER(TVal, StartVal, m_startVal);
         MAKE_GETTER_SETTER(TVal, EndVal, m_endVal);
         MAKE_GETTER_SETTER(TMixerFn, MixerFn, m_mixerFn);
@@ -60,7 +62,7 @@ namespace Bess::Core {
         fromDesc(const AnimDesc<TVal> &desc) {
             BESS_ASSERT(desc.valPtr, "Needs pointer to the value");
             auto anim = std::make_shared<Animation<TVal>>();
-            anim->m_currVal = desc.valPtr;
+            anim->m_currValCB = desc.valPtr;
             anim->m_duration = desc.duration;
             anim->m_startVal = desc.start;
             anim->m_endVal = desc.end;
@@ -118,7 +120,8 @@ namespace Bess::Core {
             m_state = AnimationState::playing;
 
             if (m_startFromCurrent) {
-                m_startVal = *m_currVal;
+                auto *currVal = m_currValCB();
+                m_startVal = *currVal;
             }
 
             if (restart) {
@@ -162,11 +165,12 @@ namespace Bess::Core {
         }
 
         void setVal(TVal val) {
-            *m_currVal = val;
+            auto *currVal = m_currValCB();
+            *currVal = val;
         }
 
       private:
-        TVal *m_currVal = nullptr;
+        AnimDesc<TVal>::TValResFn m_currValCB = nullptr;
         TVal m_startVal{}, m_endVal; // start and end values of animation
 
         TimeMs m_currTime = TimeMs(0);
