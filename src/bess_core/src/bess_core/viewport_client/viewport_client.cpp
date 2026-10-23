@@ -175,21 +175,83 @@ namespace Bess::Core {
             const auto &mouseBtn = frameInputState.mouseBtnState.button;
             const auto &mouseAction = frameInputState.mouseBtnState.action;
 
-            if (mouseBtn == MouseButton::left) {
-                handelLeftMouseAction(mouseAction);
-            } else if (mouseBtn == MouseButton::right) {
-                handelRightMouseAction(mouseAction);
-            } else if (mouseBtn == MouseButton::middle) {
-                handelMiddleMouseAction(mouseAction);
+            // Check if comp will handle this
+            bool handled = false;
+            auto &reg = m_attachedScene->getSceneState()->getRegistry();
+            entt::entity entity =
+                (entt::entity)m_frameState.pickingId.runtimeId;
+            const bool isValidEntt =
+                m_frameState.pickingId.isValid() && reg.valid((entity));
+
+            if (isValidEntt) {
+                auto *mouseIntr =
+                    reg.try_get<Canvas::ECS::Comps::MouseEvents>(entity);
+                if (mouseIntr && mouseIntr->onMouseButton) {
+                    handled = mouseIntr->onMouseButton(
+                        inputSubSystem->getMouseMoveState().pos,
+                        mouseBtn,
+                        mouseAction,
+                        pickingId);
+                }
+            }
+
+            if (!handled) {
+                if (mouseBtn == MouseButton::left) {
+                    handelLeftMouseAction(mouseAction);
+                } else if (mouseBtn == MouseButton::right) {
+                    handelRightMouseAction(mouseAction);
+                } else if (mouseBtn == MouseButton::middle) {
+                    handelMiddleMouseAction(mouseAction);
+                }
             }
         }
 
         if (frameInputState.hasMouseMoved) {
-            handelMouseMove(ctx);
+            // Check if comp will handle this
+            bool handled = false;
+            auto &reg = m_attachedScene->getSceneState()->getRegistry();
+            entt::entity entity =
+                (entt::entity)m_frameState.pickingId.runtimeId;
+            const bool isValidEntt =
+                m_frameState.pickingId.isValid() && reg.valid((entity));
+            if (isValidEntt) {
+                auto *mouseIntr =
+                    reg.try_get<Canvas::ECS::Comps::MouseEvents>(entity);
+                if (mouseIntr && mouseIntr->onMouseMove) {
+                    handled = mouseIntr->onMouseMove(
+                        inputSubSystem->getMouseMoveState().pos,
+                        inputSubSystem->getMouseMoveState().delta,
+                        pickingId);
+                }
+            }
+
+            if (!handled) {
+                handelMouseMove(ctx);
+            }
         }
 
         if (frameInputState.hasMouseWheelScrolled) {
-            handelMouseWheel(ctx);
+            // Check if comp will handle this
+            bool handled = false;
+            auto &reg = m_attachedScene->getSceneState()->getRegistry();
+            entt::entity entity =
+                (entt::entity)m_frameState.pickingId.runtimeId;
+            const bool isValidEntt =
+                m_frameState.pickingId.isValid() && reg.valid((entity));
+            if (isValidEntt) {
+                auto *mouseIntr =
+                    reg.try_get<Canvas::ECS::Comps::MouseEvents>(entity);
+                if (mouseIntr && mouseIntr->onMouseWheel) {
+                    handled = mouseIntr->onMouseWheel(
+                        inputSubSystem->getMouseWheelState().pos,
+                        inputSubSystem->getMouseWheelState().offset,
+                        pickingId);
+                }
+            }
+
+            if (!handled) {
+                handelMouseWheel(ctx);
+            }
         }
     }
 

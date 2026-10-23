@@ -107,10 +107,11 @@ namespace Bess::Core::Canvas::ECS::Comps {
     // Use this if we wish the component to receive mouse events.
     struct MouseEvents {
         bool (*onMouseMove)(const glm::vec2 &pos,
+                            const glm::vec2 &delta,
                             const PickingId &info) = nullptr;
 
         bool (*onMouseWheel)(const glm::vec2 &pos,
-                             const glm::vec2 &delta,
+                             const glm::vec2 &offset,
                              const PickingId &info) = nullptr;
 
         bool (*onMouseButton)(const glm::vec2 &pos,
@@ -120,6 +121,6 @@ namespace Bess::Core::Canvas::ECS::Comps {
     };
 
     struct Dragable {
-        glm::vec2 offset = {0.f, 0.f};
+        bool justlikethat = false;
     };
 }; // namespace Bess::Core::Canvas::ECS::Comps

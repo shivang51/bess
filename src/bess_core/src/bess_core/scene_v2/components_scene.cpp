@@ -2,6 +2,7 @@
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/scene_base.h"
 #include "bess_core/settings/viewport_theme.h"
+#include "bess_core/sub_systems/input_sub_system_types.h"
 #include "common/bess_uuid.h"
 #include "common/types.h"
 #include "entt/fwd.hpp"
@@ -135,6 +136,19 @@ namespace Bess::Core::Canvas {
                                           SimEngine::PortDirection::input,
                                           SimEngine::SignalKind::digital,
                                           0);
+
+            auto &mouseEvts = reg.emplace<ECS::Comps::MouseEvents>(ent);
+            mouseEvts.onMouseButton = [](const glm::vec2 &pos,
+                                         MouseButton button,
+                                         MouseButtonAction action,
+                                         const PickingId &info) -> bool {
+                if (button == MouseButton::left) {
+                    if (action == MouseButtonAction::press) {
+                        BESS_TRACE("Slot {} Clicked", info.runtimeId);
+                    }
+                }
+                return true;
+            };
 
             children.insert(ent);
 
