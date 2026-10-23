@@ -162,7 +162,30 @@ namespace Bess::Core {
         bool handeledByAction = false;
         if (actionSubSystem) {
             const uint64_t triggerHash = formTrigger(inputSubSystem).toUint64();
-            handeledByAction = actionSubSystem->executeAction(triggerHash);
+
+            if (actionSubSystem->hasAction(triggerHash)) {
+                const auto scope = actionSubSystem->getScope(triggerHash);
+                ActionSystem::ActionExecCtx ctx;
+                bool gotScope = true;
+
+                switch (scope) {
+                case ActionSystem::ActionScope::app:
+                    break;
+                case ActionSystem::ActionScope::project:
+                    break;
+                case ActionSystem::ActionScope::scene:
+                    ctx.sceneCtx.state = m_attachedScene->getSceneState().get();
+                    break;
+                default:
+                    gotScope = false;
+                    break;
+                }
+
+                if (gotScope) {
+                    handeledByAction =
+                        actionSubSystem->executeAction(triggerHash, ctx);
+                }
+            }
         }
 
         if (handeledByAction) {
