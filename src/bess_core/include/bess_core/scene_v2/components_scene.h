@@ -3,6 +3,7 @@
 #include "common/bess_api.h"
 
 #include "bess_core/scene_v2/scene_base.h"
+#include "common/types.h"
 
 namespace Bess::Core::Canvas {
     class BESS_API ComponentsScene : public ISceneBase {
@@ -11,5 +12,25 @@ namespace Bess::Core::Canvas {
         void destroy() override;
         void update(TimeMs ts) override;
         void draw(View2D &view) override;
+
+      private:
+        void drawReg(entt::registry &reg, View2D &view);
+
+        void drawEntity(entt::registry &reg,
+                        entt::entity entity,
+                        View2D &view,
+                        const glm::vec3 &parentPos = glm::vec3(0.f, 0.f, 0.f));
+
+        void paintNodeBg(PickingId pickingId,
+                         const glm::vec3 &pos,
+                         const glm::vec2 &size,
+                         View2D &view,
+                         bool isSelected);
+
+        void initNodeShader(
+            const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer);
+
+      private:
+        static uint32_t s_nodeShader;
     };
 } // namespace Bess::Core::Canvas

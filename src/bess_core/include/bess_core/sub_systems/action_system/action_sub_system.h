@@ -11,6 +11,7 @@
 
 namespace Bess::Core::ActionSystem {
 
+    // Decides on which scope the trigger will be considered.
     enum class ActionScope : uint8_t {
         app = 0,
         project = 1 << 0,
