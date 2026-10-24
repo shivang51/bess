@@ -222,6 +222,7 @@ namespace Bess::Core::Canvas {
                         ::Bess::Canvas::Styles::simCompStyles.headerFontSize,
                     .color = ViewportTheme::colors.text,
                     .zIndex = labelPos.z,
+                    .id = pickingId,
                 });
 
         } else if (reg.all_of<ECS::Comps::Port>(entity)) {
