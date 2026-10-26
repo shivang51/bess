@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bess_core/renderer/renderer_types.h"
 #include "common/bess_api.h"
 
 #include "bess_core/scene_v2/scene_base.h"
@@ -26,6 +27,12 @@ namespace Bess::Core::Canvas {
                          const glm::vec2 &size,
                          View2D &view,
                          bool isSelected);
+
+        void paintSlot(PickingId pickingId,
+                       const glm::vec3 &pos,
+                       const Renderer::Color &color,
+                       bool isConnected,
+                       View2D &view);
 
         void initNodeShader(
             const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer);

@@ -226,16 +226,13 @@ namespace Bess::Core::Canvas {
                 });
 
         } else if (reg.all_of<ECS::Comps::Port>(entity)) {
-            view.renderer->drawCircle({
-                .position = parentPos + transform.position,
-                .radius = transform.scale.x,
-                .zIndex = parentPos.z + transform.position.z,
-                .color = ViewportTheme::colors.stateLow,
-                .id =
-                    PickingId{
-                        .runtimeId = (uint32_t)entity,
-                    },
-            });
+            const auto pickingId = PickingId{.runtimeId = (uint32_t)entity};
+            const auto pos = transform.position + parentPos;
+            const auto color = ViewportTheme::colors.stateLow;
+            const auto isConnected = true;
+            paintSlot(pickingId, pos, color, isConnected, view);
+
+            const auto &port = reg.get<ECS::Comps::Port>(entity);
         }
 
         const auto &children = reg.try_get<ECS::Comps::Children>(entity);
@@ -289,6 +286,33 @@ namespace Bess::Core::Canvas {
                         headerRatio, (int)ViewportTheme::isDark, 0.f, 0.f),
                 },
         });
+    }
+
+    void ComponentsScene::paintSlot(PickingId pickingId,
+                                    const glm::vec3 &pos,
+                                    const Renderer::Color &color,
+                                    bool isConnected,
+                                    View2D &view) {
+
+        const float slotBorderSize =
+            ::Bess::Canvas::Styles::simCompStyles.slotBorderSize;
+        const float slotRadius =
+            ::Bess::Canvas::Styles::simCompStyles.slotRadius;
+
+        Core::Renderer::CircleProps circleProps;
+        circleProps.position = pos;
+        circleProps.radius = slotRadius;
+        circleProps.thickness = slotBorderSize;
+        circleProps.color = color;
+        circleProps.id = pickingId;
+        circleProps.zIndex = pos.z;
+        view.renderer->drawCircle(circleProps);
+
+        if (isConnected) {
+            circleProps.radius = slotRadius - (slotBorderSize * 3.f);
+            circleProps.thickness = 0.f;
+            view.renderer->drawCircle(circleProps);
+        }
     }
 
     void ComponentsScene::initNodeShader(
