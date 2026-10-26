@@ -3,6 +3,7 @@
 #include "bess_core/scene_v2/scene_base.h"
 #include "bess_core/sub_systems/input_sub_system_types.h"
 #include "common/bess_api.h"
+#include "common/bess_uuid.h"
 #include "common/sub_system.h"
 
 #include <cstdint>
@@ -42,9 +43,18 @@ namespace Bess::Core::ActionSystem {
         ActionKey key = {};
         ActionMouse mouse = {};
         ActionScope scope = ActionScope::scene;
+        bool manualTrigger =
+            false; // If true, this action can only be triggered manually and
+                   // not via input events. Though scope is still considered.
 
         static ActionTrigger newTrigger() {
             return {};
+        }
+
+        static ActionTrigger manual() {
+            ActionTrigger trigger{};
+            trigger.manualTrigger = true;
+            return trigger;
         }
 
         ActionTrigger &withMetaKey(MetaKey meta) {
@@ -69,6 +79,11 @@ namespace Bess::Core::ActionSystem {
             mouse.useMouseButton = true;
             mouse.mouseButton = button;
             mouse.mouseAction = action;
+            return *this;
+        }
+
+        ActionTrigger &withScope(ActionScope scope) {
+            this->scope = scope;
             return *this;
         }
 
@@ -124,7 +139,10 @@ namespace Bess::Core::ActionSystem {
 
         struct SceneCtx {
             Canvas::ISceneState *state;
+            UUID sceneId;
         } sceneCtx;
+
+        void *userData = nullptr;
     };
 
     struct BESS_API ActionDesc {
@@ -152,6 +170,8 @@ namespace Bess::Core::ActionSystem {
         bool executeAction(uint64_t triggerHash, ActionExecCtx ctx);
 
         bool hasAction(const uint64_t &triggerHash) const;
+
+        bool hasAction(const std::string &actionName) const;
 
         const ActionDesc *getAction(const std::string &actionName) const;
 

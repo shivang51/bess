@@ -208,6 +208,7 @@ namespace Bess::Core {
                     break;
                 case ActionSystem::ActionScope::scene:
                     ctx.sceneCtx.state = m_attachedScene->getSceneState().get();
+                    ctx.sceneCtx.sceneId = m_attachedScene->getSceneId();
                     break;
                 default:
                     gotScope = false;
@@ -471,6 +472,22 @@ namespace Bess::Core {
 
     void
     ViewportClient::handelRightMouseAction(const MouseButtonAction &action) {
+        const auto actionSubSystem =
+            GAppContext::getInstance()
+                .getSubSystem<ActionSystem::ActionSubSystem>();
+        if (!actionSubSystem) {
+            return;
+        }
+
+        if (action == MouseButtonAction::press) {
+            const auto *action = actionSubSystem->getAction("scene.add_comp");
+            if (action) {
+                ActionSystem::ActionExecCtx ctx;
+                ctx.sceneCtx.state = m_attachedScene->getSceneState().get();
+                ctx.sceneCtx.sceneId = m_attachedScene->getSceneId();
+                actionSubSystem->executeAction("scene.add_comp", ctx);
+            }
+        }
     }
 
     void
