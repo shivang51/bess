@@ -175,6 +175,26 @@ namespace Bess::Core::Canvas {
                 });
         }
 
+        if (view.viewportCtx->selBoxCtx.draw) {
+            const auto &selBoxCtx = view.viewportCtx->selBoxCtx;
+            const auto start = view.camera->toWorldPos(selBoxCtx.start);
+            const auto end = view.camera->toWorldPos(selBoxCtx.end);
+
+            const glm::vec2 size = end - start;
+            const auto pos = start + (size / 2.f);
+
+            Core::Renderer::QuadProps quadProps;
+            quadProps.position = pos;
+            quadProps.size = glm::abs(size);
+            quadProps.color = ViewportTheme::colors.selectionBoxFill;
+            quadProps.zIndex = 6.f;
+            quadProps.renderPass = Core::Renderer::QuadRenderPass::Transparent;
+            quadProps.borderColor = ViewportTheme::colors.selectionBoxBorder;
+            quadProps.thickness = glm::vec4(1.f, 1.f, 1.f, 1.f);
+            quadProps.id = PickingId::invalid();
+            view.renderer->drawQuad(quadProps);
+        }
+
         view.endFrame();
     }
 

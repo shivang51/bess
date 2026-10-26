@@ -50,16 +50,44 @@ namespace Bess::Core {
             bool rightMousePressed = false;
         } m_prevFrameState = {};
 
-        struct DragState {
+        // Handeling drag of entities inside scene.
+        struct EntityDragState {
             bool isActive = false;
-            // pair is of  Transform* and offset (vec2) from the camera
+            // pair is of entity and offset (vec2) from the camera
             std::vector<std::pair<entt::entity, glm::vec2>> ents;
 
             void reset() {
                 isActive = false;
                 ents.clear();
             }
-        } dragState = {};
+        } m_entDragState = {};
+
+        // Hanels Selection Box state
+        // Used for bulk selection primarly.
+        struct SelBoxState {
+            glm::vec2 startPos = glm::vec2(0.f);
+            glm::vec2 endPos = glm::vec2(0.f);
+
+            bool isDragActive = false;
+            bool shouldInitReadback = false;
+            bool shouldSelEntities = false;
+
+            void reset() {
+                isDragActive = false;
+                shouldInitReadback = false;
+                shouldSelEntities = false;
+                startPos = glm::vec2(0.f);
+                endPos = glm::vec2(0.f);
+            }
+
+            void resetDrag() {
+                isDragActive = false;
+            }
+
+            void resetReadback() {
+                shouldInitReadback = false;
+            }
+        } m_selBoxState = {};
 
         FrameState m_frameState = {};
 

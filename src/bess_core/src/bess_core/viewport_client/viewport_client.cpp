@@ -39,23 +39,39 @@ namespace Bess::Core {
     }
 
     void ViewportClient::update(TimeMs ts, const ViewportUpdateContext &ctx) {
-        if (!ctx.isFocused)
+        if (!ctx.isFocused) {
+            ctx.viewportCtx->inputCtx.pickingId = PickingId::invalid();
             return;
+        }
 
         Core::Renderer::PickingReadbackResult pickingResult;
         const bool gotPicking =
             ctx.renderer && ctx.pickingTexture != 0 &&
             ctx.renderer->tryGetPickingIds(ctx.pickingTexture, pickingResult) &&
             !pickingResult.empty();
-        if (gotPicking && ctx.isFocused) {
+
+        if (gotPicking) {
             ctx.viewportCtx->inputCtx.pickingId =
                 pickingResult.firstOrInvalid();
-        } else if (!ctx.isFocused) {
-            ctx.viewportCtx->inputCtx.pickingId = PickingId::invalid();
         }
 
         const auto &pickingId = ctx.viewportCtx->inputCtx.pickingId;
         m_frameState.pickingId = pickingId;
+
+        if (pickingResult.ids.size() > 1 && m_selBoxState.shouldSelEntities) {
+            HashSet<uint32_t> selectedRuntimeIds;
+            auto &reg = m_attachedScene->getSceneState()->getRegistry();
+            for (const auto id : pickingResult.ids) {
+                if (reg.valid((entt::entity)id.runtimeId)) {
+                    selectedRuntimeIds.insert(id.runtimeId);
+                }
+            }
+
+            for (const auto &runtimeId : selectedRuntimeIds) {
+                const auto ent = (entt::entity)runtimeId;
+                reg.emplace_or_replace<Canvas::ECS::Comps::Selected>(ent);
+            }
+        }
 
         updateHoverState(ctx);
 
@@ -63,6 +79,23 @@ namespace Bess::Core {
 
         m_prevFrameState = m_frameState;
         m_frameState = {};
+
+        if (m_selBoxState.shouldInitReadback) {
+            auto &selBoxCtx = ctx.viewportCtx->selBoxCtx;
+            selBoxCtx.queueSelInNextFrame = true;
+            selBoxCtx.draw = false;
+            selBoxCtx.start = m_selBoxState.startPos;
+            selBoxCtx.end = m_selBoxState.endPos;
+
+            m_selBoxState.resetReadback();
+
+            m_selBoxState.shouldSelEntities = true;
+        } else if (m_selBoxState.isDragActive) {
+            auto &selBoxCtx = ctx.viewportCtx->selBoxCtx;
+            selBoxCtx.draw = true;
+            selBoxCtx.start = m_selBoxState.startPos;
+            selBoxCtx.end = m_selBoxState.endPos;
+        }
     }
 
     void ViewportClient::updateHoverState(const ViewportUpdateContext &ctx) {
@@ -295,17 +328,31 @@ namespace Bess::Core {
 
             const auto &mouseMove = inputSubSystem->getMouseMoveState();
             ctx.camera->incrementPos(-mouseMove.delta);
-        } else if ((dragState.isActive || isDragable) &&
+        } else if ((!isValidEntt || m_selBoxState.isDragActive) &&
+                   inputSubSystem->isMouseBtnPressed(
+                       MouseButton::left)) { // Handle selection box drag
+
+            const auto &mousePos = ctx.viewportCtx->inputCtx.mousePos;
+
+            if (!m_selBoxState.isDragActive) {
+                m_selBoxState.reset();
+                m_selBoxState.startPos = mousePos;
+                m_selBoxState.isDragActive = true;
+            }
+
+            m_selBoxState.endPos = mousePos;
+
+        } else if ((m_entDragState.isActive || isDragable) &&
                    inputSubSystem->isMouseBtnPressed(
                        MouseButton::left)) { // If entity is valid and mouse
                                              // left is pressed while moving
 
             const auto &mousePos =
-                ctx.camera->toWorldPos(inputSubSystem->getMouseMoveState().pos);
+                ctx.camera->toWorldPos(ctx.viewportCtx->inputCtx.mousePos);
 
-            if (!dragState.isActive) {
-                dragState.reset();
-                dragState.isActive = true;
+            if (!m_entDragState.isActive) {
+                m_entDragState.reset();
+                m_entDragState.isActive = true;
                 auto selView = reg.group<Canvas::ECS::Comps::Selected,
                                          Canvas::ECS::Comps::Transform,
                                          Canvas::ECS::Comps::Dragable>();
@@ -313,11 +360,11 @@ namespace Bess::Core {
                     auto &transform =
                         selView.get<Canvas::ECS::Comps::Transform>(ent);
                     auto offset = glm::vec2(transform.position) - mousePos;
-                    dragState.ents.emplace_back(ent, offset);
+                    m_entDragState.ents.emplace_back(ent, offset);
                 }
             }
 
-            for (auto &[ent, offset] : dragState.ents) {
+            for (auto &[ent, offset] : m_entDragState.ents) {
                 auto &transform = reg.get<Canvas::ECS::Comps::Transform>(ent);
                 transform.position =
                     glm::vec3(mousePos + offset, transform.position.z);
@@ -403,14 +450,21 @@ namespace Bess::Core {
                 }
             }
         } else if (action == MouseButtonAction::release) {
-            if (isEntValid && !isCtrlPressed && selCount > 1) {
+            if (m_selBoxState.isDragActive) {
+                m_selBoxState.shouldInitReadback = true;
+            } else if (isEntValid && !isCtrlPressed && selCount > 1 &&
+                       !m_entDragState.isActive) {
                 // Clear selection if ctrl is not pressed
                 reg.clear<Canvas::ECS::Comps::Selected>();
                 reg.emplace_or_replace<Canvas::ECS::Comps::Selected>(entity);
             }
 
-            if (dragState.isActive) {
-                dragState.reset();
+            if (m_entDragState.isActive) {
+                m_entDragState.reset();
+            }
+
+            if (m_selBoxState.isDragActive) {
+                m_selBoxState.resetDrag();
             }
         }
     }
