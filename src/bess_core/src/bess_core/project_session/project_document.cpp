@@ -1,10 +1,10 @@
-#include "project_session/project_document.h"
+#include "bess_core/project_session/project_document.h"
 
 #include "bess_core/scene/scene.h"
 #include "bess_core/scene/scene_serializer.h"
 #include "bess_core/scene_driver.h"
 #include "common/bess_uuid.h"
-#include "project_session/status.h"
+#include "bess_core/project_session/status.h"
 #include "simulation_engine.h"
 
 #include "json/reader.h"

@@ -7,7 +7,7 @@
 #include "implot.h"
 #include "pages/main_page/main_page.h"
 #include "pages/main_page/scene_components/slot_probe_scene_component.h"
-#include "project_session/project_session.h"
+#include "bess_core/project_session/project_session.h"
 
 #include "ui/icons/CodIcons_Remapped.h"
 #include "ui/widgets/m_widgets.h"

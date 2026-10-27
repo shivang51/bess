@@ -7,7 +7,7 @@
 #include "common/types.h"
 #include "imgui_internal.h"
 #include "pages/main_page/main_page.h"
-#include "project_session/project_session.h"
+#include "bess_core/project_session/project_session.h"
 #include "sub_systems/renderer_context.h"
 #include "ui/icons/CodIcons_Remapped.h"
 #include "ui/icons/FontAwesomeIcons_Remapped.h"

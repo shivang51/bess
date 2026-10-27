@@ -9,7 +9,7 @@
 #include "pages/main_page/main_page.h"
 #include "pages/main_page/scene_components/scene_comp_types.h"
 #include "pages/main_page/scene_components/sim_scene_component.h"
-#include "project_session/project_session.h"
+#include "bess_core/project_session/project_session.h"
 #include "services/plugin_service/plugin_service.h"
 #include "simulation_engine.h"
 #include "ui/icons/CodIcons_Remapped.h"

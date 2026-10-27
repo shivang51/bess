@@ -7,7 +7,7 @@
 #include "common/events.h"
 #include "events/sim_engine_events.h"
 #include "pages/main_page/services/hierarchical_scene_layout.h"
-#include "project_session/status.h"
+#include "bess_core/project_session/status.h"
 #include <vector>
 
 namespace Bess {

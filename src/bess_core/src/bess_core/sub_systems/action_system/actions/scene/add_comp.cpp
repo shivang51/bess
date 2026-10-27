@@ -1,13 +1,20 @@
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "bess_core/g_app_context.h"
+#include "bess_core/project_session/project_document.h"
+#include "bess_core/project_session/project_session.h"
+#include "bess_core/project_session/project_transaction.h"
 #include "bess_core/scene_v2/entt_components.h"
+#include "common/bess_uuid.h"
 #include "common/logger.h"
 
 namespace Bess::Core::ActionSystem::Actions {
     namespace {
-        void constructComp(entt::registry &reg,
-                           const glm::vec3 &pos,
-                           const UUID &sceneId) {
+        void constructSimComp(
+            entt::registry &reg,
+            const glm::vec3 &pos,
+            const UUID &sceneId,
+            const UUID &simEngineId,
+            const std::shared_ptr<SimEngine::Drivers::CompDef> &compDef) {
 
             auto ent = reg.create();
             auto parentEnt = ent;
@@ -56,57 +63,77 @@ namespace Bess::Core::ActionSystem::Actions {
                 }));
 
             reg.emplace<Canvas::ECS::Comps::Label>(ent, "Test Component");
-            reg.emplace<Canvas::ECS::Comps::SimEngineHandle>(ent);
+            auto &simHwd =
+                reg.emplace<Canvas::ECS::Comps::SimEngineHandle>(ent);
 
-            ent = reg.create();
-            reg.emplace<Canvas::ECS::Comps::Id>(ent);
-            reg.emplace<Canvas::ECS::Comps::Transform>(
-                ent, glm::vec2(4.f, 4.f), glm::vec3(-40.f, -10.f, 0.001f));
-            reg.emplace<Canvas::ECS::Comps::Parent>(ent, ent1.id, parentEnt);
-            reg.emplace<Canvas::ECS::Comps::Port>(
-                ent,
-                SimEngine::PortDirection::input,
-                SimEngine::SignalKind::digital,
-                0);
+            simHwd.simId = simEngineId;
+            simHwd.def = compDef;
 
-            auto &mouseEvts = reg.emplace<Canvas::ECS::Comps::MouseEvents>(ent);
-            mouseEvts.onMouseButton = [](const glm::vec2 &pos,
-                                         MouseButton button,
-                                         MouseButtonAction action,
-                                         const PickingId &info) -> bool {
-                if (button == MouseButton::left) {
-                    if (action == MouseButtonAction::press) {
-                        BESS_TRACE("Slot {} Clicked", info.runtimeId);
+            if (compDef == nullptr) {
+                return; // Skip adding ports
+            }
+
+            int idx = 0;
+            for (auto &port : compDef->getInputPortDescriptor().ports) {
+                ent = reg.create();
+                reg.emplace<Canvas::ECS::Comps::Id>(ent);
+                reg.emplace<Canvas::ECS::Comps::Transform>(
+                    ent, glm::vec2(4.f, 4.f), glm::vec3(-40.f, -10.f, 0.001f));
+                reg.emplace<Canvas::ECS::Comps::Parent>(
+                    ent, ent1.id, parentEnt);
+                reg.emplace<Canvas::ECS::Comps::Port>(
+                    ent,
+                    SimEngine::PortDirection::input,
+                    port.signalKind,
+                    idx++);
+
+                auto &mouseEvts =
+                    reg.emplace<Canvas::ECS::Comps::MouseEvents>(ent);
+                mouseEvts.onMouseButton = [](const glm::vec2 &pos,
+                                             MouseButton button,
+                                             MouseButtonAction action,
+                                             const PickingId &info) -> bool {
+                    if (button == MouseButton::left) {
+                        if (action == MouseButtonAction::press) {
+                            BESS_TRACE("Slot {} Clicked", info.runtimeId);
+                        }
                     }
-                }
-                return true;
-            };
+                    return true;
+                };
 
-            children.insert(ent);
+                children.insert(ent);
+            }
 
-            ent = reg.create();
-            reg.emplace<Canvas::ECS::Comps::Id>(ent);
-            reg.emplace<Canvas::ECS::Comps::Transform>(
-                ent, glm::vec2(4.f, 4.f), glm::vec3(-40.f, 10.f, 0.001f));
-            reg.emplace<Canvas::ECS::Comps::Parent>(ent, ent1.id, parentEnt);
-            reg.emplace<Canvas::ECS::Comps::Port>(
-                ent,
-                SimEngine::PortDirection::input,
-                SimEngine::SignalKind::digital,
-                1);
-            children.insert(ent);
+            idx = 0;
+            for (auto &port : compDef->getOutputPortDescriptor().ports) {
+                ent = reg.create();
+                reg.emplace<Canvas::ECS::Comps::Id>(ent);
+                reg.emplace<Canvas::ECS::Comps::Transform>(
+                    ent, glm::vec2(4.f, 4.f), glm::vec3(-40.f, -10.f, 0.001f));
+                reg.emplace<Canvas::ECS::Comps::Parent>(
+                    ent, ent1.id, parentEnt);
+                reg.emplace<Canvas::ECS::Comps::Port>(
+                    ent,
+                    SimEngine::PortDirection::output,
+                    port.signalKind,
+                    idx++);
 
-            ent = reg.create();
-            reg.emplace<Canvas::ECS::Comps::Id>(ent);
-            reg.emplace<Canvas::ECS::Comps::Transform>(
-                ent, glm::vec2(4.f, 4.f), glm::vec3(40.f, -10.f, 0.001f));
-            reg.emplace<Canvas::ECS::Comps::Parent>(ent, ent1.id, parentEnt);
-            reg.emplace<Canvas::ECS::Comps::Port>(
-                ent,
-                SimEngine::PortDirection::output,
-                SimEngine::SignalKind::digital,
-                0);
-            children.insert(ent);
+                auto &mouseEvts =
+                    reg.emplace<Canvas::ECS::Comps::MouseEvents>(ent);
+                mouseEvts.onMouseButton = [](const glm::vec2 &pos,
+                                             MouseButton button,
+                                             MouseButtonAction action,
+                                             const PickingId &info) -> bool {
+                    if (button == MouseButton::left) {
+                        if (action == MouseButtonAction::press) {
+                            BESS_TRACE("Out Slot {} Clicked", info.runtimeId);
+                        }
+                    }
+                    return true;
+                };
+
+                children.insert(ent);
+            }
         }
     } // namespace
 
@@ -120,11 +147,22 @@ namespace Bess::Core::ActionSystem::Actions {
             const UUID sceneId = ctx.sceneCtx.sceneId;
 
             auto *userData = (AddCompAction::UserData *)(ctx.userData);
+
+            UUID simEngineId = UUID::null;
             if (userData != nullptr) {
                 pos = userData->pos;
+                auto &simEngine = GAppContext::getInstance()
+                                      .getSubSystem<ProjectSession>()
+                                      ->sim();
+
+                simEngineId = simEngine.addComponent(userData->compDef);
             }
 
-            constructComp(reg, pos, sceneId);
+            constructSimComp(reg,
+                             pos,
+                             sceneId,
+                             simEngineId,
+                             userData ? userData->compDef : nullptr);
         };
     }
 

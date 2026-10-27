@@ -12,7 +12,7 @@
 #include "pages/main_page/project_model.h"
 #include "pages/main_page/services/connection_service.h"
 #include "pages/main_page/services/copy_paste_service.h"
-#include "project_session/project_session.h"
+#include "bess_core/project_session/project_session.h"
 #include "services/plugin_service/plugin_service.h"
 #include "services/window_drop_service/window_drop_service.h"
 #include "sub_systems/renderer_context.h"

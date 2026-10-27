@@ -84,6 +84,12 @@ set(Header_Files
 
 	"include/bess_core/scene_driver.h"
 
+	"include/bess_core/project_session/edit_hooks.h"
+	"include/bess_core/project_session/project_document.h"
+	"include/bess_core/project_session/project_session.h"
+	"include/bess_core/project_session/project_transaction.h"
+	"include/bess_core/project_session/status.h"
+
 	"include/bess_core/scene_v2/scene_base.h"
 	"include/bess_core/scene_v2/components_scene.h"
 	"include/bess_core/viewport_client/viewport_client.h"
@@ -110,6 +116,7 @@ set(Header_Files
 	"include/bess_core/sub_systems/input_sub_system.h"
 	"include/bess_core/sub_systems/input_sub_system_types.h"
 	"include/bess_core/sub_systems/action_system/action_sub_system.h"
+	"include/bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 )
 
 source_group("include/bess_core" FILES ${Header_Files})
@@ -172,6 +179,11 @@ set(Source_Files
 	"src/bess_core/scene/scene_ui/controls/toggle_btn_comp.cpp"
 	"src/bess_core/scene/scene_ui/controls/tree_node_comp.cpp"
 	"src/bess_core/scene_driver.cpp"
+	"src/bess_core/project_session/edit_hooks.cpp"
+	"src/bess_core/project_session/project_document.cpp"
+	"src/bess_core/project_session/project_session.cpp"
+	"src/bess_core/project_session/project_transaction.cpp"
+	"src/bess_core/project_session/session_priv.h"
 	"src/bess_core/scene_v2/scene_base.cpp"
 	"src/bess_core/scene_v2/components_scene.cpp"
 	"src/bess_core/g_app_context.cpp"
@@ -190,6 +202,7 @@ set(Source_Files
 	
 	"src/bess_core/sub_systems/input_sub_system.cpp"
 	"src/bess_core/sub_systems/action_system/action_sub_system.cpp"
+	"src/bess_core/sub_systems/action_system/actions/scene/add_comp.cpp"
 	
 	"src/bess_core/scene/scene_ui/layout.cpp"
 	"src/bess_core/viewport_client/viewport_client.cpp"

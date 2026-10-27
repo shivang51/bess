@@ -8,7 +8,7 @@
 #include "pages/main_page/scene_components/module_scene_component.h"
 #include "pages/main_page/scene_components/sim_scene_component.h"
 #include "bess_core/g_app_context.h"
-#include "project_session/project_session.h"
+#include "bess_core/project_session/project_session.h"
 #include "scene/scene.h"
 #include "simulation_engine.h"
 #include "gtest/gtest.h"

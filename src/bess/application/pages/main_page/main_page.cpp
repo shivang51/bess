@@ -16,7 +16,7 @@
 #include "pages/main_page/services/connection_service.h"
 #include "pages/main_page/services/copy_paste_service.h"
 #include "plugin_manager.h"
-#include "project_session/project_session.h"
+#include "bess_core/project_session/project_session.h"
 #include "ui/ui.h"
 #include "ui/ui_main/component_explorer.h"
 #include "ui/ui_main/project_explorer.h"

@@ -8,7 +8,7 @@
 #include "common/logger.h"
 #include "gtc/type_ptr.hpp"
 #include "imgui.h"
-#include "project_session/project_session.h"
+#include "bess_core/project_session/project_session.h"
 #include "sub_systems/renderer_context.h"
 #include "ui/icons/FontAwesomeIcons_Remapped.h"
 #include "ui/ui_main/dialogs.h"

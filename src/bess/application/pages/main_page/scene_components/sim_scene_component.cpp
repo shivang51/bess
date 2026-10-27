@@ -21,7 +21,7 @@
 #include "input_scene_component.h"
 #include "pages/main_page/scene_components/connection_scene_component.h"
 #include "pages/main_page/services/connection_service.h"
-#include "project_session/project_session.h"
+#include "bess_core/project_session/project_session.h"
 #include "simulation_engine.h"
 #include "slot_scene_component.h"
 #include "sub_systems/renderer_context.h"

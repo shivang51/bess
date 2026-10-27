@@ -26,7 +26,7 @@
 #include "pages/main_page/services/connection_service.h"
 #include "pages/main_page/services/copy_paste_service.h"
 #include "plugin_manager.h"
-#include "project_session/project_session.h"
+#include "bess_core/project_session/project_session.h"
 #include "simulation_engine.h"
 #include <algorithm>
 #include <atomic>

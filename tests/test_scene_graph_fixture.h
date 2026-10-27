@@ -15,7 +15,7 @@
 #include "plugin_manager.h"
 #include "scene/scene.h"
 #include "scene/scene_ser_reg.h"
-#include "project_session/project_session.h"
+#include "bess_core/project_session/project_session.h"
 #include "simulation_engine.h"
 #include <chrono>
 #include <functional>

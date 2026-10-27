@@ -1,8 +1,8 @@
 #pragma once
 
-#include "project_session/edit_hooks.h"
-#include "project_session/project_document.h"
-#include "project_session/project_transaction.h"
+#include "bess_core/project_session/edit_hooks.h"
+#include "bess_core/project_session/project_document.h"
+#include "bess_core/project_session/project_transaction.h"
 
 #include "common/sub_sys_container.h"
 #include "common/sub_system.h"

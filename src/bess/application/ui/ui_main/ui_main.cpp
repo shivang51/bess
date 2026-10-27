@@ -8,7 +8,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "pages/main_page/main_page.h"
-#include "project_session/project_session.h"
+#include "bess_core/project_session/project_session.h"
 #include "simulation_engine.h"
 #include "stamp_data_viewer.h"
 #include "stb_image_write.h"

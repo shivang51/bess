@@ -44,7 +44,6 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 	"${CMAKE_SOURCE_DIR}/src/event_system/include"
 	"${CMAKE_SOURCE_DIR}/src/common/include"
 	"${CMAKE_SOURCE_DIR}/src/bess_core/include"
-	"${CMAKE_SOURCE_DIR}/src/project_session/include"
 	"${CMAKE_SOURCE_DIR}/src/math_sim_driver/include"
 	"${CMAKE_SOURCE_DIR}/src/digital_sim_driver/include"
 )

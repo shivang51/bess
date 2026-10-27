@@ -2,7 +2,7 @@
 
 #include "bess_core/g_app_context.h"
 #include "pages/main_page/main_page.h"
-#include "project_session/project_session.h"
+#include "bess_core/project_session/project_session.h"
 
 #include <stdexcept>
 #include <utility>

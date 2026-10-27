@@ -1,4 +1,4 @@
-#include "project_session/edit_hooks.h"
+#include "bess_core/project_session/edit_hooks.h"
 
 #include "bess_core/scene/scene.h"
 #include "bess_core/scene/scene_state/components/scene_component.h"

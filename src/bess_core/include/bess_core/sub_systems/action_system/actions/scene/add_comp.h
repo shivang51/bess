@@ -1,6 +1,6 @@
 #pragma once
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
-#include "simulation_engine.h"
+#include "sim_driver/sim_driver.h"
 
 namespace Bess::Core::ActionSystem::Actions {
     struct BESS_API AddCompAction : public ActionDesc {
@@ -10,7 +10,7 @@ namespace Bess::Core::ActionSystem::Actions {
 
         struct BESS_API UserData {
             glm::vec3 pos;
-            std::shared_ptr<SimEngine::ComponentDefinition> compDef;
+            std::shared_ptr<SimEngine::Drivers::CompDef> compDef;
         };
     };
 } // namespace Bess::Core::ActionSystem::Actions

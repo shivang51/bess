@@ -2,7 +2,7 @@
 
 #include "common/bess_api.h"
 #include "common/bess_uuid.h"
-#include "project_session/project_transaction.h"
+#include "bess_core/project_session/project_transaction.h"
 
 #include <memory>
 #include <string>

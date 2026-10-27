@@ -3,7 +3,7 @@
 #include "imgui.h"
 #include "pages/main_page/main_page.h"
 #include "pages/main_page/main_page_state.h"
-#include "project_session/project_session.h"
+#include "bess_core/project_session/project_session.h"
 #include "ui/ui_main/ui_main.h"
 #include "ui/widgets/m_widgets.h"
 

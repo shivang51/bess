@@ -107,12 +107,7 @@ serialization, and load rollback remain inside `ProjectSession`.
 
 ## Build
 
-The target is part of the Bess source graph:
-
-```cmake
-add_subdirectory(project_session)
-target_link_libraries(your_target PRIVATE
-    project_session::project_session)
-```
+`ProjectSession` is part of `BessCore`. Link `BessCore` and include
+`bess_core/project_session/project_session.h`.
 
 The public API requires C++23.

@@ -6,7 +6,7 @@
 #include "bess_core/scene_driver.h"
 #include "event_dispatcher.h"
 #include "pages/main_page/scene_components/image_scene_component.h"
-#include "project_session/project_session.h"
+#include "bess_core/project_session/project_session.h"
 #include "simulation_engine.h"
 
 #include <gtest/gtest.h>

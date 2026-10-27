@@ -1,6 +1,6 @@
 #pragma once
 
-#include "project_session/project_session.h"
+#include "bess_core/project_session/project_session.h"
 
 #include <memory>
 #include <string>

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "common/bess_api.h"
-#include "project_session/edit_hooks.h"
+#include "bess_core/project_session/edit_hooks.h"
 #include <memory>
 
 namespace Bess::Svc {
