@@ -1,8 +1,10 @@
 #include "bess_core/viewport_client/viewport_client.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
+#include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "bess_core/sub_systems/input_sub_system.h"
 #include "bess_core/sub_systems/input_sub_system_types.h"
+#include "component_catalog.h"
 #include "entt/entity/fwd.hpp"
 
 namespace Bess::Core {
@@ -209,6 +211,7 @@ namespace Bess::Core {
                 case ActionSystem::ActionScope::scene:
                     ctx.sceneCtx.state = m_attachedScene->getSceneState().get();
                     ctx.sceneCtx.sceneId = m_attachedScene->getSceneId();
+
                     break;
                 default:
                     gotScope = false;
@@ -479,13 +482,23 @@ namespace Bess::Core {
             return;
         }
 
+        constexpr auto actionName = ActionSystem::Actions::AddCompAction::Name;
+
         if (action == MouseButtonAction::press) {
-            const auto *action = actionSubSystem->getAction("scene.add_comp");
+            const auto *action = actionSubSystem->getAction(actionName);
             if (action) {
                 ActionSystem::ActionExecCtx ctx;
                 ctx.sceneCtx.state = m_attachedScene->getSceneState().get();
                 ctx.sceneCtx.sceneId = m_attachedScene->getSceneId();
-                actionSubSystem->executeAction("scene.add_comp", ctx);
+
+                ActionSystem::Actions::AddCompAction::UserData data{};
+                data.compDef = SimEngine::ComponentCatalog::instance()
+                                   .getComponentDefinition("AND Gate")
+                                   ->clone();
+
+                ctx.userData = &data;
+
+                actionSubSystem->executeAction(actionName, ctx);
             }
         }
     }

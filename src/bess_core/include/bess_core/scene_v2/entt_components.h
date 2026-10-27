@@ -40,6 +40,7 @@ namespace Bess::Core::Canvas::ECS::Comps {
     struct Port {
         SimEngine::PortDirection dir;
         SimEngine::SignalKind kind;
+        UUID simId = UUID::null;
         int idx = -1;
     };
 

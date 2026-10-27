@@ -3,8 +3,6 @@
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/scene_base.h"
 #include "bess_core/settings/viewport_theme.h"
-#include "bess_core/sub_systems/input_sub_system_types.h"
-#include "common/bess_uuid.h"
 #include "common/types.h"
 #include "entt/fwd.hpp"
 
@@ -25,107 +23,6 @@ namespace Bess::Core::Canvas {
             yOff += 20.f;
             return yOff;
         }
-
-        void constructComp(entt::registry &reg,
-                           const glm::vec3 &pos,
-                           const UUID &sceneId) {
-
-            auto ent = reg.create();
-            auto parentEnt = ent;
-
-            auto &childrenComp = reg.emplace<ECS::Comps::Children>(ent);
-            childrenComp.children.reserve(4);
-            auto &children = childrenComp.children;
-
-            reg.emplace<ECS::Comps::Dragable>(ent);
-            auto ent1 = reg.emplace<ECS::Comps::Id>(ent);
-
-            auto &transform = reg.emplace<ECS::Comps::Transform>(ent);
-            transform.scale = glm::vec2(100.f, 80.f);
-            transform.position = pos;
-
-            const auto &animator =
-                GAppContext::getInstance().getSubSystem<Core::Animator>();
-
-            auto &animationComp = reg.emplace<ECS::Comps::Animations>(ent);
-
-            animationComp.animations[sceneId]["OnHoverEnter"].emplace_back(
-                animator->addVec(Core::AnimDesc<glm::vec2>{
-                    .valPtr =
-                        [ent, &reg]() {
-                            return &(reg.get<ECS::Comps::Transform>(ent).scale);
-                        },
-                    .start = glm::vec2(100.f, 80.f),
-                    .end = glm::vec2(108.f, 88.f),
-                    .duration = TimeMs(200),
-                    .startFromCurrent = true,
-                }));
-
-            animationComp.animations[sceneId]["OnHoverLeave"].emplace_back(
-                animator->addVec(Core::AnimDesc<glm::vec2>{
-                    .valPtr =
-                        [ent, &reg]() {
-                            return &(reg.get<ECS::Comps::Transform>(ent).scale);
-                        },
-                    .start = glm::vec2(108.f, 88.f),
-                    .end = glm::vec2(100.f, 80.f),
-                    .duration = TimeMs(200),
-                    .startFromCurrent = true,
-                }));
-
-            reg.emplace<ECS::Comps::Label>(ent, "Test Component");
-            reg.emplace<ECS::Comps::SimEngineHandle>(ent);
-
-            ent = reg.create();
-            reg.emplace<ECS::Comps::Id>(ent);
-            reg.emplace<ECS::Comps::Transform>(
-                ent, glm::vec2(4.f, 4.f), glm::vec3(-40.f, -10.f, 0.001f));
-            reg.emplace<ECS::Comps::Parent>(ent, ent1.id, parentEnt);
-            reg.emplace<ECS::Comps::Port>(ent,
-                                          SimEngine::PortDirection::input,
-                                          SimEngine::SignalKind::digital,
-                                          0);
-
-            auto &mouseEvts = reg.emplace<ECS::Comps::MouseEvents>(ent);
-            mouseEvts.onMouseButton = [](const glm::vec2 &pos,
-                                         MouseButton button,
-                                         MouseButtonAction action,
-                                         const PickingId &info) -> bool {
-                if (button == MouseButton::left) {
-                    if (action == MouseButtonAction::press) {
-                        BESS_TRACE("Slot {} Clicked", info.runtimeId);
-                    }
-                }
-                return true;
-            };
-
-            children.insert(ent);
-
-            ent = reg.create();
-            reg.emplace<ECS::Comps::Id>(ent);
-            reg.emplace<ECS::Comps::Transform>(
-                ent, glm::vec2(4.f, 4.f), glm::vec3(-40.f, 10.f, 0.001f));
-            reg.emplace<ECS::Comps::Parent>(ent, ent1.id, parentEnt);
-            reg.emplace<ECS::Comps::Port>(ent,
-                                          SimEngine::PortDirection::input,
-                                          SimEngine::SignalKind::digital,
-                                          1);
-            children.insert(ent);
-
-            ent = reg.create();
-            reg.emplace<ECS::Comps::Id>(ent);
-            reg.emplace<ECS::Comps::Transform>(
-                ent, glm::vec2(4.f, 4.f), glm::vec3(40.f, -10.f, 0.001f));
-            reg.emplace<ECS::Comps::Parent>(ent, ent1.id, parentEnt);
-            reg.emplace<ECS::Comps::Port>(ent,
-                                          SimEngine::PortDirection::output,
-                                          SimEngine::SignalKind::digital,
-                                          0);
-            children.insert(ent);
-        }
-
-        void initNodeShader() {
-        }
     } // namespace
 
     void ComponentsScene::init() {
@@ -135,13 +32,6 @@ namespace Bess::Core::Canvas {
             m_sceneState = std::make_shared<ISceneState>();
             m_sceneState->init();
         }
-
-        auto &reg = m_sceneState->getRegistry();
-
-        constructComp(reg, glm::vec3(0, 0, 1.f), m_uuid);
-        constructComp(reg, glm::vec3(200, 0, 1.f), m_uuid);
-        constructComp(reg, glm::vec3(0, 200, 1.f), m_uuid);
-        constructComp(reg, glm::vec3(200, 200, 1.f), m_uuid);
     }
 
     void ComponentsScene::destroy() {
@@ -245,14 +135,16 @@ namespace Bess::Core::Canvas {
                     .id = pickingId,
                 });
 
-        } else if (reg.all_of<ECS::Comps::Port>(entity)) {
+        } else if (auto *port = reg.try_get<ECS::Comps::Port>(entity)) {
             const auto pickingId = PickingId{.runtimeId = (uint32_t)entity};
             const auto pos = transform.position + parentPos;
             const auto color = ViewportTheme::colors.stateLow;
-            const auto isConnected = true;
-            paintSlot(pickingId, pos, color, isConnected, view);
+            const auto isConnected = false;
+            const auto isLeftSlot =
+                port->dir == SimEngine::PortDirection::input;
 
-            const auto &port = reg.get<ECS::Comps::Port>(entity);
+            paintSlot(
+                pickingId, "A", pos, color, isLeftSlot, isConnected, view);
         }
 
         const auto &children = reg.try_get<ECS::Comps::Children>(entity);
@@ -309,8 +201,10 @@ namespace Bess::Core::Canvas {
     }
 
     void ComponentsScene::paintSlot(PickingId pickingId,
+                                    const std::string &slotName,
                                     const glm::vec3 &pos,
                                     const Renderer::Color &color,
+                                    bool isLeftSlot,
                                     bool isConnected,
                                     View2D &view) {
 
@@ -322,7 +216,7 @@ namespace Bess::Core::Canvas {
         Core::Renderer::CircleProps circleProps;
         circleProps.position = pos;
         circleProps.radius = slotRadius;
-        circleProps.thickness = slotBorderSize;
+        circleProps.thickness = slotBorderSize / 2.f;
         circleProps.color = color;
         circleProps.id = pickingId;
         circleProps.zIndex = pos.z;
@@ -332,6 +226,32 @@ namespace Bess::Core::Canvas {
             circleProps.radius = slotRadius - (slotBorderSize * 3.f);
             circleProps.thickness = 0.f;
             view.renderer->drawCircle(circleProps);
+        }
+
+        if (!slotName.empty()) {
+            const float fontSize =
+                ::Bess::Canvas::Styles::simCompStyles.slotLabelSize;
+            const auto textSize =
+                view.renderer->measureText(slotName,
+                                           {
+                                               .fontSize = fontSize,
+                                           });
+
+            const float textOffsetY = view.renderer->textCenterOffsetY(
+                slotName, {.fontSize = fontSize});
+
+            const float textOffsetX =
+                isLeftSlot ? slotRadius + 2.f : -slotRadius - 2.f - textSize.x;
+
+            view.renderer->drawFont(
+                slotName,
+                {
+                    .position = {pos.x + textOffsetX, pos.y + textOffsetY},
+                    .fontSize = fontSize,
+                    .color = ViewportTheme::colors.text,
+                    .zIndex = pos.z,
+                    .id = pickingId,
+                });
         }
     }
 

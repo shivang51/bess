@@ -3,9 +3,12 @@
 #include "bess_core/project_session/project_document.h"
 #include "bess_core/project_session/project_session.h"
 #include "bess_core/project_session/project_transaction.h"
+#include "bess_core/scene/scene_state/components/styles/comp_style.h"
+#include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "common/bess_uuid.h"
 #include "common/logger.h"
+#include "ext/vector_float2.hpp"
 
 namespace Bess::Core::ActionSystem::Actions {
     namespace {
@@ -15,6 +18,11 @@ namespace Bess::Core::ActionSystem::Actions {
             const UUID &sceneId,
             const UUID &simEngineId,
             const std::shared_ptr<SimEngine::Drivers::CompDef> &compDef) {
+
+            if (compDef == nullptr) {
+                BESS_WARN("No comp def provided");
+                return; // Skip adding ports
+            }
 
             auto ent = reg.create();
             auto parentEnt = ent;
@@ -26,25 +34,39 @@ namespace Bess::Core::ActionSystem::Actions {
             reg.emplace<Canvas::ECS::Comps::Dragable>(ent);
             auto ent1 = reg.emplace<Canvas::ECS::Comps::Id>(ent);
 
-            auto &transform = reg.emplace<Canvas::ECS::Comps::Transform>(ent);
-            transform.scale = glm::vec2(100.f, 80.f);
-            transform.position = pos;
+            auto &compTransform =
+                reg.emplace<Canvas::ECS::Comps::Transform>(ent);
+            compTransform.scale = glm::vec2(100.f, 80.f);
+            compTransform.position = pos;
 
             const auto &animator =
                 GAppContext::getInstance().getSubSystem<Core::Animator>();
 
+            const auto &inpSlots = compDef->getInputPortDescriptor();
+            const auto &outSlots = compDef->getOutputPortDescriptor();
+
             auto &animationComp =
                 reg.emplace<Canvas::ECS::Comps::Animations>(ent);
+
+            const auto maxSlots = std::max(inpSlots.count, outSlots.count);
+            const auto nodeHeight =
+                ((float)maxSlots *
+                 ::Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE) +
+                ::Bess::Canvas::Styles::componentStyles.headerHeight +
+                (::Bess::Canvas::Styles::componentStyles.paddingY * 2.f);
+
+            compTransform.scale.y = nodeHeight;
 
             animationComp.animations[sceneId]["OnHoverEnter"].emplace_back(
                 animator->addVec(Core::AnimDesc<glm::vec2>{
                     .valPtr =
-                        [ent, &reg]() {
-                            return &(reg.get<Canvas::ECS::Comps::Transform>(ent)
+                        [parentEnt, &reg]() {
+                            return &(reg.get<Canvas::ECS::Comps::Transform>(
+                                            parentEnt)
                                          .scale);
                         },
-                    .start = glm::vec2(100.f, 80.f),
-                    .end = glm::vec2(108.f, 88.f),
+                    .start = compTransform.scale,
+                    .end = compTransform.scale + glm::vec2(8.f),
                     .duration = TimeMs(200),
                     .startFromCurrent = true,
                 }));
@@ -52,40 +74,59 @@ namespace Bess::Core::ActionSystem::Actions {
             animationComp.animations[sceneId]["OnHoverLeave"].emplace_back(
                 animator->addVec(Core::AnimDesc<glm::vec2>{
                     .valPtr =
-                        [ent, &reg]() {
-                            return &(reg.get<Canvas::ECS::Comps::Transform>(ent)
+                        [parentEnt, &reg]() {
+                            return &(reg.get<Canvas::ECS::Comps::Transform>(
+                                            parentEnt)
                                          .scale);
                         },
-                    .start = glm::vec2(108.f, 88.f),
-                    .end = glm::vec2(100.f, 80.f),
+                    .start = compTransform.scale + glm::vec2(8.f),
+                    .end = compTransform.scale,
                     .duration = TimeMs(200),
                     .startFromCurrent = true,
                 }));
 
-            reg.emplace<Canvas::ECS::Comps::Label>(ent, "Test Component");
+            auto &label =
+                reg.emplace<Canvas::ECS::Comps::Label>(ent, "Test Component");
+
             auto &simHwd =
                 reg.emplace<Canvas::ECS::Comps::SimEngineHandle>(ent);
 
             simHwd.simId = simEngineId;
             simHwd.def = compDef;
 
-            if (compDef == nullptr) {
-                return; // Skip adding ports
-            }
+            label.text = compDef->getName();
 
-            int idx = 0;
-            for (auto &port : compDef->getInputPortDescriptor().ports) {
+            const auto &compStyles = ::Bess::Canvas::Styles::componentStyles;
+            const float startY = (-compTransform.scale.y / 2.f) +
+                                 compStyles.headerHeight +
+                                 compStyles.rowMargin + compStyles.rowGap;
+            const float startXOffset =
+                (compTransform.scale.x / 2.f) -
+                (compStyles.paddingX + compStyles.slotRadius);
+
+            for (int idx = 0; idx < inpSlots.count; idx++) {
                 ent = reg.create();
                 reg.emplace<Canvas::ECS::Comps::Id>(ent);
+
                 reg.emplace<Canvas::ECS::Comps::Transform>(
-                    ent, glm::vec2(4.f, 4.f), glm::vec3(-40.f, -10.f, 0.001f));
+                    ent,
+                    glm::vec2(4.f, 4.f),
+                    glm::vec3(
+                        -startXOffset,
+                        startY +
+                            (::Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE *
+                             (float)idx),
+                        0.001f));
+
                 reg.emplace<Canvas::ECS::Comps::Parent>(
                     ent, ent1.id, parentEnt);
+
                 reg.emplace<Canvas::ECS::Comps::Port>(
                     ent,
                     SimEngine::PortDirection::input,
-                    port.signalKind,
-                    idx++);
+                    inpSlots.signalKind,
+                    simEngineId,
+                    idx);
 
                 auto &mouseEvts =
                     reg.emplace<Canvas::ECS::Comps::MouseEvents>(ent);
@@ -104,19 +145,28 @@ namespace Bess::Core::ActionSystem::Actions {
                 children.insert(ent);
             }
 
-            idx = 0;
-            for (auto &port : compDef->getOutputPortDescriptor().ports) {
+            for (int idx = 0; idx < outSlots.count; idx++) {
                 ent = reg.create();
                 reg.emplace<Canvas::ECS::Comps::Id>(ent);
+
                 reg.emplace<Canvas::ECS::Comps::Transform>(
-                    ent, glm::vec2(4.f, 4.f), glm::vec3(-40.f, -10.f, 0.001f));
+                    ent,
+                    glm::vec2(4.f, 4.f),
+                    glm::vec3(
+                        startXOffset,
+                        startY +
+                            (::Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE *
+                             (float)idx),
+                        0.001f));
+
                 reg.emplace<Canvas::ECS::Comps::Parent>(
                     ent, ent1.id, parentEnt);
+
                 reg.emplace<Canvas::ECS::Comps::Port>(
                     ent,
                     SimEngine::PortDirection::output,
-                    port.signalKind,
-                    idx++);
+                    outSlots.signalKind,
+                    idx);
 
                 auto &mouseEvts =
                     reg.emplace<Canvas::ECS::Comps::MouseEvents>(ent);

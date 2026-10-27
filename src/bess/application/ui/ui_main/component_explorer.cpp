@@ -1,6 +1,9 @@
 #include "ui/ui_main/component_explorer.h"
 #include "bess_core/g_app_context.h"
+#include "bess_core/project_session/project_session.h"
 #include "bess_core/scene_driver.h"
+#include "bess_core/sub_systems/action_system/action_sub_system.h"
+#include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "common/bess_uuid.h"
 #include "common/helpers.h"
 #include "component_catalog.h"
@@ -9,7 +12,6 @@
 #include "pages/main_page/scene_components/non_sim_scene_component.h"
 #include "pages/main_page/scene_components/sim_scene_component.h"
 #include "pages/main_page/scene_components/slot_scene_component.h"
-#include "bess_core/project_session/project_session.h"
 #include "services/plugin_service/plugin_service.h"
 #include "sim_driver/sim_driver.h"
 #include "ui/icons/CodIcons_Remapped.h"
@@ -204,24 +206,53 @@ namespace Bess::UI {
 
             return simComp->getUuid();
         } else {
-            auto components = Canvas::SimulationSceneComponent::createNew(def);
-            auto sceneComp =
-                components.front()
-                    ->template cast<Canvas::SimulationSceneComponent>();
-            components.erase(components.begin());
-            sceneComp->setCompDef(def->clone());
-            sceneComp->getTransform().position.x = pos.x;
-            sceneComp->getTransform().position.y = pos.y;
+            const auto actionSubSystem =
+                GAppContext::getInstance()
+                    .getSubSystem<Bess::Core::ActionSystem::ActionSubSystem>();
 
-            const auto result = session.addComp(
-                sceneComp, std::move(components), activeScene->getSceneId());
-            if (!result) {
-                BESS_ERROR("Could not add component: {}", result.status.msg());
+            if (!actionSubSystem) {
+                BESS_ERROR("ActionSubSystem not found");
                 return UUID::null;
             }
 
-            return sceneComp->getUuid();
+            auto targetPanel = UI::UIMain::getTargetSceneViewportPanel();
+
+            Core::ActionSystem::ActionExecCtx ctx;
+            ctx.sceneCtx.state =
+                targetPanel->getAttachedSceneV2()->getSceneState().get();
+            ctx.sceneCtx.sceneId =
+                targetPanel->getAttachedSceneV2()->getSceneId();
+
+            Core::ActionSystem::Actions::AddCompAction::UserData data{};
+            data.compDef = def->clone();
+            data.pos = glm::vec3(pos.x, pos.y, 0.f);
+
+            ctx.userData = &data;
+
+            actionSubSystem->executeAction(
+                Bess::Core::ActionSystem::Actions::AddCompAction::Name, ctx);
+
+            // auto components =
+            // Canvas::SimulationSceneComponent::createNew(def); auto sceneComp
+            // =
+            //     components.front()
+            //         ->template cast<Canvas::SimulationSceneComponent>();
+            // components.erase(components.begin());
+            // sceneComp->setCompDef(def->clone());
+            // sceneComp->getTransform().position.x = pos.x;
+            // sceneComp->getTransform().position.y = pos.y;
+            //
+            // const auto result = session.addComp(
+            //     sceneComp, std::move(components), activeScene->getSceneId());
+            // if (!result) {
+            //     BESS_ERROR("Could not add component: {}",
+            //     result.status.msg()); return UUID::null;
+            // }
+            //
+            // return sceneComp->getUuid();
         }
+
+        return UUID::null;
     }
 
     UUID ComponentExplorer::createComponent(std::type_index tIdx,

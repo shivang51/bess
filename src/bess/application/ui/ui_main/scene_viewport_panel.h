@@ -49,6 +49,10 @@ namespace Bess::UI {
                               m_attachedScene,
                               onSceneAttached);
 
+        MAKE_GETTER_SETTER(std::shared_ptr<Core::Canvas::ISceneBase>,
+                           AttachedSceneV2,
+                           m_attachedSceneV2);
+
         MAKE_GETTER(size_t, ViewportId, m_viewportCtx->viewportId)
         MAKE_GETTER(PickingId, PickingId, m_viewportCtx->inputCtx.pickingId)
         MAKE_GETTER(std::shared_ptr<Core::Viewport::ViewportContext>,

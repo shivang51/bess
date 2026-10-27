@@ -29,8 +29,10 @@ namespace Bess::Core::Canvas {
                          bool isSelected);
 
         void paintSlot(PickingId pickingId,
+                       const std::string &slotName,
                        const glm::vec3 &pos,
                        const Renderer::Color &color,
+                       bool isLeftSlot,
                        bool isConnected,
                        View2D &view);
 
