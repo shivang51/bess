@@ -132,6 +132,11 @@ namespace Bess::Core::ActionSystem {
         return nullptr;
     }
 
+    const HashMap<std::string, ActionDesc> &
+    ActionSubSystem::getActions() const {
+        return m_actions;
+    }
+
     bool ActionSubSystem::hasScope(uint64_t triggerHash,
                                    ActionScope scope) const {
         auto it = m_triggerToActionNameMap.find(triggerHash);

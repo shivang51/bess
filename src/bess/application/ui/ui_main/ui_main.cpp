@@ -1,5 +1,6 @@
 #include "ui/ui_main/ui_main.h"
 #include "bess_core/g_app_context.h"
+#include "bess_core/project_session/project_session.h"
 #include "bess_core/scene_driver.h"
 #include "bess_core/settings/viewport_theme.h"
 #include "common/logger.h"
@@ -8,7 +9,6 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "pages/main_page/main_page.h"
-#include "bess_core/project_session/project_session.h"
 #include "simulation_engine.h"
 #include "stamp_data_viewer.h"
 #include "stb_image_write.h"
@@ -22,6 +22,7 @@
 #include "pages/main_page/main_page_state.h"
 #include "ui/dock_ids.h"
 #include "ui/icons/FontAwesomeIcons_Remapped.h"
+#include "ui/ui_main/actions_panel.h"
 #include "ui/ui_main/component_explorer.h"
 #include "ui/ui_main/dialogs.h"
 #include "ui/ui_main/graph_view_window.h"
@@ -1128,6 +1129,7 @@ namespace Bess::UI {
         }
 
         registerPanel<DebugPanel>();
+        registerPanel<ActionsPanel>();
         registerPanel<ComponentExplorer>();
         registerPanel<GraphViewWindow>();
         registerPanel<LogWindow>();

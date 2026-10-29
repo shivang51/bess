@@ -175,6 +175,8 @@ namespace Bess::Core::ActionSystem {
 
         const ActionDesc *getAction(const std::string &actionName) const;
 
+        const HashMap<std::string, ActionDesc> &getActions() const;
+
         bool hasScope(uint64_t triggerHash, ActionScope scope) const;
         ActionScope getScope(uint64_t triggerHash) const;
 
