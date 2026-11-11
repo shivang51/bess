@@ -1,8 +1,10 @@
 #include "pages/main_page/main_page.h"
 #include "bess_core/asset_manager/asset_manager.h"
 #include "bess_core/g_app_context.h"
+#include "bess_core/project_session/project_session.h"
 #include "bess_core/scene/scene_ser_reg.h"
 #include "bess_core/scene/widgets/scene_widgets.h"
+#include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/input_sub_system.h"
 #include "bess_core/sub_systems/input_sub_system_types.h"
 #include "common/bess_assert.h"
@@ -16,7 +18,6 @@
 #include "pages/main_page/services/connection_service.h"
 #include "pages/main_page/services/copy_paste_service.h"
 #include "plugin_manager.h"
-#include "bess_core/project_session/project_session.h"
 #include "ui/ui.h"
 #include "ui/ui_main/component_explorer.h"
 #include "ui/ui_main/project_explorer.h"
@@ -131,10 +132,81 @@ namespace Bess::Pages {
         return m_parentWindow;
     }
 
-    void MainPage::handleKeyboardShortcuts() {
+    namespace {
+        Core::ActionSystem::MetaKey
+        getMetaKeyState(const std::shared_ptr<InputSubSystem> &inputSubSystem) {
+            const bool isCtrlPressed = inputSubSystem->isCtrlPressed();
+            const bool isShiftPressed = inputSubSystem->isShiftPressed();
+            const bool isAltPressed = inputSubSystem->isAltPressed();
 
+            Core::ActionSystem::MetaKey metaKeyState =
+                Core::ActionSystem::MetaKey::none;
+
+            if (isCtrlPressed) {
+                metaKeyState = Core::ActionSystem::MetaKey::ctrl;
+            }
+
+            if (isShiftPressed) {
+                metaKeyState = Core::ActionSystem::MetaKey::shift;
+            }
+
+            if (isAltPressed) {
+                metaKeyState = Core::ActionSystem::MetaKey::alt;
+            }
+
+            return metaKeyState;
+        }
+
+        Core::ActionSystem::ActionTrigger
+        formTrigger(const std::shared_ptr<InputSubSystem> &inputSubSystem) {
+            const auto &frameInputState = inputSubSystem->getFrameInpState();
+
+            Core::ActionSystem::MetaKey metaKeyState =
+                getMetaKeyState(inputSubSystem);
+            Core::ActionSystem::ActionTrigger trigger =
+                Core::ActionSystem::ActionTrigger::newTrigger();
+            trigger.withMetaKey(metaKeyState);
+
+            if (frameInputState.hasKeyEvent) {
+                const auto &keyEvt = frameInputState.keyboardEvents.front();
+                trigger.withKey(keyEvt.key.key);
+                trigger.withKeyAction(keyEvt.key.action);
+            }
+
+            if (frameInputState.hasMouseMoved) {
+            }
+
+            if (frameInputState.hasMouseWheelScrolled) {
+            }
+
+            if (frameInputState.hasMouseBtnEvent) {
+                const auto &mouseState = frameInputState.mouseBtnState;
+                trigger.withMouse(mouseState.button, mouseState.action);
+            }
+
+            trigger.withScope(Core::ActionSystem::ActionScope::app);
+
+            return trigger;
+        }
+    } // namespace
+
+    void MainPage::handleKeyboardShortcuts() {
         auto &appCtx = GAppContext::getInstance();
-        auto inpSystem = appCtx.getSubSystem<Bess::InputSubSystem>();
+        const auto actionSubSystem =
+            appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>();
+        const auto inpSystem = appCtx.getSubSystem<Bess::InputSubSystem>();
+
+        const auto trigger = formTrigger(inpSystem);
+        const uint64_t triggerHash = trigger.toUint64();
+
+        if (actionSubSystem->hasAction(triggerHash)) {
+            const auto scope = actionSubSystem->getScope(triggerHash);
+            Core::ActionSystem::ActionExecCtx ctx;
+            actionSubSystem->executeAction(triggerHash, ctx);
+        }
+
+        return;
+
         auto sess = appCtx.getSubSystem<ProjectSession>();
 
         const bool isCtrlPressed = inpSystem->isCtrlPressed();

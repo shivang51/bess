@@ -2,6 +2,7 @@
 #include "bess_core/animator/animator.h"
 #include "bess_core/asset_manager/asset_manager.h"
 #include "bess_core/g_app_context.h"
+#include "bess_core/project_session/project_session.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/input_sub_system.h"
 #include "common/bess_assert.h"
@@ -12,7 +13,6 @@
 #include "pages/main_page/project_model.h"
 #include "pages/main_page/services/connection_service.h"
 #include "pages/main_page/services/copy_paste_service.h"
-#include "bess_core/project_session/project_session.h"
 #include "services/plugin_service/plugin_service.h"
 #include "services/window_drop_service/window_drop_service.h"
 #include "sub_systems/renderer_context.h"
@@ -20,6 +20,8 @@
 #include <ratio>
 
 #include "bess_core/settings/settings.h"
+#include "ui/ui_main/component_explorer.h"
+#include "ui/ui_main/ui_main.h"
 
 namespace Bess {
     Application::Application() = default;
@@ -86,7 +88,9 @@ namespace Bess {
 
         appCtx.addSubSystem<Config::Settings>();
         appCtx.addSubSystem<InputSubSystem>();
-        appCtx.addSubSystem<Core::ActionSystem::ActionSubSystem>();
+        auto action_system =
+            appCtx.addSubSystem<Core::ActionSystem::ActionSubSystem>();
+
         appCtx.addSubSystem<EventSystem::EventDispatcher>();
         appCtx.addSubSystem<Svc::WindowDropService>();
         m_mainWindow = appCtx.addSubSystem<Window>(800, 660, "Bess");
@@ -106,6 +110,36 @@ namespace Bess {
         Pages::initProjectModel(*session);
 
         appCtx.init();
+
+        if (action_system) {
+            Core::ActionSystem::ActionDesc desc;
+            desc.name = "app.show_comp_explorer";
+            desc.description = "Opens the component explorer window";
+            desc.trigger = Core::ActionSystem::ActionTrigger::newTrigger()
+                               .withMetaKey(Core::ActionSystem::MetaKey::shift)
+                               .withKey(KeyCode::a)
+                               .withScope(Core::ActionSystem::ActionScope::app);
+
+            desc.executeCB = [](Core::ActionSystem::ActionExecCtx ctx) {
+                UI::UIMain::getPanel<UI::ComponentExplorer>()->show();
+            };
+
+            action_system->registerAction(desc);
+
+            desc = {};
+            desc.name = "app.hide_comp_explorer";
+            desc.description = "Hides the component explorer window";
+
+            desc.trigger = Core::ActionSystem::ActionTrigger::newTrigger()
+                               .withKey(KeyCode::escape)
+                               .withScope(Core::ActionSystem::ActionScope::app);
+
+            desc.executeCB = [](Core::ActionSystem::ActionExecCtx ctx) {
+                UI::UIMain::getPanel<UI::ComponentExplorer>()->hide();
+            };
+
+            action_system->registerAction(desc);
+        }
 
         if (!path.empty()) {
             const auto status = session->load(path);

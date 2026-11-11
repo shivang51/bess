@@ -86,15 +86,13 @@ namespace Bess::Core::ActionSystem::Actions {
                 }));
 
             auto &label =
-                reg.emplace<Canvas::ECS::Comps::Label>(ent, "Test Component");
+                reg.emplace<Canvas::ECS::Comps::Label>(ent, compDef->getName());
 
             auto &simHwd =
                 reg.emplace<Canvas::ECS::Comps::SimEngineHandle>(ent);
 
             simHwd.simId = simEngineId;
             simHwd.def = compDef;
-
-            label.text = compDef->getName();
 
             const auto &compStyles = ::Bess::Canvas::Styles::componentStyles;
             const float startY = (-compTransform.scale.y / 2.f) +
@@ -104,9 +102,20 @@ namespace Bess::Core::ActionSystem::Actions {
                 (compTransform.scale.x / 2.f) -
                 (compStyles.paddingX + compStyles.slotRadius);
 
+            const auto getPortLabel = [](const SimEngine::PortDescriptor &desc,
+                                         int idx) -> std::string {
+                if (desc.names.size() > idx)
+                    return desc.names.at(idx);
+
+                return "";
+            };
+
             for (int idx = 0; idx < inpSlots.count; idx++) {
                 ent = reg.create();
                 reg.emplace<Canvas::ECS::Comps::Id>(ent);
+
+                reg.emplace<Canvas::ECS::Comps::Label>(
+                    ent, getPortLabel(inpSlots, idx));
 
                 reg.emplace<Canvas::ECS::Comps::Transform>(
                     ent,
@@ -148,6 +157,9 @@ namespace Bess::Core::ActionSystem::Actions {
             for (int idx = 0; idx < outSlots.count; idx++) {
                 ent = reg.create();
                 reg.emplace<Canvas::ECS::Comps::Id>(ent);
+
+                reg.emplace<Canvas::ECS::Comps::Label>(
+                    ent, getPortLabel(outSlots, idx));
 
                 reg.emplace<Canvas::ECS::Comps::Transform>(
                     ent,

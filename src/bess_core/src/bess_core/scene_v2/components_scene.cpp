@@ -143,8 +143,15 @@ namespace Bess::Core::Canvas {
             const auto isLeftSlot =
                 port->dir == SimEngine::PortDirection::input;
 
-            paintSlot(
-                pickingId, "A", pos, color, isLeftSlot, isConnected, view);
+            auto *label = reg.try_get<ECS::Comps::Label>(entity);
+
+            paintSlot(pickingId,
+                      label ? label->text : "",
+                      pos,
+                      color,
+                      isLeftSlot,
+                      isConnected,
+                      view);
         }
 
         const auto &children = reg.try_get<ECS::Comps::Children>(entity);
@@ -241,7 +248,7 @@ namespace Bess::Core::Canvas {
                 slotName, {.fontSize = fontSize});
 
             const float textOffsetX =
-                isLeftSlot ? slotRadius + 2.f : -slotRadius - 2.f - textSize.x;
+                isLeftSlot ? slotRadius + 4.f : -slotRadius - 4.f - textSize.x;
 
             view.renderer->drawFont(
                 slotName,
