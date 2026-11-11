@@ -176,6 +176,8 @@ namespace Bess::Core {
                 trigger.withMouse(mouseState.button, mouseState.action);
             }
 
+            trigger.scope = ActionSystem::ActionScope::app;
+
             return trigger;
         }
     } // namespace

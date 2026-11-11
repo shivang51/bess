@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bess_core/project_session/project_session.h"
 #include "bess_core/scene_v2/scene_base.h"
 #include "bess_core/sub_systems/input_sub_system_types.h"
 #include "common/bess_api.h"
@@ -14,9 +15,10 @@ namespace Bess::Core::ActionSystem {
 
     // Decides on which scope the trigger will be considered.
     enum class ActionScope : uint8_t {
-        app = 0,
-        project = 1 << 0,
-        scene = 1 << 1,
+        none = 0,
+        app = 1 << 0,
+        project = 1 << 1,
+        scene = 1 << 2,
     };
 
     enum class MetaKey : uint8_t {
@@ -42,7 +44,7 @@ namespace Bess::Core::ActionSystem {
         MetaKey metaKey = MetaKey::none;
         ActionKey key = {};
         ActionMouse mouse = {};
-        ActionScope scope = ActionScope::scene;
+        ActionScope scope = ActionScope::none;
         bool manualTrigger =
             false; // If true, this action can only be triggered manually and
                    // not via input events. Though scope is still considered.
@@ -135,6 +137,7 @@ namespace Bess::Core::ActionSystem {
         } appCtx;
 
         struct ProjectCtx {
+            std::shared_ptr<ProjectSession> projSession;
         } projCtx;
 
         struct SceneCtx {

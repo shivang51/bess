@@ -3,6 +3,7 @@
 #include "bess_core/asset_manager/asset_manager.h"
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
+#include "bess_core/project_session/status.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/input_sub_system.h"
 #include "common/bess_assert.h"
@@ -10,6 +11,7 @@
 #include "common/types.h"
 #include "event_dispatcher.h"
 #include "math_sim_driver.h"
+#include "pages/main_page/main_page.h"
 #include "pages/main_page/project_model.h"
 #include "pages/main_page/services/connection_service.h"
 #include "pages/main_page/services/copy_paste_service.h"
@@ -129,13 +131,29 @@ namespace Bess {
             desc = {};
             desc.name = "app.hide_comp_explorer";
             desc.description = "Hides the component explorer window";
-
             desc.trigger = Core::ActionSystem::ActionTrigger::newTrigger()
                                .withKey(KeyCode::escape)
                                .withScope(Core::ActionSystem::ActionScope::app);
 
             desc.executeCB = [](Core::ActionSystem::ActionExecCtx ctx) {
                 UI::UIMain::getPanel<UI::ComponentExplorer>()->hide();
+            };
+
+            action_system->registerAction(desc);
+
+            desc = {};
+            desc.name = "proj.save";
+            desc.description = "Saves the current project";
+            desc.trigger =
+                Core::ActionSystem::ActionTrigger::newTrigger()
+                    .withMetaKey(Core::ActionSystem::MetaKey::ctrl)
+                    .withKey(KeyCode::s)
+                    .withScope(Core::ActionSystem::ActionScope::project);
+
+            desc.executeCB = [](Core::ActionSystem::ActionExecCtx) {
+                Pages::MainPage::getInstance()
+                    ->getState()
+                    .actionFlags.saveProject = true;
             };
 
             action_system->registerAction(desc);

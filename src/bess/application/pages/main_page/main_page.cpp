@@ -184,8 +184,6 @@ namespace Bess::Pages {
                 trigger.withMouse(mouseState.button, mouseState.action);
             }
 
-            trigger.withScope(Core::ActionSystem::ActionScope::app);
-
             return trigger;
         }
     } // namespace
@@ -196,13 +194,22 @@ namespace Bess::Pages {
             appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>();
         const auto inpSystem = appCtx.getSubSystem<Bess::InputSubSystem>();
 
-        const auto trigger = formTrigger(inpSystem);
-        const uint64_t triggerHash = trigger.toUint64();
+        auto trigger = formTrigger(inpSystem);
 
-        if (actionSubSystem->hasAction(triggerHash)) {
-            const auto scope = actionSubSystem->getScope(triggerHash);
+        trigger.scope = Core::ActionSystem::ActionScope::app;
+        uint64_t triggerHash = trigger.toUint64();
+        if (actionSubSystem->hasAction(triggerHash)) { // test for app scope
             Core::ActionSystem::ActionExecCtx ctx;
             actionSubSystem->executeAction(triggerHash, ctx);
+        } else { // test for project scope
+            trigger.scope = Core::ActionSystem::ActionScope::project;
+            uint64_t triggerHash = trigger.toUint64();
+            if (actionSubSystem->hasAction(triggerHash)) {
+                Core::ActionSystem::ActionExecCtx ctx;
+                ctx.projCtx = {.projSession =
+                                   appCtx.getSubSystem<ProjectSession>()};
+                actionSubSystem->executeAction(triggerHash, ctx);
+            }
         }
 
         return;
