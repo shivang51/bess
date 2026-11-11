@@ -176,7 +176,7 @@ namespace Bess::Core {
                 trigger.withMouse(mouseState.button, mouseState.action);
             }
 
-            trigger.scope = ActionSystem::ActionScope::app;
+            trigger.scope = ActionSystem::ActionScope::scene;
 
             return trigger;
         }
@@ -201,29 +201,12 @@ namespace Bess::Core {
             const uint64_t triggerHash = formTrigger(inputSubSystem).toUint64();
 
             if (actionSubSystem->hasAction(triggerHash)) {
-                const auto scope = actionSubSystem->getScope(triggerHash);
                 ActionSystem::ActionExecCtx ctx;
-                bool gotScope = true;
+                ctx.sceneCtx.state = m_attachedScene->getSceneState().get();
+                ctx.sceneCtx.sceneId = m_attachedScene->getSceneId();
 
-                switch (scope) {
-                case ActionSystem::ActionScope::app:
-                    break;
-                case ActionSystem::ActionScope::project:
-                    break;
-                case ActionSystem::ActionScope::scene:
-                    ctx.sceneCtx.state = m_attachedScene->getSceneState().get();
-                    ctx.sceneCtx.sceneId = m_attachedScene->getSceneId();
-
-                    break;
-                default:
-                    gotScope = false;
-                    break;
-                }
-
-                if (gotScope) {
-                    handeledByAction =
-                        actionSubSystem->executeAction(triggerHash, ctx);
-                }
+                handeledByAction =
+                    actionSubSystem->executeAction(triggerHash, ctx);
             }
         }
 
