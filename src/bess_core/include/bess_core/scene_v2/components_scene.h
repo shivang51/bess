@@ -42,8 +42,13 @@ namespace Bess::Core::Canvas {
         void initGridShader(
             const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer);
 
+        void loadShaders(
+            const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer);
+
       private:
         static uint32_t s_nodeShader;
         static uint32_t s_gridShader;
+        bool m_loadShaders =
+            true; // If false @loadShaders function will not load any shaders
     };
 } // namespace Bess::Core::Canvas
