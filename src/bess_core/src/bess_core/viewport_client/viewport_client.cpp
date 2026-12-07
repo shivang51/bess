@@ -467,24 +467,25 @@ namespace Bess::Core {
             return;
         }
 
-        constexpr auto actionName = ActionSystem::Actions::AddCompAction::Name;
-
         if (action == MouseButtonAction::press) {
-            const auto *action = actionSubSystem->getAction(actionName);
-            if (action) {
-                ActionSystem::ActionExecCtx ctx;
-                ctx.sceneCtx.state = m_attachedScene->getSceneState().get();
-                ctx.sceneCtx.sceneId = m_attachedScene->getSceneId();
-
-                ActionSystem::Actions::AddCompAction::UserData data{};
-                data.compDef = SimEngine::ComponentCatalog::instance()
-                                   .getComponentDefinition("AND Gate")
-                                   ->clone();
-
-                ctx.userData = &data;
-
-                actionSubSystem->executeAction(actionName, ctx);
-            }
+            // constexpr auto actionName =
+            // ActionSystem::Actions::AddCompAction::Name;
+            // const auto *action = actionSubSystem->getAction(actionName);
+            // if (action) {
+            //     ActionSystem::ActionExecCtx ctx;
+            //     ctx.sceneCtx.state = m_attachedScene->getSceneState().get();
+            //     ctx.sceneCtx.sceneId = m_attachedScene->getSceneId();
+            //
+            //     ActionSystem::Actions::AddCompAction::UserData data{};
+            //     data.compDef =
+            //     ::Bess::SimEngine::ComponentCatalog::instance()
+            //                        .getComponentDefinition("AND Gate")
+            //                        ->clone();
+            //
+            //     ctx.userData = &data;
+            //
+            //     actionSubSystem->executeAction(actionName, ctx);
+            // }
         }
     }
 

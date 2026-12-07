@@ -1,7 +1,10 @@
 #include "debug_panel.h"
 #include "bess_core/g_app_context.h"
+#include "bess_core/project_session/project_session.h"
+#include "bess_core/project_session/project_transaction_v2.h"
 #include "bess_core/scene/scene_ser_reg.h"
 #include "bess_core/scene_driver.h"
+#include "bess_core/scene_v2/entt_components.h"
 #include "common/bess_uuid.h"
 #include "dig_sim_driver.h"
 #include "imgui.h"
@@ -9,7 +12,6 @@
 #include "pages/main_page/main_page.h"
 #include "pages/main_page/scene_components/scene_comp_types.h"
 #include "pages/main_page/scene_components/sim_scene_component.h"
-#include "bess_core/project_session/project_session.h"
 #include "services/plugin_service/plugin_service.h"
 #include "simulation_engine.h"
 #include "ui/icons/CodIcons_Remapped.h"
@@ -203,6 +205,72 @@ namespace Bess::UI {
             if (ImGui::BeginTabItem("Project File Ser")) {
                 Widgets::SelectableText("Sim-Engine",
                                         session->doc().json().toStyledString());
+                ImGui::EndTabItem();
+            }
+
+            if (ImGui::BeginTabItem("Project Transaction V2")) {
+                auto sess =
+                    GAppContext::getInstance().getSubSystem<ProjectSession>();
+                if (!sess->hasSubSystem<ProjectTxV2>()) {
+                    ImGui::Text("ProjectTxV2 subsystem not initialized");
+                } else {
+
+                    auto driver = sess->getSubSystem<Core::SceneDriverV2>();
+
+                    if (!driver) {
+                        ImGui::Text("SceneDriverV2 subsystem not initialized");
+                    } else {
+                        ImGui::Text("%s",
+                                    std::format("Active Scene Id: {}",
+                                                driver->getActiveSceneId())
+                                        .c_str());
+                    }
+
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (ImGui::Button("Translate")) {
+                        auto ctx = txn->begin(driver->getActiveSceneId());
+
+                        auto scene =
+                            driver->getSceneWithId(driver->getActiveSceneId());
+
+                        auto &reg = scene->getSceneState()->getRegistry();
+
+                        auto view = reg.view<
+                            Core::Canvas::ECS::Comps::Transform,
+                            Core::Canvas::ECS::Comps::Id>(
+                            entt::exclude<Core::Canvas::ECS::Comps::Parent>);
+
+                        view.each(
+                            [&ctx, txn](
+                                entt::entity entity,
+                                Core::Canvas::ECS::Comps::Transform &transform,
+                                Core::Canvas::ECS::Comps::Id &idComp) {
+                                auto change = ctx.initChange<
+                                    Core::Canvas::ECS::Comps::Transform>(
+                                    idComp.id, ChangeType::update);
+
+                                change.before =
+                                    txn->captureComponent(&transform);
+                                transform.position +=
+                                    glm::vec3(100.0f, 0.0f, 0.0f);
+                                change.after =
+                                    txn->captureComponent(&transform);
+                                ctx.submitChange(change);
+                            });
+
+                        if (!ctx.currentChanges.empty()) {
+                            txn->end(ctx);
+                        }
+                    }
+
+                    if (txn->canUndo() && ImGui::Button("Undo")) {
+                        txn->undo();
+                    }
+
+                    if (txn->canRedo() && ImGui::Button("Redo")) {
+                        txn->redo();
+                    }
+                }
                 ImGui::EndTabItem();
             }
 

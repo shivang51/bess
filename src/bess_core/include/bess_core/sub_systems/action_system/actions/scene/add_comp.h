@@ -10,7 +10,7 @@ namespace Bess::Core::ActionSystem::Actions {
 
         struct BESS_API UserData {
             glm::vec3 pos;
-            std::shared_ptr<SimEngine::Drivers::CompDef> compDef;
+            std::shared_ptr<::Bess::SimEngine::Drivers::CompDef> compDef;
         };
     };
 } // namespace Bess::Core::ActionSystem::Actions

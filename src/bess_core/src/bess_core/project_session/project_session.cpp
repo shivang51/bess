@@ -1,5 +1,7 @@
 #include "bess_core/project_session/project_session.h"
 
+#include "bess_core/project_session/project_transaction_v2.h"
+#include "bess_core/scene_v2/scene_driver.h"
 #include "session_priv.h"
 
 #include "bess_core/scene/scene.h"
@@ -127,6 +129,8 @@ namespace Bess {
     ProjectSession::ProjectSession(SessOpts opts)
         : m(std::make_unique<Impl>(std::move(opts))) {
         m_scenes = addSubSystem<SceneDriver>();
+        m_scenesV2 = addSubSystem<Core::SceneDriverV2>();
+        addSubSystem<ProjectTxV2>();
         m_sim = addSubSystem<SimEngine::SimulationEngine>();
         m_scenes->setSimEngine(m_sim.get());
         m_scenes->setCompEditFn([this](UUID scene,
@@ -1092,6 +1096,20 @@ namespace Bess {
             throw std::logic_error("ProjectSession is not initialized");
         }
         return *m_sim;
+    }
+
+    [[nodiscard]] Core::SceneDriverV2 &ProjectSession::scenesV2() {
+        if (!m_scenesV2) {
+            throw std::logic_error("ProjectSession is not initialized");
+        }
+        return *m_scenesV2;
+    }
+
+    [[nodiscard]] const Core::SceneDriverV2 &ProjectSession::scenesV2() const {
+        if (!m_scenesV2) {
+            throw std::logic_error("ProjectSession is not initialized");
+        }
+        return *m_scenesV2;
     }
 
     void ProjectSession::setHooks(std::shared_ptr<const Edit::Hooks> hooks) {

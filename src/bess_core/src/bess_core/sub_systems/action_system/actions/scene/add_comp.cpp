@@ -17,7 +17,7 @@ namespace Bess::Core::ActionSystem::Actions {
             const glm::vec3 &pos,
             const UUID &sceneId,
             const UUID &simEngineId,
-            const std::shared_ptr<SimEngine::Drivers::CompDef> &compDef) {
+            const std::shared_ptr<Bess::SimEngine::Drivers::CompDef> &compDef) {
 
             if (compDef == nullptr) {
                 BESS_WARN("No comp def provided");
@@ -102,8 +102,9 @@ namespace Bess::Core::ActionSystem::Actions {
                 (compTransform.scale.x / 2.f) -
                 (compStyles.paddingX + compStyles.slotRadius);
 
-            const auto getPortLabel = [](const SimEngine::PortDescriptor &desc,
-                                         int idx) -> std::string {
+            const auto getPortLabel =
+                [](const Bess::SimEngine::PortDescriptor &desc,
+                   int idx) -> std::string {
                 if (desc.names.size() > idx)
                     return desc.names.at(idx);
 
@@ -132,7 +133,7 @@ namespace Bess::Core::ActionSystem::Actions {
 
                 reg.emplace<Canvas::ECS::Comps::Port>(
                     ent,
-                    SimEngine::PortDirection::input,
+                    Bess::SimEngine::PortDirection::input,
                     inpSlots.signalKind,
                     simEngineId,
                     idx);
@@ -176,7 +177,7 @@ namespace Bess::Core::ActionSystem::Actions {
 
                 reg.emplace<Canvas::ECS::Comps::Port>(
                     ent,
-                    SimEngine::PortDirection::output,
+                    Bess::SimEngine::PortDirection::output,
                     outSlots.signalKind,
                     idx);
 

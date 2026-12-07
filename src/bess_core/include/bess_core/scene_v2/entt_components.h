@@ -9,7 +9,14 @@
 #include "entt/fwd.hpp"
 #include "sim_driver/sim_driver.h"
 
+namespace Bess::SimEngine::Drivers {
+    class CompDef;
+}
+
 namespace Bess::Core::Canvas::ECS::Comps {
+    using namespace ::Bess::SimEngine;
+    using CompDef = ::Bess::SimEngine::Drivers::CompDef;
+
     struct Id {
         UUID id;
     };
@@ -38,8 +45,8 @@ namespace Bess::Core::Canvas::ECS::Comps {
     };
 
     struct Port {
-        SimEngine::PortDirection dir;
-        SimEngine::SignalKind kind;
+        PortDirection dir;
+        SignalKind kind;
         UUID simId = UUID::null;
         int idx = -1;
     };
@@ -57,7 +64,7 @@ namespace Bess::Core::Canvas::ECS::Comps {
         UUID simId = UUID::null; // ID of the component in the simulation engine
         UUID netId = UUID::null;
 
-        std::shared_ptr<SimEngine::Drivers::CompDef> def = nullptr;
+        std::shared_ptr<Drivers::CompDef> def = nullptr;
     };
 
     struct EntityHovered {
