@@ -3,6 +3,7 @@
 #include "bess_core/project_session/project_document.h"
 #include "bess_core/project_session/project_session.h"
 #include "bess_core/project_session/project_transaction.h"
+#include "bess_core/project_session/project_transaction_v2.h"
 #include "bess_core/scene/scene_state/components/styles/comp_style.h"
 #include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
 #include "bess_core/scene_v2/entt_components.h"
@@ -12,6 +13,45 @@
 
 namespace Bess::Core::ActionSystem::Actions {
     namespace {
+
+        struct Staging {
+            UUID id = UUID::null;
+            entt::entity ent = entt::null;
+            TxnChange change;
+
+            std::function<void *(const entt::registry &reg)> getValPtr =
+                nullptr;
+        };
+
+        std::vector<Staging> changes = {};
+
+        template <typename TComp>
+        void initAddCompChange(TxnContext &txn,
+                               const UUID &compId,
+                               entt::entity ent) {
+            TxnChange change =
+                txn.initChange<TComp>(compId, ChangeType::create);
+
+            changes.push_back({
+                compId,
+                ent,
+                std::move(change),
+                [ent](const entt::registry &reg) {
+                    return (void *)reg.try_get<TComp>(ent);
+                },
+            });
+        } // namespace
+
+        void submitChanges(const entt::registry &reg, TxnContext &ctx) {
+            BESS_TRACE("{} changes submitted", changes.size());
+            for (auto &change : changes) {
+                BESS_ASSERT(change.getValPtr, "getValPtr not defined");
+                change.change.valPtr = change.getValPtr(reg);
+                ctx.submitChange(change.change);
+            }
+            changes.clear();
+        }
+
         void constructSimComp(
             entt::registry &reg,
             const glm::vec3 &pos,
@@ -24,18 +64,31 @@ namespace Bess::Core::ActionSystem::Actions {
                 return; // Skip adding ports
             }
 
+            auto sess =
+                GAppContext::getInstance().getSubSystem<ProjectSession>();
+            auto txn = sess->getSubSystem<::Bess::ProjectTxV2>();
+            auto txnCtx = txn->begin(sceneId);
+
             auto ent = reg.create();
             auto parentEnt = ent;
 
+            auto ent1 = reg.emplace<Canvas::ECS::Comps::Id>(ent);
+            initAddCompChange<Canvas::ECS::Comps::Id>(txnCtx, ent1.id, ent);
+
             auto &childrenComp = reg.emplace<Canvas::ECS::Comps::Children>(ent);
+            initAddCompChange<Canvas::ECS::Comps::Children>(
+                txnCtx, ent1.id, ent);
             childrenComp.children.reserve(4);
             auto &children = childrenComp.children;
 
             reg.emplace<Canvas::ECS::Comps::Dragable>(ent);
-            auto ent1 = reg.emplace<Canvas::ECS::Comps::Id>(ent);
+            initAddCompChange<Canvas::ECS::Comps::Dragable>(
+                txnCtx, ent1.id, ent);
 
             auto &compTransform =
                 reg.emplace<Canvas::ECS::Comps::Transform>(ent);
+            initAddCompChange<Canvas::ECS::Comps::Transform>(
+                txnCtx, ent1.id, ent);
             compTransform.scale = glm::vec2(100.f, 80.f);
             compTransform.position = pos;
 
@@ -47,6 +100,8 @@ namespace Bess::Core::ActionSystem::Actions {
 
             auto &animationComp =
                 reg.emplace<Canvas::ECS::Comps::Animations>(ent);
+            initAddCompChange<Canvas::ECS::Comps::Animations>(
+                txnCtx, ent1.id, ent);
 
             const auto maxSlots = std::max(inpSlots.count, outSlots.count);
             const auto nodeHeight =
@@ -87,9 +142,12 @@ namespace Bess::Core::ActionSystem::Actions {
 
             auto &label =
                 reg.emplace<Canvas::ECS::Comps::Label>(ent, compDef->getName());
+            initAddCompChange<Canvas::ECS::Comps::Label>(txnCtx, ent1.id, ent);
 
             auto &simHwd =
                 reg.emplace<Canvas::ECS::Comps::SimEngineHandle>(ent);
+            initAddCompChange<Canvas::ECS::Comps::SimEngineHandle>(
+                txnCtx, ent1.id, ent);
 
             simHwd.simId = simEngineId;
             simHwd.def = compDef;
@@ -113,10 +171,14 @@ namespace Bess::Core::ActionSystem::Actions {
 
             for (int idx = 0; idx < inpSlots.count; idx++) {
                 ent = reg.create();
-                reg.emplace<Canvas::ECS::Comps::Id>(ent);
+                const auto &idEnt = reg.emplace<Canvas::ECS::Comps::Id>(ent);
+                initAddCompChange<Canvas::ECS::Comps::Id>(
+                    txnCtx, idEnt.id, ent);
 
                 reg.emplace<Canvas::ECS::Comps::Label>(
                     ent, getPortLabel(inpSlots, idx));
+                initAddCompChange<Canvas::ECS::Comps::Label>(
+                    txnCtx, idEnt.id, ent);
 
                 reg.emplace<Canvas::ECS::Comps::Transform>(
                     ent,
@@ -127,9 +189,13 @@ namespace Bess::Core::ActionSystem::Actions {
                             (::Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE *
                              (float)idx),
                         0.001f));
+                initAddCompChange<Canvas::ECS::Comps::Transform>(
+                    txnCtx, idEnt.id, ent);
 
                 reg.emplace<Canvas::ECS::Comps::Parent>(
                     ent, ent1.id, parentEnt);
+                initAddCompChange<Canvas::ECS::Comps::Parent>(
+                    txnCtx, idEnt.id, ent);
 
                 reg.emplace<Canvas::ECS::Comps::Port>(
                     ent,
@@ -137,9 +203,13 @@ namespace Bess::Core::ActionSystem::Actions {
                     inpSlots.signalKind,
                     simEngineId,
                     idx);
+                initAddCompChange<Canvas::ECS::Comps::Port>(
+                    txnCtx, idEnt.id, ent);
 
                 auto &mouseEvts =
                     reg.emplace<Canvas::ECS::Comps::MouseEvents>(ent);
+                initAddCompChange<Canvas::ECS::Comps::MouseEvents>(
+                    txnCtx, idEnt.id, ent);
                 mouseEvts.onMouseButton = [](const glm::vec2 &pos,
                                              MouseButton button,
                                              MouseButtonAction action,
@@ -152,12 +222,12 @@ namespace Bess::Core::ActionSystem::Actions {
                     return true;
                 };
 
-                children.insert(ent);
+                children.insert(idEnt.id);
             }
 
             for (int idx = 0; idx < outSlots.count; idx++) {
                 ent = reg.create();
-                reg.emplace<Canvas::ECS::Comps::Id>(ent);
+                auto idEnt = reg.emplace<Canvas::ECS::Comps::Id>(ent);
 
                 reg.emplace<Canvas::ECS::Comps::Label>(
                     ent, getPortLabel(outSlots, idx));
@@ -195,8 +265,11 @@ namespace Bess::Core::ActionSystem::Actions {
                     return true;
                 };
 
-                children.insert(ent);
+                children.insert(idEnt.id);
             }
+
+            submitChanges(reg, txnCtx);
+            txn->end(txnCtx);
         }
     } // namespace
 
@@ -209,7 +282,8 @@ namespace Bess::Core::ActionSystem::Actions {
             glm::vec3 pos(0.f, 0.f, 0.f);
             const UUID sceneId = ctx.sceneCtx.sceneId;
 
-            auto *userData = (AddCompAction::UserData *)(ctx.userData);
+            auto *userData =
+                static_cast<AddCompAction::UserData *>(ctx.userData);
 
             UUID simEngineId = UUID::null;
             if (userData != nullptr) {

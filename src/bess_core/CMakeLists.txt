@@ -186,6 +186,7 @@ set(Source_Files
 	"src/bess_core/project_session/project_transaction_v2.cpp"
 	"src/bess_core/project_session/session_priv.h"
 	"src/bess_core/scene_v2/scene_base.cpp"
+	"src/bess_core/scene_v2/entt_components.cpp"
 	"src/bess_core/scene_v2/components_scene.cpp"
 	"src/bess_core/g_app_context.cpp"
 	

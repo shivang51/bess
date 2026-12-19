@@ -42,6 +42,15 @@ namespace Bess::Core {
             return m_activeSceneId;
         }
 
+        std::shared_ptr<Core::Canvas::ISceneBase> getActiveScene() const {
+            std::scoped_lock lock(m_scenesMutex);
+            auto it = m_sceneMap.find(m_activeSceneId);
+            if (it != m_sceneMap.end()) {
+                return it->second;
+            }
+            return nullptr;
+        }
+
         void setActiveSceneId(const UUID &id) {
             std::scoped_lock lock(m_scenesMutex);
             m_activeSceneId = id;

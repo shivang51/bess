@@ -5,7 +5,9 @@
 #include "bess_core/scene/scene_ser_reg.h"
 #include "bess_core/scene_driver.h"
 #include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "common/bess_uuid.h"
+#include "component_catalog.h"
 #include "dig_sim_driver.h"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -261,6 +263,31 @@ namespace Bess::UI {
                         if (!ctx.currentChanges.empty()) {
                             txn->end(ctx);
                         }
+                    }
+
+                    ImGui::SameLine();
+                    if (ImGui::Button("Add Component")) {
+                        ::Bess::Core::ActionSystem::Actions::AddCompAction
+                            addCompAction;
+                        Core::ActionSystem::Actions::AddCompAction::UserData
+                            userData;
+
+                        userData.compDef =
+                            SimEngine::ComponentCatalog::instance()
+                                .getComponentDefinition("AND Gate");
+                        userData.pos = glm::vec3(0.f, 0.f, 0.f);
+
+                        addCompAction.executeCB(
+                            Core::ActionSystem::ActionExecCtx{
+                                .sceneCtx =
+                                    {
+                                        .state = driver->getActiveScene()
+                                                     ->getSceneState()
+                                                     .get(),
+                                        .sceneId = driver->getActiveSceneId(),
+                                    },
+                                .userData = &userData,
+                            });
                     }
 
                     if (txn->canUndo() && ImGui::Button("Undo")) {

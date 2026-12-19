@@ -1,11 +1,6 @@
 #include "bess_core/scene_v2/scene_base.h"
 #include "common/bess_assert.h"
-#include "common/logger.h"
-#include <algorithm>
 #include <format>
-#include <memory>
-#include <queue>
-#include <ranges>
 
 namespace Bess::Core::Canvas {
     void ISceneState::init() {

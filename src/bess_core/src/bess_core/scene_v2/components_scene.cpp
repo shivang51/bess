@@ -172,7 +172,7 @@ namespace Bess::Core::Canvas {
 
         if (children) {
             for (const auto &child : children->children) {
-                drawEntity(reg, child, view, parentPos + transform.position);
+                // drawEntity(reg, child, view, parentPos + transform.position);
             }
         }
     }
