@@ -1,6 +1,7 @@
 #pragma once
 
 #include "bess_core/renderer/renderer_types.h"
+#include "bess_core/scene_v2/entt_components.h"
 #include "common/bess_api.h"
 
 #include "bess_core/scene_v2/scene_base.h"
@@ -19,6 +20,7 @@ namespace Bess::Core::Canvas {
 
         void drawEntity(entt::registry &reg,
                         entt::entity entity,
+                        const ECS::Comps::Transform &transform,
                         View2D &view,
                         const glm::vec3 &parentPos = glm::vec3(0.f, 0.f, 0.f));
 
@@ -46,6 +48,7 @@ namespace Bess::Core::Canvas {
             const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer);
 
       private:
+        HashMap<UUID, entt::entity> m_idEntityCache;
         static uint32_t s_nodeShader;
         static uint32_t s_gridShader;
         bool m_loadShaders =

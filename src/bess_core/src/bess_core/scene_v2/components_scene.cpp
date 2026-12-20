@@ -103,21 +103,24 @@ namespace Bess::Core::Canvas {
     }
 
     void ComponentsScene::drawReg(entt::registry &reg, View2D &view) {
-        auto regView =
-            reg.view<ECS::Comps::Transform>(entt::exclude<ECS::Comps::Parent>);
+        m_idEntityCache.clear();
+        auto regView = reg.view<ECS::Comps::Transform, ECS::Comps::Id>(
+            entt::exclude<ECS::Comps::Parent>);
 
         for (auto entity : regView) {
             const auto &transform = regView.get<ECS::Comps::Transform>(entity);
-            drawEntity(reg, entity, view);
+            const auto &id = regView.get<ECS::Comps::Id>(entity);
+            m_idEntityCache[id.id] = entity;
+
+            drawEntity(reg, entity, transform, view);
         }
     }
 
     void ComponentsScene::drawEntity(entt::registry &reg,
                                      entt::entity entity,
+                                     const ECS::Comps::Transform &transform,
                                      View2D &view,
                                      const glm::vec3 &parentPos) {
-        const auto &transform = reg.get<ECS::Comps::Transform>(entity);
-
         const bool isSelected = reg.all_of<ECS::Comps::Selected>(entity);
 
         if (reg.all_of<ECS::Comps::SimEngineHandle>(entity)) {
@@ -170,9 +173,34 @@ namespace Bess::Core::Canvas {
 
         const auto &children = reg.try_get<ECS::Comps::Children>(entity);
 
-        if (children) {
+        if (children && !children->children.empty()) {
+            const auto parentPos_ = parentPos + transform.position;
             for (const auto &child : children->children) {
-                // drawEntity(reg, child, view, parentPos + transform.position);
+                entt::entity ent = entt::null;
+
+                auto itr = m_idEntityCache.find(child);
+
+                if (itr != m_idEntityCache.end()) {
+                    ent = itr->second;
+                } else {
+                    const auto view =
+                        reg.view<ECS::Comps::Id, ECS::Comps::Parent>();
+                    for (const auto ent_ : view) {
+                        const auto &id = view.get<ECS::Comps::Id>(ent_).id;
+                        m_idEntityCache[id] = ent_;
+                        if (id == child)
+                            ent = ent_;
+                    }
+                }
+
+                if (ent == entt::null)
+                    continue;
+
+                drawEntity(reg,
+                           ent,
+                           reg.get<ECS::Comps::Transform>(ent),
+                           view,
+                           parentPos_);
             }
         }
     }
