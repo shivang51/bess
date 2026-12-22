@@ -107,6 +107,7 @@ namespace Bess::Core::Utils {
         size_t n = 0;
         readBytes(buf, n);
 
+        set.clear();
         for (size_t i = 0; i < n; ++i) {
             T item;
             readBytes(buf, item);

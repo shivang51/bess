@@ -143,15 +143,15 @@ namespace Bess::Pages {
                 Core::ActionSystem::MetaKey::none;
 
             if (isCtrlPressed) {
-                metaKeyState = Core::ActionSystem::MetaKey::ctrl;
+                metaKeyState |= Core::ActionSystem::MetaKey::ctrl;
             }
 
             if (isShiftPressed) {
-                metaKeyState = Core::ActionSystem::MetaKey::shift;
+                metaKeyState |= Core::ActionSystem::MetaKey::shift;
             }
 
             if (isAltPressed) {
-                metaKeyState = Core::ActionSystem::MetaKey::alt;
+                metaKeyState |= Core::ActionSystem::MetaKey::alt;
             }
 
             return metaKeyState;

@@ -20,6 +20,8 @@ namespace Bess::Core {
 
         m_attachedScene = nullptr;
         m_prevFrameState = {};
+        m_entDragState.reset();
+        m_selBoxState.reset();
     }
 
     void ViewportClient::destroy() {
@@ -36,6 +38,8 @@ namespace Bess::Core {
             m_animSystem.detachFromScene(m_attachedScene);
         }
 
+        m_entDragState.reset();
+        m_selBoxState.reset();
         m_attachedScene = scene;
         m_animSystem.attachToScene(scene);
     }
@@ -137,13 +141,13 @@ namespace Bess::Core {
             ActionSystem::MetaKey metaKeyState = ActionSystem::MetaKey::none;
 
             if (isCtrlPressed) {
-                metaKeyState = ActionSystem::MetaKey::ctrl;
+                metaKeyState |= ActionSystem::MetaKey::ctrl;
             }
             if (isShiftPressed) {
-                metaKeyState = ActionSystem::MetaKey::shift;
+                metaKeyState |= ActionSystem::MetaKey::shift;
             }
             if (isAltPressed) {
-                metaKeyState = ActionSystem::MetaKey::alt;
+                metaKeyState |= ActionSystem::MetaKey::alt;
             }
 
             return metaKeyState;
@@ -201,12 +205,15 @@ namespace Bess::Core {
             const uint64_t triggerHash = formTrigger(inputSubSystem).toUint64();
 
             if (actionSubSystem->hasAction(triggerHash)) {
-                ActionSystem::ActionExecCtx ctx;
-                ctx.sceneCtx.state = m_attachedScene->getSceneState().get();
-                ctx.sceneCtx.sceneId = m_attachedScene->getSceneId();
+                ActionSystem::ActionExecCtx actionCtx;
+                actionCtx.projCtx.projSession =
+                    GAppContext::getInstance().getSubSystem<ProjectSession>();
+                actionCtx.sceneCtx.state =
+                    m_attachedScene->getSceneState().get();
+                actionCtx.sceneCtx.sceneId = m_attachedScene->getSceneId();
 
                 handeledByAction =
-                    actionSubSystem->executeAction(triggerHash, ctx);
+                    actionSubSystem->executeAction(triggerHash, actionCtx);
             }
         }
 
@@ -342,6 +349,16 @@ namespace Bess::Core {
             if (!m_entDragState.isActive) {
                 m_entDragState.reset();
                 m_entDragState.isActive = true;
+                m_entDragState.startMouseWorldPos = mousePos;
+
+                auto sess =
+                    GAppContext::getInstance().getSubSystem<ProjectSession>();
+                auto txn = sess ? sess->getSubSystem<ProjectTxV2>() : nullptr;
+                if (txn) {
+                    m_entDragState.txnCtx =
+                        txn->begin(m_attachedScene->getSceneId());
+                }
+
                 auto selView = reg.group<Canvas::ECS::Comps::Selected,
                                          Canvas::ECS::Comps::Transform,
                                          Canvas::ECS::Comps::Dragable>();
@@ -350,7 +367,23 @@ namespace Bess::Core {
                         selView.get<Canvas::ECS::Comps::Transform>(ent);
                     auto offset = glm::vec2(transform.position) - mousePos;
                     m_entDragState.ents.emplace_back(ent, offset);
+
+                    if (m_entDragState.txnCtx.started) {
+                        if (auto *idComp =
+                                reg.try_get<Canvas::ECS::Comps::Id>(ent)) {
+                            auto change = m_entDragState.txnCtx.initChange<
+                                Canvas::ECS::Comps::Transform>(
+                                idComp->id, ChangeType::update);
+                            m_entDragState.txnChanges.emplace_back(
+                                ent, std::move(change));
+                        }
+                    }
                 }
+            }
+
+            if (glm::length(mousePos - m_entDragState.startMouseWorldPos) >
+                0.001f) {
+                m_entDragState.moved = true;
             }
 
             for (auto &[ent, offset] : m_entDragState.ents) {
@@ -449,6 +482,25 @@ namespace Bess::Core {
             }
 
             if (m_entDragState.isActive) {
+                if (m_entDragState.moved && m_entDragState.txnCtx.started &&
+                    !m_entDragState.txnChanges.empty()) {
+                    auto sess = GAppContext::getInstance()
+                                    .getSubSystem<ProjectSession>();
+                    auto txn =
+                        sess ? sess->getSubSystem<ProjectTxV2>() : nullptr;
+                    if (txn) {
+                        for (auto &[ent, change] : m_entDragState.txnChanges) {
+                            if (reg.valid(ent)) {
+                                if (auto *transform = reg.try_get<
+                                        Canvas::ECS::Comps::Transform>(ent)) {
+                                    change.valPtr = transform;
+                                    m_entDragState.txnCtx.submitChange(change);
+                                }
+                            }
+                        }
+                        txn->end(m_entDragState.txnCtx);
+                    }
+                }
                 m_entDragState.reset();
             }
 

@@ -221,6 +221,8 @@ namespace Bess::Core::Canvas::ECS::Comps {
 
     REFLECT_BYTES(Children, children)
 
+    REFLECT_BYTES(Port, dir, kind, simId, idx)
+
     REFLECT_BYTES(NodePins, inputPins, outputPins)
 
     REFLECT_BYTES(ImageNode, assetId)
@@ -229,6 +231,14 @@ namespace Bess::Core::Canvas::ECS::Comps {
 
     REFLECT_BYTES(EntityHovered, sceneId)
 
+    REFLECT_BYTES_EMPTY(ParentHovered)
+
     REFLECT_BYTES_EMPTY(Animations)
+
+    REFLECT_BYTES(Selected, justlikethat)
+
+    REFLECT_BYTES_EMPTY(MouseEvents)
+
+    REFLECT_BYTES(Dragable, justlikethat)
 
 } // namespace Bess::Core::Canvas::ECS::Comps

@@ -1,9 +1,166 @@
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
+#include "bess_core/g_app_context.h"
+#include "bess_core/project_session/project_transaction_v2.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "common/logger.h"
 
 namespace Bess::Core::ActionSystem {
+    namespace {
+        template <typename TComp>
+        void captureAndRemoveComp(TxnContext &txnCtx,
+                                  entt::registry &reg,
+                                  entt::entity ent,
+                                  const UUID &entityId) {
+            if (!reg.all_of<TComp>(ent)) {
+                return;
+            }
+            TxnChange change =
+                txnCtx.initChange<TComp>(entityId, ChangeType::remove);
+            txnCtx.submitChange(change);
+            reg.remove<TComp>(ent);
+        }
+
+        void collectEntityWithChildren(entt::registry &reg,
+                                       const UUID &entityId,
+                                       const HashMap<UUID, entt::entity> &idMap,
+                                       OrderedSet<UUID> &outIds) {
+            if (outIds.contains(entityId)) {
+                return;
+            }
+            auto it = idMap.find(entityId);
+            if (it == idMap.end() || !reg.valid(it->second)) {
+                return;
+            }
+            outIds.insert(entityId);
+
+            if (auto *children =
+                    reg.try_get<Canvas::ECS::Comps::Children>(it->second)) {
+                for (const auto &childId : children->children) {
+                    collectEntityWithChildren(reg, childId, idMap, outIds);
+                }
+            }
+        }
+
+        void deleteSelectedEntities(ActionExecCtx ctx) {
+            if (!ctx.sceneCtx.state) {
+                return;
+            }
+
+            auto sess = ctx.projCtx.projSession;
+            if (!sess) {
+                sess =
+                    GAppContext::getInstance().getSubSystem<ProjectSession>();
+            }
+            if (!sess) {
+                return;
+            }
+
+            auto txn = sess->getSubSystem<ProjectTxV2>();
+            if (!txn) {
+                return;
+            }
+
+            auto &reg = ctx.sceneCtx.state->getRegistry();
+
+            HashMap<UUID, entt::entity> idMap;
+            reg.view<Canvas::ECS::Comps::Id>().each(
+                [&idMap](entt::entity ent, const Canvas::ECS::Comps::Id &id) {
+                    idMap[id.id] = ent;
+                });
+
+            OrderedSet<UUID> toDelete;
+            reg.view<Canvas::ECS::Comps::Selected, Canvas::ECS::Comps::Id>()
+                .each([&](entt::entity,
+                          const Canvas::ECS::Comps::Selected &,
+                          const Canvas::ECS::Comps::Id &id) {
+                    collectEntityWithChildren(reg, id.id, idMap, toDelete);
+                });
+
+            if (toDelete.empty()) {
+                return;
+            }
+
+            auto txnCtx = txn->begin(ctx.sceneCtx.sceneId);
+
+            // Detach any deleted entity from surviving parents' Children sets.
+            for (const auto &entId : toDelete) {
+                auto it = idMap.find(entId);
+                if (it == idMap.end() || !reg.valid(it->second)) {
+                    continue;
+                }
+                auto *parent =
+                    reg.try_get<Canvas::ECS::Comps::Parent>(it->second);
+                if (!parent || toDelete.contains(parent->parentId)) {
+                    continue;
+                }
+                auto parentIt = idMap.find(parent->parentId);
+                if (parentIt == idMap.end() || !reg.valid(parentIt->second)) {
+                    continue;
+                }
+                auto *parentChildren =
+                    reg.try_get<Canvas::ECS::Comps::Children>(parentIt->second);
+                if (parentChildren &&
+                    parentChildren->children.contains(entId)) {
+                    auto change =
+                        txnCtx.initChange<Canvas::ECS::Comps::Children>(
+                            parent->parentId, ChangeType::update);
+                    parentChildren->children.erase(entId);
+                    txnCtx.submitChange(change);
+                }
+            }
+
+            // Capture and remove every component from each entity, removing Id
+            // last so lookup stays valid for every component capture.
+            for (const auto &entId : toDelete) {
+                auto it = idMap.find(entId);
+                if (it == idMap.end() || !reg.valid(it->second)) {
+                    continue;
+                }
+                entt::entity ent = it->second;
+
+                captureAndRemoveComp<Canvas::ECS::Comps::Transform>(
+                    txnCtx, reg, ent, entId);
+                captureAndRemoveComp<Canvas::ECS::Comps::Label>(
+                    txnCtx, reg, ent, entId);
+                captureAndRemoveComp<Canvas::ECS::Comps::Visibility>(
+                    txnCtx, reg, ent, entId);
+                captureAndRemoveComp<Canvas::ECS::Comps::Parent>(
+                    txnCtx, reg, ent, entId);
+                captureAndRemoveComp<Canvas::ECS::Comps::Children>(
+                    txnCtx, reg, ent, entId);
+                captureAndRemoveComp<Canvas::ECS::Comps::Port>(
+                    txnCtx, reg, ent, entId);
+                captureAndRemoveComp<Canvas::ECS::Comps::NodePins>(
+                    txnCtx, reg, ent, entId);
+                captureAndRemoveComp<Canvas::ECS::Comps::ImageNode>(
+                    txnCtx, reg, ent, entId);
+                captureAndRemoveComp<Canvas::ECS::Comps::SimEngineHandle>(
+                    txnCtx, reg, ent, entId);
+                captureAndRemoveComp<Canvas::ECS::Comps::EntityHovered>(
+                    txnCtx, reg, ent, entId);
+                captureAndRemoveComp<Canvas::ECS::Comps::ParentHovered>(
+                    txnCtx, reg, ent, entId);
+                captureAndRemoveComp<Canvas::ECS::Comps::Animations>(
+                    txnCtx, reg, ent, entId);
+                captureAndRemoveComp<Canvas::ECS::Comps::MouseEvents>(
+                    txnCtx, reg, ent, entId);
+                captureAndRemoveComp<Canvas::ECS::Comps::Dragable>(
+                    txnCtx, reg, ent, entId);
+                captureAndRemoveComp<Canvas::ECS::Comps::Selected>(
+                    txnCtx, reg, ent, entId);
+                captureAndRemoveComp<Canvas::ECS::Comps::Id>(
+                    txnCtx, reg, ent, entId);
+
+                if (reg.orphan(ent)) {
+                    reg.destroy(ent);
+                }
+            }
+
+            txn->end(txnCtx);
+        }
+    } // namespace
+
     void ActionSubSystem::onInit() {
         clear();
 
@@ -28,6 +185,35 @@ namespace Bess::Core::ActionSystem {
         };
 
         registerAction(action1);
+
+        ActionDesc clearSelAction{
+            .name = "scene.clear_sel",
+            .description = "Clears selection in the active scene",
+            .trigger = ActionTrigger::manual().withScope(ActionScope::scene),
+            .executeCB =
+                [](ActionExecCtx ctx) {
+                    if (!ctx.sceneCtx.state) {
+                        return;
+                    }
+                    auto &reg = ctx.sceneCtx.state->getRegistry();
+                    reg.clear<Canvas::ECS::Comps::Selected>();
+                },
+        };
+
+        registerAction(clearSelAction);
+
+        ActionDesc delSelAction{
+            .name = "scene.del_sel",
+            .description =
+                "Deletes selected entities and their children from the active "
+                "scene",
+            .trigger = ActionTrigger::newTrigger()
+                           .withKey(KeyCode::del)
+                           .withScope(ActionScope::scene),
+            .executeCB = deleteSelectedEntities,
+        };
+
+        registerAction(delSelAction);
 
         registerAction(Actions::AddCompAction());
     }

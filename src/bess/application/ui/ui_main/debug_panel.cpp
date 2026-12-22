@@ -226,80 +226,84 @@ namespace Bess::UI {
                                     std::format("Active Scene Id: {}",
                                                 driver->getActiveSceneId())
                                         .c_str());
-                    }
 
-                    auto scene =
-                        driver->getSceneWithId(driver->getActiveSceneId());
+                        auto scene =
+                            driver->getSceneWithId(driver->getActiveSceneId());
 
-                    auto &reg = scene->getSceneState()->getRegistry();
+                        if (!scene || !scene->getSceneState()) {
+                            ImGui::Text("No active V2 scene");
+                        } else {
+                            auto &reg = scene->getSceneState()->getRegistry();
 
-                    ImGui::Text(
-                        "Registry has %lu entities",
-                        reg.view<Core::Canvas::ECS::Comps::Id>().size());
+                            ImGui::Text("Registry has %lu entities",
+                                        reg.view<Core::Canvas::ECS::Comps::Id>()
+                                            .size());
 
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
-                    if (ImGui::Button("Translate")) {
-                        auto ctx = txn->begin(driver->getActiveSceneId());
+                            auto txn = sess->getSubSystem<ProjectTxV2>();
+                            if (ImGui::Button("Translate")) {
+                                auto ctx =
+                                    txn->begin(driver->getActiveSceneId());
 
-                        auto view = reg.view<
-                            Core::Canvas::ECS::Comps::Transform,
-                            Core::Canvas::ECS::Comps::Id>(
-                            entt::exclude<Core::Canvas::ECS::Comps::Parent>);
+                                auto view = reg.view<
+                                    Core::Canvas::ECS::Comps::Transform,
+                                    Core::Canvas::ECS::Comps::Id>(
+                                    entt::exclude<
+                                        Core::Canvas::ECS::Comps::Parent>);
 
-                        view.each(
-                            [&ctx, txn](
-                                entt::entity entity,
-                                Core::Canvas::ECS::Comps::Transform &transform,
-                                Core::Canvas::ECS::Comps::Id &idComp) {
-                                auto change = ctx.initChange<
-                                    Core::Canvas::ECS::Comps::Transform>(
-                                    idComp.id, ChangeType::update);
+                                view.each(
+                                    [&ctx](entt::entity entity,
+                                           Core::Canvas::ECS::Comps::Transform
+                                               &transform,
+                                           Core::Canvas::ECS::Comps::Id
+                                               &idComp) {
+                                        auto change = ctx.initChange<
+                                            Core::Canvas::ECS::Comps::
+                                                Transform>(idComp.id,
+                                                           ChangeType::update);
+                                        transform.position +=
+                                            glm::vec3(100.0f, 0.0f, 0.0f);
+                                        ctx.submitChange(change);
+                                    });
 
-                                change.before =
-                                    txn->captureComponent(&transform);
-                                transform.position +=
-                                    glm::vec3(100.0f, 0.0f, 0.0f);
-                                change.after =
-                                    txn->captureComponent(&transform);
-                                ctx.submitChange(change);
-                            });
+                                if (!ctx.currentChanges.empty()) {
+                                    txn->end(ctx);
+                                }
+                            }
 
-                        if (!ctx.currentChanges.empty()) {
-                            txn->end(ctx);
+                            ImGui::SameLine();
+                            if (ImGui::Button("Add Component")) {
+                                ::Bess::Core::ActionSystem::Actions::
+                                    AddCompAction addCompAction;
+                                Core::ActionSystem::Actions::AddCompAction::
+                                    UserData userData;
+
+                                userData.compDef =
+                                    SimEngine::ComponentCatalog::instance()
+                                        .getComponentDefinition("AND Gate");
+                                userData.pos = glm::vec3(0.f, 0.f, 0.f);
+
+                                addCompAction.executeCB(
+                                    Core::ActionSystem::ActionExecCtx{
+                                        .sceneCtx =
+                                            {
+                                                .state =
+                                                    scene->getSceneState()
+                                                        .get(),
+                                                .sceneId =
+                                                    driver->getActiveSceneId(),
+                                            },
+                                        .userData = &userData,
+                                    });
+                            }
+
+                            if (txn->canUndo() && ImGui::Button("Undo")) {
+                                txn->undo();
+                            }
+
+                            if (txn->canRedo() && ImGui::Button("Redo")) {
+                                txn->redo();
+                            }
                         }
-                    }
-
-                    ImGui::SameLine();
-                    if (ImGui::Button("Add Component")) {
-                        ::Bess::Core::ActionSystem::Actions::AddCompAction
-                            addCompAction;
-                        Core::ActionSystem::Actions::AddCompAction::UserData
-                            userData;
-
-                        userData.compDef =
-                            SimEngine::ComponentCatalog::instance()
-                                .getComponentDefinition("AND Gate");
-                        userData.pos = glm::vec3(0.f, 0.f, 0.f);
-
-                        addCompAction.executeCB(
-                            Core::ActionSystem::ActionExecCtx{
-                                .sceneCtx =
-                                    {
-                                        .state = driver->getActiveScene()
-                                                     ->getSceneState()
-                                                     .get(),
-                                        .sceneId = driver->getActiveSceneId(),
-                                    },
-                                .userData = &userData,
-                            });
-                    }
-
-                    if (txn->canUndo() && ImGui::Button("Undo")) {
-                        txn->undo();
-                    }
-
-                    if (txn->canRedo() && ImGui::Button("Redo")) {
-                        txn->redo();
                     }
                 }
                 ImGui::EndTabItem();

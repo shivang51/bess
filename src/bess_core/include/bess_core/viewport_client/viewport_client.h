@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bess_core/project_session/project_transaction_v2.h"
 #include "bess_core/scene/scene.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/entt_systems.h"
@@ -53,12 +54,20 @@ namespace Bess::Core {
         // Handeling drag of entities inside scene.
         struct EntityDragState {
             bool isActive = false;
+            bool moved = false;
+            glm::vec2 startMouseWorldPos = glm::vec2(0.f);
             // pair is of entity and offset (vec2) from the camera
             std::vector<std::pair<entt::entity, glm::vec2>> ents;
+            std::vector<std::pair<entt::entity, TxnChange>> txnChanges;
+            TxnContext txnCtx = {};
 
             void reset() {
                 isActive = false;
+                moved = false;
+                startMouseWorldPos = glm::vec2(0.f);
                 ents.clear();
+                txnChanges.clear();
+                txnCtx = {};
             }
         } m_entDragState = {};
 

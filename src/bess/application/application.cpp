@@ -3,6 +3,7 @@
 #include "bess_core/asset_manager/asset_manager.h"
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
+#include "bess_core/project_session/project_transaction_v2.h"
 #include "bess_core/project_session/status.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/input_sub_system.h"
@@ -154,6 +155,76 @@ namespace Bess {
                 Pages::MainPage::getInstance()
                     ->getState()
                     .actionFlags.saveProject = true;
+            };
+
+            action_system->registerAction(desc);
+
+            desc = {};
+            desc.name = "proj.open";
+            desc.description = "Opens an existing project";
+            desc.trigger =
+                Core::ActionSystem::ActionTrigger::newTrigger()
+                    .withMetaKey(Core::ActionSystem::MetaKey::ctrl)
+                    .withKey(KeyCode::o)
+                    .withScope(Core::ActionSystem::ActionScope::project);
+
+            desc.executeCB = [](Core::ActionSystem::ActionExecCtx) {
+                Pages::MainPage::getInstance()
+                    ->getState()
+                    .actionFlags.openProject = true;
+            };
+
+            action_system->registerAction(desc);
+
+            desc = {};
+            desc.name = "proj.undo";
+            desc.description = "Undoes the last V2 project transaction";
+            desc.trigger =
+                Core::ActionSystem::ActionTrigger::newTrigger()
+                    .withMetaKey(Core::ActionSystem::MetaKey::ctrl)
+                    .withKey(KeyCode::z)
+                    .withScope(Core::ActionSystem::ActionScope::project);
+
+            desc.executeCB = [](Core::ActionSystem::ActionExecCtx ctx) {
+                auto sess = ctx.projCtx.projSession;
+                if (!sess) {
+                    sess =
+                        GAppContext::getInstance().getSubSystem<ProjectSession>();
+                }
+                if (!sess) {
+                    return;
+                }
+                if (auto txn = sess->getSubSystem<ProjectTxV2>();
+                    txn && txn->canUndo()) {
+                    txn->undo();
+                }
+            };
+
+            action_system->registerAction(desc);
+
+            desc = {};
+            desc.name = "proj.redo";
+            desc.description = "Redoes the last undone V2 project transaction";
+            desc.trigger =
+                Core::ActionSystem::ActionTrigger::newTrigger()
+                    .withMetaKey(Core::ActionSystem::MetaKey::ctrl |
+                                 Core::ActionSystem::MetaKey::shift)
+                    .withKey(KeyCode::z)
+                    .withScope(Core::ActionSystem::ActionScope::project);
+
+            desc.executeCB = [](Core::ActionSystem::ActionExecCtx ctx) {
+                auto sess = ctx.projCtx.projSession;
+                if (!sess) {
+                    sess =
+                        GAppContext::getInstance().getSubSystem<ProjectSession>();
+                }
+                if (!sess) {
+                    return;
+                }
+                if (auto txn = sess->getSubSystem<ProjectTxV2>();
+                    txn && txn->canRedo()) {
+                    txn->redo();
+                }
             };
 
             action_system->registerAction(desc);

@@ -28,6 +28,16 @@ namespace Bess::Core::ActionSystem {
         alt = 1 << 2,
     };
 
+    inline constexpr MetaKey operator|(MetaKey a, MetaKey b) {
+        return static_cast<MetaKey>(static_cast<uint8_t>(a) |
+                                    static_cast<uint8_t>(b));
+    }
+
+    inline constexpr MetaKey &operator|=(MetaKey &a, MetaKey b) {
+        a = a | b;
+        return a;
+    }
+
     struct ActionKey {
         bool useKeyCode = false;
         KeyCode keyCode = KeyCode::unknown;
@@ -90,7 +100,7 @@ namespace Bess::Core::ActionSystem {
         }
 
         uint64_t toUint64() const {
-            // 2 bits Action Scope
+            // 3 bits Action Scope
             // 4 bits MouseButtonAction
             // 8 bits MouseButton
             // 1 bit use MouseButton
@@ -98,7 +108,7 @@ namespace Bess::Core::ActionSystem {
             // 16 bits KeyCode
             // 1 bit use KeyCode
             // 3 bits metakey
-            // =  39 bits total
+            // =  40 bits total
             uint64_t value = 0;
 
             value |= static_cast<uint64_t>(metaKey) & 0x7;
@@ -109,7 +119,7 @@ namespace Bess::Core::ActionSystem {
                      << 24;
             value |= (static_cast<uint64_t>(mouse.mouseButton) & 0xFF) << 25;
             value |= (static_cast<uint64_t>(mouse.mouseAction) & 0xF) << 33;
-            value |= (static_cast<uint64_t>(scope) & 0x3) << 37;
+            value |= (static_cast<uint64_t>(scope) & 0x7) << 37;
 
             return value;
         }
@@ -126,7 +136,7 @@ namespace Bess::Core::ActionSystem {
                 static_cast<MouseButton>((value >> 25) & 0xFF);
             trigger.mouse.mouseAction =
                 static_cast<MouseButtonAction>((value >> 33) & 0xF);
-            trigger.scope = static_cast<ActionScope>((value >> 37) & 0x3);
+            trigger.scope = static_cast<ActionScope>((value >> 37) & 0x7);
 
             return trigger;
         }

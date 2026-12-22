@@ -16,11 +16,17 @@ namespace Bess {
         } else if (change.changeType == ChangeType::create) {
             BESS_ASSERT(change.valPtr != nullptr,
                         "Value pointer must not be null for create change");
+            change.after.buffer.clear();
             Core::Canvas::ECS::Comps::writeBytesByTid(
                 change.typeId, change.after.buffer, change.valPtr);
             change.valPtr = nullptr;
+        } else if (change.changeType == ChangeType::remove) {
+            // Before bytes were captured in initChange; nothing to capture for
+            // after.
+            change.valPtr = nullptr;
         } else {
             BESS_ERROR("Unknown change type: {}", (int)change.changeType);
+            return;
         }
 
         currentChanges.push_back(std::move(change));
@@ -67,6 +73,7 @@ namespace Bess {
     void ProjectTxV2::onShutdown() {
         m_undoStack = std::stack<TxnEntry>();
         m_redoStack = std::stack<TxnEntry>();
+        m_entityCache.clear();
     }
 
     void ProjectTxV2::onDestroy() {
@@ -79,7 +86,10 @@ namespace Bess {
     }
 
     void ProjectTxV2::end(TxnContext &ctx) {
-        pushUndo({std::move(ctx.currentChanges), ctx.sceneId});
+        if (!ctx.currentChanges.empty()) {
+            clearRedo();
+            pushUndo({std::move(ctx.currentChanges), ctx.sceneId});
+        }
         ctx.end();
     }
 
@@ -92,15 +102,37 @@ namespace Bess {
 
         auto session =
             GAppContext::getInstance().getSubSystem<ProjectSession>().get();
+        auto reg = getRegistry(snapshot.sceneId);
 
         HashMap<UUID, entt::entity> idMap;
+        auto resolveEntity = [&](const UUID &entityId,
+                                 bool createIfMissing) -> entt::entity {
+            auto itr = idMap.find(entityId);
+            if (itr != idMap.end() && reg->valid(itr->second)) {
+                return itr->second;
+            }
+
+            entt::entity ent = getEntity(session, snapshot.sceneId, entityId);
+            if ((ent == entt::null || !reg->valid(ent)) && createIfMissing) {
+                ent = reg->create();
+                cacheEntity(snapshot.sceneId, entityId, ent);
+            }
+
+            if (ent != entt::null && reg->valid(ent)) {
+                idMap[entityId] = ent;
+            }
+            return ent;
+        };
+
         for (auto &change : std::views::reverse(snapshot.changes)) {
             if (change.changeType == ChangeType::update) {
                 BESS_TRACE("Undoing change for entity: {}", change.entityId);
-                auto reg = getRegistry(snapshot.sceneId);
-                auto comp = change.getCompPtr(
-                    reg, getEntity(session, snapshot.sceneId, change.entityId));
+                entt::entity ent = resolveEntity(change.entityId, false);
+                auto comp = ent != entt::null
+                                ? change.getCompPtr(reg, ent)
+                                : nullptr;
                 if (comp) {
+                    change.before.buffer.resetReadHead();
                     Core::Canvas::ECS::Comps::readBytesByTid(
                         change.typeId, change.before.buffer, comp);
                     change.before.buffer.resetReadHead();
@@ -110,16 +142,11 @@ namespace Bess {
                 }
             } else if (change.changeType == ChangeType::create) {
                 BESS_TRACE("Undoing create for entity: {}", change.entityId);
-                auto reg = getRegistry(snapshot.sceneId);
-                entt::entity ent = entt::null;
-
-                auto itr = idMap.find(change.entityId);
-                if (itr == idMap.end()) {
-                    ent = getEntity(session, snapshot.sceneId, change.entityId);
-                    idMap[change.entityId] = ent;
-                } else {
-                    ent = itr->second;
+                entt::entity ent = resolveEntity(change.entityId, false);
+                if (ent == entt::null || !reg->valid(ent)) {
+                    continue;
                 }
+
                 ::Bess::Core::Canvas::ECS::Comps::removeCompByTId(
                     change.typeId, *reg, ent);
 
@@ -128,8 +155,24 @@ namespace Bess {
                                change.entityId,
                                (uint32_t)ent);
                     reg->destroy(ent);
+                    idMap.erase(change.entityId);
+                    invalidateEntity(snapshot.sceneId, change.entityId);
                 }
             } else if (change.changeType == ChangeType::remove) {
+                BESS_TRACE("Undoing remove for entity: {}", change.entityId);
+                entt::entity ent = resolveEntity(change.entityId, true);
+
+                auto valPtr = ::Bess::Core::Canvas::ECS::Comps::addCompByTId(
+                    change.typeId, *reg, ent);
+
+                BESS_ASSERT(valPtr != nullptr,
+                            "Failed to restore component for entity: {}",
+                            change.entityId);
+
+                change.before.buffer.resetReadHead();
+                Core::Canvas::ECS::Comps::readBytesByTid(
+                    change.typeId, change.before.buffer, valPtr);
+                change.before.buffer.resetReadHead();
             }
         }
 
@@ -160,42 +203,42 @@ namespace Bess {
         TxnEntry snapshot = popRedo();
         auto session =
             GAppContext::getInstance().getSubSystem<ProjectSession>().get();
+        auto reg = getRegistry(snapshot.sceneId);
 
         HashMap<UUID, entt::entity> idMap;
+        auto resolveEntity = [&](const UUID &entityId,
+                                 bool createIfMissing) -> entt::entity {
+            auto itr = idMap.find(entityId);
+            if (itr != idMap.end() && reg->valid(itr->second)) {
+                return itr->second;
+            }
+
+            entt::entity ent = getEntity(session, snapshot.sceneId, entityId);
+            if ((ent == entt::null || !reg->valid(ent)) && createIfMissing) {
+                ent = reg->create();
+                cacheEntity(snapshot.sceneId, entityId, ent);
+            }
+
+            if (ent != entt::null && reg->valid(ent)) {
+                idMap[entityId] = ent;
+            }
+            return ent;
+        };
 
         for (auto &change : snapshot.changes) {
             if (change.changeType == ChangeType::update) {
-                auto reg = getRegistry(snapshot.sceneId);
-                auto comp = change.getCompPtr(
-                    reg, getEntity(session, snapshot.sceneId, change.entityId));
+                entt::entity ent = resolveEntity(change.entityId, false);
+                auto comp = ent != entt::null
+                                ? change.getCompPtr(reg, ent)
+                                : nullptr;
                 if (comp) {
+                    change.after.buffer.resetReadHead();
                     Core::Canvas::ECS::Comps::readBytesByTid(
                         change.typeId, change.after.buffer, comp);
                     change.after.buffer.resetReadHead();
                 }
             } else if (change.changeType == ChangeType::create) {
-                auto reg = getRegistry(snapshot.sceneId);
-                entt::entity ent = entt::null;
-
-                auto itr = idMap.find(change.entityId);
-                if (itr == idMap.end()) {
-                    ent = getEntity(session, snapshot.sceneId, change.entityId);
-                    if (ent == entt::null || !reg->valid(ent)) {
-                        ent = reg->create();
-                        BESS_TRACE(
-                            "Redoing create for entity: {} (new entt: {})",
-                            change.entityId,
-                            (uint32_t)ent);
-                    } else {
-                        BESS_TRACE("Redoing create for entity: {} "
-                                   "(existing entt: {})",
-                                   change.entityId,
-                                   (uint32_t)ent);
-                    }
-                    idMap[change.entityId] = ent;
-                } else {
-                    ent = itr->second;
-                }
+                entt::entity ent = resolveEntity(change.entityId, true);
 
                 auto valPtr = ::Bess::Core::Canvas::ECS::Comps::addCompByTId(
                     change.typeId, *reg, ent);
@@ -210,9 +253,28 @@ namespace Bess {
                             "Failed to add component for entity: {}",
                             change.entityId);
 
+                change.after.buffer.resetReadHead();
                 Core::Canvas::ECS::Comps::readBytesByTid(
                     change.typeId, change.after.buffer, valPtr);
                 change.after.buffer.resetReadHead();
+            } else if (change.changeType == ChangeType::remove) {
+                BESS_TRACE("Redoing remove for entity: {}", change.entityId);
+                entt::entity ent = resolveEntity(change.entityId, false);
+                if (ent == entt::null || !reg->valid(ent)) {
+                    continue;
+                }
+
+                ::Bess::Core::Canvas::ECS::Comps::removeCompByTId(
+                    change.typeId, *reg, ent);
+
+                if (reg->orphan(ent)) {
+                    BESS_TRACE("Destroying entity: {} (entt: {})",
+                               change.entityId,
+                               (uint32_t)ent);
+                    reg->destroy(ent);
+                    idMap.erase(change.entityId);
+                    invalidateEntity(snapshot.sceneId, change.entityId);
+                }
             }
         }
 
@@ -235,6 +297,10 @@ namespace Bess {
                    snapshot.sceneId,
                    snapshot.changes.size());
         m_redoStack.push(std::move(snapshot));
+    }
+
+    void ProjectTxV2::clearRedo() {
+        m_redoStack = std::stack<TxnEntry>();
     }
 
     TxnEntry ProjectTxV2::popUndo() {
@@ -264,19 +330,48 @@ namespace Bess {
             throw std::runtime_error("Scene not found");
         }
 
-        /// FIXME: cache uuid to entity id
         const auto &reg = scn->getSceneState()->getRegistry();
 
-        const auto view = reg.view<Core::Canvas::ECS::Comps::Id>();
+        if (auto sceneIt = m_entityCache.find(scene);
+            sceneIt != m_entityCache.end()) {
+            if (auto entIt = sceneIt->second.find(entityId);
+                entIt != sceneIt->second.end()) {
+                const entt::entity cached = entIt->second;
+                if (reg.valid(cached) &&
+                    reg.all_of<Core::Canvas::ECS::Comps::Id>(cached) &&
+                    reg.get<Core::Canvas::ECS::Comps::Id>(cached).id ==
+                        entityId) {
+                    return cached;
+                }
+                sceneIt->second.erase(entIt);
+            }
+        }
 
+        const auto view = reg.view<Core::Canvas::ECS::Comps::Id>();
+        auto &sceneCache = m_entityCache[scene];
         for (const auto entity : view) {
             const auto &idComp = view.get<Core::Canvas::ECS::Comps::Id>(entity);
+            sceneCache[idComp.id] = entity;
             if (idComp.id == entityId) {
                 return entity;
             }
         }
 
         return entt::null;
+    }
+
+    void ProjectTxV2::cacheEntity(const UUID &scene,
+                                  const UUID &entityId,
+                                  entt::entity ent) {
+        m_entityCache[scene][entityId] = ent;
+    }
+
+    void ProjectTxV2::invalidateEntity(const UUID &scene,
+                                       const UUID &entityId) {
+        if (auto sceneIt = m_entityCache.find(scene);
+            sceneIt != m_entityCache.end()) {
+            sceneIt->second.erase(entityId);
+        }
     }
 
 } // namespace Bess

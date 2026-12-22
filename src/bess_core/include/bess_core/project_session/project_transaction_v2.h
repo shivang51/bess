@@ -1,4 +1,4 @@
-#pragma onc
+#pragma once
 
 /// Uses ECS components memory snapshot
 
@@ -130,13 +130,13 @@ namespace Bess {
                 BESS_ASSERT(comp != nullptr,
                             "Component must exist for update change");
             } else if (changeType == ChangeType::create) {
-                change.before.buffer.setSize(sizeof(T));
+                // No before state to capture for newly created components.
             } else if (changeType == ChangeType::remove) {
                 auto *comp = getRegistry(session, sceneId)->try_get<T>(ent);
-                Core::Canvas::ECS::Comps::writeBytesByTid(
-                    change.typeId, change.before.buffer, comp);
                 BESS_ASSERT(comp != nullptr,
                             "Component must exist for remove change");
+                Core::Canvas::ECS::Comps::writeBytesByTid(
+                    change.typeId, change.before.buffer, comp);
             }
 
             return change;
@@ -201,6 +201,8 @@ namespace Bess {
 
         void pushRedo(TxnEntry snapshot);
 
+        void clearRedo();
+
         TxnEntry popUndo();
 
         TxnEntry popRedo();
@@ -209,8 +211,15 @@ namespace Bess {
                                const UUID &scene,
                                const UUID &entityId);
 
+        void cacheEntity(const UUID &scene,
+                         const UUID &entityId,
+                         entt::entity ent);
+
+        void invalidateEntity(const UUID &scene, const UUID &entityId);
+
       private:
         std::stack<TxnEntry> m_undoStack;
         std::stack<TxnEntry> m_redoStack;
+        HashMap<UUID, HashMap<UUID, entt::entity>> m_entityCache;
     };
 } // namespace Bess
