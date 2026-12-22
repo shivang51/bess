@@ -228,9 +228,13 @@ namespace Bess::Core::ActionSystem::Actions {
             for (int idx = 0; idx < outSlots.count; idx++) {
                 ent = reg.create();
                 auto idEnt = reg.emplace<Canvas::ECS::Comps::Id>(ent);
+                initAddCompChange<Canvas::ECS::Comps::Id>(
+                    txnCtx, idEnt.id, ent);
 
                 reg.emplace<Canvas::ECS::Comps::Label>(
                     ent, getPortLabel(outSlots, idx));
+                initAddCompChange<Canvas::ECS::Comps::Label>(
+                    txnCtx, idEnt.id, ent);
 
                 reg.emplace<Canvas::ECS::Comps::Transform>(
                     ent,
@@ -241,15 +245,21 @@ namespace Bess::Core::ActionSystem::Actions {
                             (::Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE *
                              (float)idx),
                         0.001f));
+                initAddCompChange<Canvas::ECS::Comps::Transform>(
+                    txnCtx, idEnt.id, ent);
 
                 reg.emplace<Canvas::ECS::Comps::Parent>(
                     ent, ent1.id, parentEnt);
+                initAddCompChange<Canvas::ECS::Comps::Parent>(
+                    txnCtx, idEnt.id, ent);
 
                 reg.emplace<Canvas::ECS::Comps::Port>(
                     ent,
                     Bess::SimEngine::PortDirection::output,
                     outSlots.signalKind,
                     idx);
+                initAddCompChange<Canvas::ECS::Comps::Port>(
+                    txnCtx, idEnt.id, ent);
 
                 auto &mouseEvts =
                     reg.emplace<Canvas::ECS::Comps::MouseEvents>(ent);
@@ -264,6 +274,8 @@ namespace Bess::Core::ActionSystem::Actions {
                     }
                     return true;
                 };
+                initAddCompChange<Canvas::ECS::Comps::MouseEvents>(
+                    txnCtx, idEnt.id, ent);
 
                 children.insert(idEnt.id);
             }

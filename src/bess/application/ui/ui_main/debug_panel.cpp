@@ -228,14 +228,18 @@ namespace Bess::UI {
                                         .c_str());
                     }
 
+                    auto scene =
+                        driver->getSceneWithId(driver->getActiveSceneId());
+
+                    auto &reg = scene->getSceneState()->getRegistry();
+
+                    ImGui::Text(
+                        "Registry has %lu entities",
+                        reg.view<Core::Canvas::ECS::Comps::Id>().size());
+
                     auto txn = sess->getSubSystem<ProjectTxV2>();
                     if (ImGui::Button("Translate")) {
                         auto ctx = txn->begin(driver->getActiveSceneId());
-
-                        auto scene =
-                            driver->getSceneWithId(driver->getActiveSceneId());
-
-                        auto &reg = scene->getSceneState()->getRegistry();
 
                         auto view = reg.view<
                             Core::Canvas::ECS::Comps::Transform,
