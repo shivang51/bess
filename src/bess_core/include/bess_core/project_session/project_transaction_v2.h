@@ -61,9 +61,6 @@ namespace Bess {
             return static_cast<T *>(valPtr);
         }
 
-        std::function<void *(entt::registry *, entt::entity)> getCompPtr =
-            nullptr;
-
         TxnChange() = default;
 
         TxnChange(const TxnChange &other) = delete;
@@ -74,8 +71,7 @@ namespace Bess {
               before(std::move(other.before)),
               after(std::move(other.after)),
               typeId(other.typeId),
-              valPtr(other.valPtr),
-              getCompPtr(std::move(other.getCompPtr)) {
+              valPtr(other.valPtr) {
         }
 
         TxnChange &operator=(const TxnChange &other) = delete;
@@ -88,7 +84,6 @@ namespace Bess {
                 after = std::move(other.after);
                 typeId = other.typeId;
                 valPtr = other.valPtr;
-                getCompPtr = std::move(other.getCompPtr);
             }
             return *this;
         }
@@ -133,10 +128,6 @@ namespace Bess {
 
             TxnChange change;
             change.changeType = changeType;
-            change.getCompPtr = [](entt::registry *reg,
-                                   entt::entity e) -> void * {
-                return reg->try_get<T>(e);
-            };
             change.typeId = ::Bess::Core::Canvas::ECS::Comps::getId<T>();
             change.entityId = entity;
 
@@ -226,6 +217,8 @@ namespace Bess {
         bool canRedo() const;
 
       private:
+        void applySnapshot(TxnEntry &snapshot, bool isUndo);
+
         void pushUndo(TxnEntry snapshot);
 
         void pushRedo(TxnEntry snapshot);

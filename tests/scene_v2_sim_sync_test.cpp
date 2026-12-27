@@ -976,3 +976,103 @@ TEST_F(SceneV2SimSyncTest, FindPortAtWorldPosSnapExcludeAndPreference) {
                                    ::Bess::SimEngine::PortDirection::output),
         outAEnt);
 }
+
+TEST_F(SceneV2SimSyncTest,
+       DeleteSelectedSkipsTransientComponentsAndDetachesSurvivingParent) {
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto &sim = session->sim();
+
+    Bess::Core::ActionSystem::ActionSubSystem actions;
+    actions.onInit();
+    Bess::Core::ActionSystem::ActionExecCtx execCtx;
+    execCtx.projCtx.projSession = session;
+    execCtx.sceneCtx.state = &state;
+    execCtx.sceneCtx.sceneId = scene->getSceneId();
+
+    // 1) Transient EntityHovered must NOT be restored on Undo after delete.
+    const auto gate = createTestGate(state, sim, "HoverGate", {0.f, 0.f, 0.f});
+    const entt::entity gateEnt = state.findEntity(gate.gateId);
+    ASSERT_NE(gateEnt, entt::entity{entt::null});
+    reg.emplace_or_replace<ECS::Comps::EntityHovered>(
+        gateEnt, scene->getSceneId(), 0u);
+    reg.emplace_or_replace<ECS::Comps::Selected>(gateEnt);
+
+    ASSERT_TRUE(actions.executeAction("scene.del_sel", execCtx));
+    EXPECT_EQ(state.findEntity(gate.gateId), entt::entity{entt::null});
+
+    txn->undo();
+    const entt::entity restoredGate = state.findEntity(gate.gateId);
+    ASSERT_NE(restoredGate, entt::entity{entt::null});
+    EXPECT_FALSE(reg.all_of<ECS::Comps::EntityHovered>(restoredGate));
+
+    // 2) Deleting a child without its parent cleanly detaches from parent's
+    // Children (regression for missing change.valPtr) and round-trips Undo/Redo.
+    const entt::entity parentEnt = reg.create();
+    const UUID parentId = reg.emplace<ECS::Comps::Id>(parentEnt).id;
+    auto &parentChildren = reg.emplace<ECS::Comps::Children>(parentEnt);
+
+    const entt::entity childEnt = reg.create();
+    const UUID childId = reg.emplace<ECS::Comps::Id>(childEnt).id;
+    reg.emplace<ECS::Comps::Parent>(childEnt, parentId, parentEnt);
+    reg.emplace<ECS::Comps::Label>(childEnt, "StandaloneChild");
+    parentChildren.children.insert(childId);
+
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace_or_replace<ECS::Comps::Selected>(childEnt);
+    ASSERT_TRUE(actions.executeAction("scene.del_sel", execCtx));
+
+    EXPECT_EQ(state.findEntity(childId), entt::entity{entt::null});
+    EXPECT_FALSE(
+        reg.get<ECS::Comps::Children>(parentEnt).children.contains(childId));
+
+    txn->undo();
+    EXPECT_NE(state.findEntity(childId), entt::entity{entt::null});
+    EXPECT_TRUE(
+        reg.get<ECS::Comps::Children>(parentEnt).children.contains(childId));
+
+    txn->redo();
+    EXPECT_EQ(state.findEntity(childId), entt::entity{entt::null});
+    EXPECT_FALSE(
+        reg.get<ECS::Comps::Children>(parentEnt).children.contains(childId));
+}
+
+TEST_F(SceneV2SimSyncTest, HeadSplitReprojectsJointOnSegmentZero) {
+    namespace ConnV2 = Bess::Core::Canvas::ConnectionsV2;
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto &sim = session->sim();
+
+    const auto gateA = createTestGate(state, sim, "SplitSrc", {0.f, 0.f, 0.f});
+    const auto gateB =
+        createTestGate(state, sim, "SplitDst", {260.f, 80.f, 0.f});
+
+    const UUID wireId = ConnV2::connectPortEntities(
+        *session, scene->getSceneId(), gateA.outPortId, gateB.inPortId);
+    ASSERT_NE(wireId, UUID::null);
+
+    const UUID jointId = ConnV2::createJointOnConnection(
+        *session, scene->getSceneId(), wireId, 0, 0.5f);
+    ASSERT_NE(jointId, UUID::null);
+
+    const entt::entity wireEnt = state.findEntity(wireId);
+    const entt::entity jointEnt = state.findEntity(jointId);
+    ASSERT_TRUE(ConnV2::ensureConnectionRoute(state, reg, wireEnt));
+
+    const glm::vec3 beforePos3 = ConnV2::getJointWorldPos(state, reg, jointEnt);
+    const glm::vec2 beforePos{beforePos3.x, beforePos3.y};
+    const auto cachePts =
+        reg.get<ECS::Comps::ConnectionRouteCache>(wireEnt).points;
+
+    auto &conn = reg.get<ECS::Comps::Connection>(wireEnt);
+    const auto prep = ConnV2::prepareWireSegmentDrag(conn, cachePts, 0, false);
+    ASSERT_TRUE(prep.valid);
+    EXPECT_EQ(prep.insertedAtFront, 2u);
+
+    ConnV2::reprojectConnectionJoints(
+        state, reg, wireEnt, {{jointId, beforePos}}, nullptr);
+
+    const glm::vec3 afterPos3 = ConnV2::getJointWorldPos(state, reg, jointEnt);
+    EXPECT_NEAR(afterPos3.x, beforePos.x, 0.1f);
+    EXPECT_NEAR(afterPos3.y, beforePos.y, 0.1f);
+}

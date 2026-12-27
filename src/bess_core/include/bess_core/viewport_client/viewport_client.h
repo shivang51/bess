@@ -8,6 +8,8 @@
 #include "bess_core/sub_systems/input_sub_system_types.h"
 #include "entt/entity/fwd.hpp"
 #include <memory>
+#include <string>
+#include <variant>
 
 /// Will be responsible to deliver events, picking ids, etc
 /// to attached scene.
@@ -45,6 +47,7 @@ namespace Bess::Core {
 
         void updateConnectionPreview(const ViewportUpdateContext &ctx);
         void cancelConnectionPreview(const ViewportUpdateContext &ctx);
+        void executeSceneAction(const std::string &actionName, void *userData);
 
       private:
         std::shared_ptr<Canvas::ISceneBase> m_attachedScene = nullptr;
@@ -56,102 +59,49 @@ namespace Bess::Core {
             bool rightMousePressed = false;
         } m_prevFrameState = {};
 
-        // Handeling drag of entities inside scene.
-        struct EntityDragState {
-            bool isActive = false;
+        // Mutually exclusive modal viewport interactions (at most one active).
+        struct IdleInteraction {};
+
+        struct EntityDragInteraction {
             bool moved = false;
-            glm::vec2 startMouseWorldPos = glm::vec2(0.f);
-            // pair is of entity and offset (vec2) from the camera
+            glm::vec2 startMouseWorldPos{0.f};
             std::vector<std::pair<entt::entity, glm::vec2>> ents;
             std::vector<std::pair<entt::entity, TxnChange>> txnChanges;
             TxnContext txnCtx = {};
+        };
 
-            void reset() {
-                isActive = false;
-                moved = false;
-                startMouseWorldPos = glm::vec2(0.f);
-                ents.clear();
-                txnChanges.clear();
-                txnCtx = {};
-            }
-        } m_entDragState = {};
+        struct SelBoxInteraction {
+            glm::vec2 startPos{0.f};
+            glm::vec2 endPos{0.f};
+        };
 
-        // Hanels Selection Box state
-        // Used for bulk selection primarly.
-        struct SelBoxState {
-            glm::vec2 startPos = glm::vec2(0.f);
-            glm::vec2 endPos = glm::vec2(0.f);
-
-            bool isDragActive = false;
-            bool shouldInitReadback = false;
-            bool shouldSelEntities = false;
-
-            void reset() {
-                isDragActive = false;
-                shouldInitReadback = false;
-                shouldSelEntities = false;
-                startPos = glm::vec2(0.f);
-                endPos = glm::vec2(0.f);
-            }
-
-            void resetDrag() {
-                isDragActive = false;
-            }
-
-            void resetReadback() {
-                shouldInitReadback = false;
-            }
-        } m_selBoxState = {};
-
-        struct ConnDragState {
-            bool isActive = false;
+        struct ConnectWireInteraction {
             bool draggedAway = false;
             UUID startPortId = UUID::null;
             bool isStartOutput = true;
             glm::vec2 startScreenPos{0.f};
+        };
 
-            void reset() {
-                isActive = false;
-                draggedAway = false;
-                startPortId = UUID::null;
-                isStartOutput = true;
-                startScreenPos = {0.f, 0.f};
-            }
-        } m_connDragState = {};
-
-        struct WireSegDragState {
+        struct WireSegDragInteraction {
+            bool isPending = false;
             bool isActive = false;
             bool moved = false;
             entt::entity connEnt = entt::null;
             UUID connId = UUID::null;
+            uint32_t pendingSegIdx = 0;
             uint32_t activeSegIdx = 0;
             bool isVerticalSeg = false;
             bool hasNextCompensate = false;
+            glm::vec2 startScreenPos{0.f};
             glm::vec2 startMouseWorld{0.f};
             float initialPrevDelta = 0.f;
             float initialNextDelta = 0.f;
             TxnContext txnCtx = {};
             TxnChange txnChange = {};
             std::vector<std::pair<entt::entity, TxnChange>> jointTxnChanges;
+        };
 
-            void reset() {
-                isActive = false;
-                moved = false;
-                connEnt = entt::null;
-                connId = UUID::null;
-                activeSegIdx = 0;
-                isVerticalSeg = false;
-                hasNextCompensate = false;
-                startMouseWorld = {0.f, 0.f};
-                initialPrevDelta = 0.f;
-                initialNextDelta = 0.f;
-                txnCtx = {};
-                txnChange = {};
-                jointTxnChanges.clear();
-            }
-        } m_wireSegDragState = {};
-
-        struct JointDragState {
+        struct JointSlideInteraction {
             bool isPending = false;
             bool isSliding = false;
             entt::entity jointEnt = entt::null;
@@ -159,17 +109,22 @@ namespace Bess::Core {
             glm::vec2 startScreenPos{0.f};
             TxnContext txnCtx = {};
             TxnChange txnChange = {};
+        };
 
-            void reset() {
-                isPending = false;
-                isSliding = false;
-                jointEnt = entt::null;
-                jointId = UUID::null;
-                startScreenPos = {0.f, 0.f};
-                txnCtx = {};
-                txnChange = {};
-            }
-        } m_jointDragState = {};
+        using ActiveInteraction = std::variant<IdleInteraction,
+                                               EntityDragInteraction,
+                                               SelBoxInteraction,
+                                               ConnectWireInteraction,
+                                               WireSegDragInteraction,
+                                               JointSlideInteraction>;
+
+        ActiveInteraction m_interaction = IdleInteraction{};
+
+        // Async GPU readback handoff for completed marquee box selections.
+        bool m_shouldInitSelBoxReadback = false;
+        bool m_awaitingSelBoxReadback = false;
+        glm::vec2 m_lastSelBoxStart{0.f};
+        glm::vec2 m_lastSelBoxEnd{0.f};
 
         FrameState m_frameState = {};
 

@@ -14,6 +14,9 @@
 
 namespace Bess::Core {
     namespace {
+        constexpr float kDragStartThresholdPx = 5.f;
+        constexpr float kWireDragAwayThresholdPx = 6.f;
+
         bool isSelectableEntity(const entt::registry &reg, entt::entity ent) {
             return ent != entt::null && reg.valid(ent) &&
                    !reg.all_of<Canvas::ECS::Comps::Port>(ent) &&
@@ -88,10 +91,50 @@ namespace Bess::Core {
             return Canvas::ConnectionsV2::findJointAtWorldPos(
                 sceneState, reg, mouseWorld, excludeJointId, hitRadius);
         }
+
+        ActionSystem::MetaKey
+        getMetaKeyState(const std::shared_ptr<InputSubSystem> &inputSubSystem) {
+            ActionSystem::MetaKey metaKeyState = ActionSystem::MetaKey::none;
+            if (inputSubSystem->isCtrlPressed()) {
+                metaKeyState |= ActionSystem::MetaKey::ctrl;
+            }
+            if (inputSubSystem->isShiftPressed()) {
+                metaKeyState |= ActionSystem::MetaKey::shift;
+            }
+            if (inputSubSystem->isAltPressed()) {
+                metaKeyState |= ActionSystem::MetaKey::alt;
+            }
+            return metaKeyState;
+        }
+
+        ActionSystem::ActionTrigger
+        formTrigger(const std::shared_ptr<InputSubSystem> &inputSubSystem) {
+            const auto &frameInputState = inputSubSystem->getFrameInpState();
+            ActionSystem::ActionTrigger trigger =
+                ActionSystem::ActionTrigger::newTrigger();
+            trigger.withMetaKey(getMetaKeyState(inputSubSystem));
+
+            if (frameInputState.hasKeyEvent) {
+                const auto &keyEvt = frameInputState.keyboardEvents.front();
+                trigger.withKey(keyEvt.key.key);
+                trigger.withKeyAction(keyEvt.key.action);
+            }
+            if (frameInputState.hasMouseBtnEvent) {
+                const auto &mouseState = frameInputState.mouseBtnState;
+                trigger.withMouse(mouseState.button, mouseState.action);
+            }
+
+            trigger.scope = ActionSystem::ActionScope::scene;
+            return trigger;
+        }
     } // namespace
+
     void ViewportClient::init() {
         m_prevFrameState = {};
         m_frameState = {};
+        m_interaction = IdleInteraction{};
+        m_shouldInitSelBoxReadback = false;
+        m_awaitingSelBoxReadback = false;
     }
 
     void ViewportClient::shutdown() {
@@ -101,11 +144,9 @@ namespace Bess::Core {
 
         m_attachedScene = nullptr;
         m_prevFrameState = {};
-        m_entDragState.reset();
-        m_selBoxState.reset();
-        m_connDragState.reset();
-        m_wireSegDragState.reset();
-        m_jointDragState.reset();
+        m_interaction = IdleInteraction{};
+        m_shouldInitSelBoxReadback = false;
+        m_awaitingSelBoxReadback = false;
     }
 
     void ViewportClient::destroy() {
@@ -122,21 +163,43 @@ namespace Bess::Core {
             m_animSystem.detachFromScene(m_attachedScene);
         }
 
-        m_entDragState.reset();
-        m_selBoxState.reset();
-        m_connDragState.reset();
-        m_wireSegDragState.reset();
-        m_jointDragState.reset();
+        m_interaction = IdleInteraction{};
+        m_shouldInitSelBoxReadback = false;
+        m_awaitingSelBoxReadback = false;
         m_attachedScene = scene;
         m_animSystem.attachToScene(scene);
     }
 
+    void ViewportClient::executeSceneAction(const std::string &actionName,
+                                            void *userData) {
+        if (!m_attachedScene || !m_attachedScene->getSceneState()) {
+            return;
+        }
+        auto actionSubSystem =
+            GAppContext::getInstance()
+                .getSubSystem<ActionSystem::ActionSubSystem>();
+        if (!actionSubSystem) {
+            return;
+        }
+
+        ActionSystem::ActionExecCtx actionCtx;
+        actionCtx.projCtx.projSession =
+            GAppContext::getInstance().getSubSystem<ProjectSession>();
+        actionCtx.sceneCtx.state = m_attachedScene->getSceneState().get();
+        actionCtx.sceneCtx.sceneId = m_attachedScene->getSceneId();
+        actionCtx.userData = userData;
+
+        actionSubSystem->executeAction(actionName, actionCtx);
+    }
+
     void ViewportClient::update(TimeMs ts, const ViewportUpdateContext &ctx) {
+        (void)ts;
         if (!ctx.isFocused) {
-            if (m_connDragState.isActive) {
+            if (std::holds_alternative<ConnectWireInteraction>(m_interaction)) {
                 cancelConnectionPreview(ctx);
+            } else {
+                m_interaction = IdleInteraction{};
             }
-            m_jointDragState.reset();
             ctx.viewportCtx->inputCtx.pickingId = PickingId::invalid();
             return;
         }
@@ -155,7 +218,7 @@ namespace Bess::Core {
         const auto &pickingId = ctx.viewportCtx->inputCtx.pickingId;
         m_frameState.pickingId = pickingId;
 
-        if (pickingResult.ids.size() > 1 && m_selBoxState.shouldSelEntities) {
+        if (pickingResult.ids.size() > 1 && m_awaitingSelBoxReadback) {
             HashSet<uint32_t> selectedRuntimeIds;
             auto &reg = m_attachedScene->getSceneState()->getRegistry();
             for (const auto id : pickingResult.ids) {
@@ -169,14 +232,13 @@ namespace Bess::Core {
                 const auto ent = (entt::entity)runtimeId;
                 reg.emplace_or_replace<Canvas::ECS::Comps::Selected>(ent);
             }
-            m_selBoxState.shouldSelEntities = false;
+            m_awaitingSelBoxReadback = false;
         }
 
         updateHoverState(ctx);
-
         handelInput(ctx);
 
-        if (m_connDragState.isActive) {
+        if (std::holds_alternative<ConnectWireInteraction>(m_interaction)) {
             updateConnectionPreview(ctx);
         } else if (ctx.viewportCtx && ctx.viewportCtx->connDrawCtx.isActive) {
             ctx.viewportCtx->connDrawCtx.reset();
@@ -186,21 +248,20 @@ namespace Bess::Core {
         m_prevFrameState = m_frameState;
         m_frameState = {};
 
-        if (m_selBoxState.shouldInitReadback) {
+        if (m_shouldInitSelBoxReadback) {
             auto &selBoxCtx = ctx.viewportCtx->selBoxCtx;
             selBoxCtx.queueSelInNextFrame = true;
             selBoxCtx.draw = false;
-            selBoxCtx.start = m_selBoxState.startPos;
-            selBoxCtx.end = m_selBoxState.endPos;
-
-            m_selBoxState.resetReadback();
-
-            m_selBoxState.shouldSelEntities = true;
-        } else if (m_selBoxState.isDragActive) {
+            selBoxCtx.start = m_lastSelBoxStart;
+            selBoxCtx.end = m_lastSelBoxEnd;
+            m_shouldInitSelBoxReadback = false;
+            m_awaitingSelBoxReadback = true;
+        } else if (const auto *selBox =
+                       std::get_if<SelBoxInteraction>(&m_interaction)) {
             auto &selBoxCtx = ctx.viewportCtx->selBoxCtx;
             selBoxCtx.draw = true;
-            selBoxCtx.start = m_selBoxState.startPos;
-            selBoxCtx.end = m_selBoxState.endPos;
+            selBoxCtx.start = selBox->startPos;
+            selBoxCtx.end = selBox->endPos;
         }
     }
 
@@ -242,9 +303,11 @@ namespace Bess::Core {
                     Viewport::SceneCursor::pointer, 2);
             } else if (reg.all_of<Canvas::ECS::Comps::ConnectionJoint>(
                            newEntity)) {
+                const bool wiring = std::holds_alternative<ConnectWireInteraction>(
+                    m_interaction);
                 ctx.viewportCtx->inputCtx.requestCursor(
-                    m_connDragState.isActive ? Viewport::SceneCursor::pointer
-                                             : Viewport::SceneCursor::move,
+                    wiring ? Viewport::SceneCursor::pointer
+                           : Viewport::SceneCursor::move,
                     2);
             } else if (const auto *conn =
                            reg.try_get<Canvas::ECS::Comps::Connection>(
@@ -271,74 +334,17 @@ namespace Bess::Core {
         }
     }
 
-    namespace {
-
-        ActionSystem::MetaKey
-        getMetaKeyState(const std::shared_ptr<InputSubSystem> &inputSubSystem) {
-            const bool isCtrlPressed = inputSubSystem->isCtrlPressed();
-            const bool isShiftPressed = inputSubSystem->isShiftPressed();
-            const bool isAltPressed = inputSubSystem->isAltPressed();
-
-            ActionSystem::MetaKey metaKeyState = ActionSystem::MetaKey::none;
-
-            if (isCtrlPressed) {
-                metaKeyState |= ActionSystem::MetaKey::ctrl;
-            }
-            if (isShiftPressed) {
-                metaKeyState |= ActionSystem::MetaKey::shift;
-            }
-            if (isAltPressed) {
-                metaKeyState |= ActionSystem::MetaKey::alt;
-            }
-
-            return metaKeyState;
-        }
-
-        ActionSystem::ActionTrigger
-        formTrigger(const std::shared_ptr<InputSubSystem> &inputSubSystem) {
-            const auto &frameInputState = inputSubSystem->getFrameInpState();
-
-            ActionSystem::MetaKey metaKeyState =
-                getMetaKeyState(inputSubSystem);
-            ActionSystem::ActionTrigger trigger =
-                ActionSystem::ActionTrigger::newTrigger();
-            trigger.withMetaKey(metaKeyState);
-
-            if (frameInputState.hasKeyEvent) {
-                const auto &keyEvt = frameInputState.keyboardEvents.front();
-                trigger.withKey(keyEvt.key.key);
-                trigger.withKeyAction(keyEvt.key.action);
-            }
-
-            if (frameInputState.hasMouseMoved) {
-            }
-
-            if (frameInputState.hasMouseWheelScrolled) {
-            }
-
-            if (frameInputState.hasMouseBtnEvent) {
-                const auto &mouseState = frameInputState.mouseBtnState;
-                trigger.withMouse(mouseState.button, mouseState.action);
-            }
-
-            trigger.scope = ActionSystem::ActionScope::scene;
-
-            return trigger;
-        }
-    } // namespace
-
     void ViewportClient::handelInput(const ViewportUpdateContext &ctx) {
         const PickingId &pickingId = m_frameState.pickingId;
-
         const auto &inputSubSystem =
             GAppContext::getInstance().getSubSystem<InputSubSystem>();
-
         if (!inputSubSystem) {
             return;
         }
 
         const auto &frameInputState = inputSubSystem->getFrameInpState();
-        if (m_connDragState.isActive && frameInputState.hasKeyEvent) {
+        if (std::holds_alternative<ConnectWireInteraction>(m_interaction) &&
+            frameInputState.hasKeyEvent) {
             const auto &keyEvt = frameInputState.keyboardEvents.front();
             if (keyEvt.key.key == KeyCode::escape &&
                 keyEvt.key.action == KeyAction::press) {
@@ -354,7 +360,6 @@ namespace Bess::Core {
         bool handeledByAction = false;
         if (actionSubSystem) {
             const uint64_t triggerHash = formTrigger(inputSubSystem).toUint64();
-
             if (actionSubSystem->hasAction(triggerHash)) {
                 ActionSystem::ActionExecCtx actionCtx;
                 actionCtx.projCtx.projSession =
@@ -372,18 +377,17 @@ namespace Bess::Core {
             return;
         }
 
+        auto &reg = m_attachedScene->getSceneState()->getRegistry();
+        const entt::entity entity =
+            (entt::entity)m_frameState.pickingId.runtimeId;
+        const bool isValidEntt =
+            m_frameState.pickingId.isValid() && reg.valid(entity);
+
         if (frameInputState.hasMouseBtnEvent) {
             const auto &mouseBtn = frameInputState.mouseBtnState.button;
             const auto &mouseAction = frameInputState.mouseBtnState.action;
 
-            // Check if comp will handle this
             bool handled = false;
-            auto &reg = m_attachedScene->getSceneState()->getRegistry();
-            entt::entity entity =
-                (entt::entity)m_frameState.pickingId.runtimeId;
-            const bool isValidEntt =
-                m_frameState.pickingId.isValid() && reg.valid((entity));
-
             if (isValidEntt) {
                 auto *mouseIntr =
                     reg.try_get<Canvas::ECS::Comps::MouseEvents>(entity);
@@ -408,13 +412,7 @@ namespace Bess::Core {
         }
 
         if (frameInputState.hasMouseMoved) {
-            // Check if comp will handle this
             bool handled = false;
-            auto &reg = m_attachedScene->getSceneState()->getRegistry();
-            entt::entity entity =
-                (entt::entity)m_frameState.pickingId.runtimeId;
-            const bool isValidEntt =
-                m_frameState.pickingId.isValid() && reg.valid((entity));
             if (isValidEntt) {
                 auto *mouseIntr =
                     reg.try_get<Canvas::ECS::Comps::MouseEvents>(entity);
@@ -425,20 +423,13 @@ namespace Bess::Core {
                         pickingId);
                 }
             }
-
             if (!handled) {
                 handelMouseMove(ctx);
             }
         }
 
         if (frameInputState.hasMouseWheelScrolled) {
-            // Check if comp will handle this
             bool handled = false;
-            auto &reg = m_attachedScene->getSceneState()->getRegistry();
-            entt::entity entity =
-                (entt::entity)m_frameState.pickingId.runtimeId;
-            const bool isValidEntt =
-                m_frameState.pickingId.isValid() && reg.valid((entity));
             if (isValidEntt) {
                 auto *mouseIntr =
                     reg.try_get<Canvas::ECS::Comps::MouseEvents>(entity);
@@ -449,7 +440,6 @@ namespace Bess::Core {
                         pickingId);
                 }
             }
-
             if (!handled) {
                 handelMouseWheel(ctx);
             }
@@ -459,62 +449,53 @@ namespace Bess::Core {
     void ViewportClient::handelMouseMove(const ViewportUpdateContext &ctx) {
         const auto &inputSubSystem =
             GAppContext::getInstance().getSubSystem<InputSubSystem>();
-
-        auto &reg = m_attachedScene->getSceneState()->getRegistry();
-        entt::entity entity = (entt::entity)m_frameState.pickingId.runtimeId;
-        const bool isValidEntt =
-            m_frameState.pickingId.isValid() && reg.valid((entity));
-
-        const bool isDragable =
-            isValidEntt && reg.all_of<Canvas::ECS::Comps::Dragable>(entity);
+        auto *sceneState = m_attachedScene->getSceneState().get();
+        auto &reg = sceneState->getRegistry();
 
         if (inputSubSystem->isMouseBtnPressed(MouseButton::middle)) {
             const auto &mouseMove = inputSubSystem->getMouseMoveState();
             ctx.camera->incrementPos(-mouseMove.delta);
-            if (m_connDragState.isActive) {
+            if (std::holds_alternative<ConnectWireInteraction>(m_interaction)) {
                 updateConnectionPreview(ctx);
             }
             return;
         }
 
-        if (m_connDragState.isActive) {
+        if (auto *conn = std::get_if<ConnectWireInteraction>(&m_interaction)) {
             const glm::vec2 mouseScreen = ctx.viewportCtx->inputCtx.mousePos;
-            if (glm::length(mouseScreen - m_connDragState.startScreenPos) >
-                6.f) {
-                m_connDragState.draggedAway = true;
+            if (glm::length(mouseScreen - conn->startScreenPos) >
+                kWireDragAwayThresholdPx) {
+                conn->draggedAway = true;
             }
             updateConnectionPreview(ctx);
             return;
         }
 
-        if (m_jointDragState.isPending || m_jointDragState.isSliding) {
-            auto *sceneState = m_attachedScene->getSceneState().get();
-            if (!m_jointDragState.isSliding) {
+        if (auto *jd = std::get_if<JointSlideInteraction>(&m_interaction)) {
+            if (!jd->isSliding) {
                 const glm::vec2 mouseScreen =
                     ctx.viewportCtx->inputCtx.mousePos;
-                if (glm::length(mouseScreen -
-                                m_jointDragState.startScreenPos) > 5.f) {
-                    m_jointDragState.isSliding = true;
+                if (glm::length(mouseScreen - jd->startScreenPos) >
+                    kDragStartThresholdPx) {
+                    jd->isSliding = true;
                     if (auto sess = GAppContext::getInstance()
                                         .getSubSystem<ProjectSession>()) {
                         if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
-                            m_jointDragState.txnCtx =
+                            jd->txnCtx =
                                 txn->begin(m_attachedScene->getSceneId());
-                            m_jointDragState.txnChange =
-                                m_jointDragState.txnCtx.initChange<
+                            jd->txnChange =
+                                jd->txnCtx.initChange<
                                     Canvas::ECS::Comps::ConnectionJoint>(
-                                    m_jointDragState.jointId,
-                                    ChangeType::update);
+                                    jd->jointId, ChangeType::update);
                         }
                     }
                 }
             }
 
-            if (m_jointDragState.isSliding &&
-                reg.valid(m_jointDragState.jointEnt)) {
+            if (jd->isSliding && reg.valid(jd->jointEnt)) {
                 if (auto *joint =
                         reg.try_get<Canvas::ECS::Comps::ConnectionJoint>(
-                            m_jointDragState.jointEnt)) {
+                            jd->jointEnt)) {
                     const entt::entity hostEnt =
                         sceneState->findEntity(joint->hostConnectionId);
                     if (hostEnt != entt::null && reg.valid(hostEnt) &&
@@ -541,7 +522,7 @@ namespace Bess::Core {
                             joint->t = std::clamp(newT, 0.04f, 0.96f);
                             if (auto *tf =
                                     reg.try_get<Canvas::ECS::Comps::Transform>(
-                                        m_jointDragState.jointEnt)) {
+                                        jd->jointEnt)) {
                                 tf->position =
                                     glm::vec3(snappedPt, tf->position.z);
                             }
@@ -552,204 +533,244 @@ namespace Bess::Core {
             return;
         }
 
-        if (m_wireSegDragState.isActive) {
-            const glm::vec2 mouseWorld =
-                ctx.camera->toWorldPos(ctx.viewportCtx->inputCtx.mousePos);
-            if (reg.valid(m_wireSegDragState.connEnt)) {
-                if (auto *conn = reg.try_get<Canvas::ECS::Comps::Connection>(
-                        m_wireSegDragState.connEnt)) {
-                    const glm::vec2 delta =
-                        mouseWorld - m_wireSegDragState.startMouseWorld;
-                    const float axisDelta =
-                        m_wireSegDragState.isVerticalSeg ? delta.x : delta.y;
-                    if (std::abs(axisDelta) > 0.5f) {
-                        m_wireSegDragState.moved = true;
+        if (auto *wd = std::get_if<WireSegDragInteraction>(&m_interaction)) {
+            if (!inputSubSystem->isMouseBtnPressed(MouseButton::left)) {
+                return;
+            }
+            const glm::vec2 mouseScreen = ctx.viewportCtx->inputCtx.mousePos;
+            const glm::vec2 mouseWorld = ctx.camera->toWorldPos(mouseScreen);
+
+            if (wd->isPending && !wd->isActive) {
+                if (glm::length(mouseScreen - wd->startScreenPos) <=
+                    kDragStartThresholdPx) {
+                    return;
+                }
+
+                if (!reg.valid(wd->connEnt) ||
+                    !Canvas::ConnectionsV2::ensureConnectionRoute(
+                        *sceneState, reg, wd->connEnt)) {
+                    m_interaction = IdleInteraction{};
+                    return;
+                }
+
+                auto &conn =
+                    reg.get<Canvas::ECS::Comps::Connection>(wd->connEnt);
+                const auto cachePts =
+                    reg.get<Canvas::ECS::Comps::ConnectionRouteCache>(
+                           wd->connEnt)
+                        .points;
+                const size_t oldSegCount =
+                    cachePts.size() >= 2 ? cachePts.size() - 1 : 0;
+                const bool splittingHead = (wd->pendingSegIdx == 0);
+                const bool splittingTail =
+                    (oldSegCount > 0 && wd->pendingSegIdx == oldSegCount - 1);
+
+                // Snapshot world positions of joints riding on the split
+                // head/tail segment so they stay visually anchored after split.
+                std::vector<std::pair<UUID, glm::vec2>> splitJointPositions;
+                HashSet<UUID> splitJointIds;
+                if (splittingHead || splittingTail) {
+                    for (const UUID &jointId : conn.joints) {
+                        const entt::entity jEnt =
+                            sceneState->findEntity(jointId);
+                        if (jEnt == entt::null || !reg.valid(jEnt)) {
+                            continue;
+                        }
+                        if (const auto *joint =
+                                reg.try_get<Canvas::ECS::Comps::ConnectionJoint>(
+                                    jEnt);
+                            joint && joint->segIdx == wd->pendingSegIdx) {
+                            const glm::vec3 p =
+                                Canvas::ConnectionsV2::getJointWorldPos(
+                                    *sceneState, reg, jEnt);
+                            splitJointPositions.emplace_back(
+                                jointId, glm::vec2(p.x, p.y));
+                            splitJointIds.insert(jointId);
+                        }
                     }
+                }
+
+                const entt::entity startEp =
+                    sceneState->findEntity(conn.startPortId);
+                const bool startIsJoint =
+                    startEp != entt::null && reg.valid(startEp) &&
+                    reg.all_of<Canvas::ECS::Comps::ConnectionJoint>(startEp);
+
+                if (auto sess = GAppContext::getInstance()
+                                    .getSubSystem<ProjectSession>()) {
+                    if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
+                        wd->txnCtx = txn->begin(m_attachedScene->getSceneId());
+                        wd->txnChange =
+                            wd->txnCtx.initChange<Canvas::ECS::Comps::Connection>(
+                                wd->connId, ChangeType::update);
+                        for (const UUID &jointId : conn.joints) {
+                            const entt::entity jEnt =
+                                sceneState->findEntity(jointId);
+                            if (jEnt != entt::null && reg.valid(jEnt)) {
+                                auto jChange = wd->txnCtx.initChange<
+                                    Canvas::ECS::Comps::ConnectionJoint>(
+                                    jointId, ChangeType::update);
+                                wd->jointTxnChanges.emplace_back(
+                                    jEnt, std::move(jChange));
+                            }
+                        }
+                    }
+                }
+
+                const auto prep =
+                    Canvas::ConnectionsV2::prepareWireSegmentDrag(
+                        conn, cachePts, wd->pendingSegIdx, startIsJoint);
+                if (!prep.valid) {
+                    m_interaction = IdleInteraction{};
+                    return;
+                }
+
+                if (prep.insertedAtFront > 0) {
+                    for (const UUID &jointId : conn.joints) {
+                        if (splitJointIds.contains(jointId)) {
+                            continue;
+                        }
+                        const entt::entity jEnt =
+                            sceneState->findEntity(jointId);
+                        if (jEnt != entt::null && reg.valid(jEnt)) {
+                            if (auto *joint = reg.try_get<
+                                    Canvas::ECS::Comps::ConnectionJoint>(
+                                    jEnt)) {
+                                joint->segIdx += prep.insertedAtFront;
+                            }
+                        }
+                    }
+                }
+
+                if (!splitJointPositions.empty()) {
+                    Canvas::ConnectionsV2::reprojectConnectionJoints(
+                        *sceneState,
+                        reg,
+                        wd->connEnt,
+                        splitJointPositions,
+                        nullptr);
+                }
+
+                wd->isPending = false;
+                wd->isActive = true;
+                wd->moved = true;
+                wd->activeSegIdx = prep.activeSegIdx;
+                wd->isVerticalSeg = prep.isVerticalSeg;
+                wd->startMouseWorld = mouseWorld;
+                wd->initialPrevDelta =
+                    conn.segments[prep.activeSegIdx - 1].delta;
+                wd->hasNextCompensate =
+                    static_cast<size_t>(prep.activeSegIdx + 1) + 1 <
+                    conn.segments.size();
+                wd->initialNextDelta =
+                    wd->hasNextCompensate
+                        ? conn.segments[prep.activeSegIdx + 1].delta
+                        : 0.f;
+                return;
+            }
+
+            if (wd->isActive && reg.valid(wd->connEnt)) {
+                if (auto *conn = reg.try_get<Canvas::ECS::Comps::Connection>(
+                        wd->connEnt)) {
+                    const glm::vec2 delta = mouseWorld - wd->startMouseWorld;
+                    const float axisDelta =
+                        wd->isVerticalSeg ? delta.x : delta.y;
                     Canvas::ConnectionsV2::applyWireSegmentDragDelta(
                         *conn,
-                        m_wireSegDragState.activeSegIdx,
+                        wd->activeSegIdx,
                         axisDelta,
-                        m_wireSegDragState.initialPrevDelta,
-                        m_wireSegDragState.initialNextDelta,
-                        m_wireSegDragState.hasNextCompensate);
+                        wd->initialPrevDelta,
+                        wd->initialNextDelta,
+                        wd->hasNextCompensate);
                 }
             }
             return;
         }
 
-        if (!m_selBoxState.isDragActive && !m_entDragState.isActive &&
-            isValidEntt && reg.all_of<Canvas::ECS::Comps::Connection>(entity) &&
-            reg.all_of<Canvas::ECS::Comps::Id>(entity) &&
-            inputSubSystem->isMouseBtnPressed(MouseButton::left) &&
-            glm::length(inputSubSystem->getMouseMoveState().delta) > 0.1f) {
-            auto *sceneState = m_attachedScene->getSceneState().get();
-            auto &conn = reg.get<Canvas::ECS::Comps::Connection>(entity);
-            bool isVertical = false;
-            if (conn.routeMode ==
-                    Canvas::ECS::Comps::WireRouteMode::orthogonal &&
-                Canvas::ConnectionsV2::ensureConnectionRoute(
-                    *sceneState, reg, entity)) {
-                const auto &cache =
-                    reg.get<Canvas::ECS::Comps::ConnectionRouteCache>(entity);
-                const uint32_t segIdx = m_frameState.pickingId.info;
-                if (Canvas::ConnectionsV2::getWireSegmentOrientation(
-                        cache.points, conn.routeMode, segIdx, isVertical)) {
-                    const UUID connId =
-                        reg.get<Canvas::ECS::Comps::Id>(entity).id;
-                    const entt::entity startEp =
-                        sceneState->findEntity(conn.startPortId);
-                    const bool startIsJoint =
-                        startEp != entt::null && reg.valid(startEp) &&
-                        reg.all_of<Canvas::ECS::Comps::ConnectionJoint>(
-                            startEp);
-
-                    m_wireSegDragState.reset();
-                    if (auto sess = GAppContext::getInstance()
-                                        .getSubSystem<ProjectSession>()) {
-                        if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
-                            m_wireSegDragState.txnCtx =
-                                txn->begin(m_attachedScene->getSceneId());
-                            m_wireSegDragState.txnChange =
-                                m_wireSegDragState.txnCtx.initChange<
-                                    Canvas::ECS::Comps::Connection>(
-                                    connId, ChangeType::update);
-                            for (const UUID &jointId : conn.joints) {
-                                const entt::entity jEnt =
-                                    sceneState->findEntity(jointId);
-                                if (jEnt != entt::null && reg.valid(jEnt)) {
-                                    auto jChange =
-                                        m_wireSegDragState.txnCtx.initChange<
-                                            Canvas::ECS::Comps::ConnectionJoint>(
-                                            jointId, ChangeType::update);
-                                    m_wireSegDragState.jointTxnChanges
-                                        .emplace_back(jEnt, std::move(jChange));
-                                }
-                            }
-                        }
-                    }
-
-                    const auto prep =
-                        Canvas::ConnectionsV2::prepareWireSegmentDrag(
-                            conn, cache.points, segIdx, startIsJoint);
-                    if (!prep.valid) {
-                        m_wireSegDragState.reset();
-                        return;
-                    }
-
-                    if (prep.insertedAtFront > 0) {
-                        for (const UUID &jointId : conn.joints) {
-                            const entt::entity jEnt =
-                                sceneState->findEntity(jointId);
-                            if (jEnt != entt::null && reg.valid(jEnt)) {
-                                if (auto *joint = reg.try_get<
-                                        Canvas::ECS::Comps::ConnectionJoint>(
-                                        jEnt)) {
-                                    joint->segIdx += prep.insertedAtFront;
-                                }
-                            }
-                        }
-                    }
-
-                    m_wireSegDragState.isActive = true;
-                    m_wireSegDragState.moved = true;
-                    m_wireSegDragState.connEnt = entity;
-                    m_wireSegDragState.connId = connId;
-                    m_wireSegDragState.activeSegIdx = prep.activeSegIdx;
-                    m_wireSegDragState.isVerticalSeg = prep.isVerticalSeg;
-                    m_wireSegDragState.startMouseWorld =
-                        ctx.camera->toWorldPos(
-                            ctx.viewportCtx->inputCtx.mousePos);
-                    m_wireSegDragState.initialPrevDelta =
-                        conn.segments[prep.activeSegIdx - 1].delta;
-                    m_wireSegDragState.hasNextCompensate =
-                        static_cast<size_t>(prep.activeSegIdx + 1) + 1 <
-                        conn.segments.size();
-                    m_wireSegDragState.initialNextDelta =
-                        m_wireSegDragState.hasNextCompensate
-                            ? conn.segments[prep.activeSegIdx + 1].delta
-                            : 0.f;
-                    return;
-                }
+        if (auto *selBox = std::get_if<SelBoxInteraction>(&m_interaction)) {
+            if (inputSubSystem->isMouseBtnPressed(MouseButton::left)) {
+                selBox->endPos = ctx.viewportCtx->inputCtx.mousePos;
             }
+            return;
         }
 
-        if ((!isValidEntt || m_selBoxState.isDragActive) &&
-                   inputSubSystem->isMouseBtnPressed(
-                       MouseButton::left)) { // Handle selection box drag
-
-            const auto &mousePos = ctx.viewportCtx->inputCtx.mousePos;
-
-            if (!m_selBoxState.isDragActive) {
-                m_selBoxState.reset();
-                m_selBoxState.startPos = mousePos;
-                m_selBoxState.isDragActive = true;
-            }
-
-            m_selBoxState.endPos = mousePos;
-
-        } else if ((m_entDragState.isActive || isDragable) &&
-                   inputSubSystem->isMouseBtnPressed(
-                       MouseButton::left)) { // If entity is valid and mouse
-                                             // left is pressed while moving
-
-            const auto &mousePos =
-                ctx.camera->toWorldPos(ctx.viewportCtx->inputCtx.mousePos);
-
-            if (!m_entDragState.isActive) {
-                m_entDragState.reset();
-                m_entDragState.isActive = true;
-                m_entDragState.startMouseWorldPos = mousePos;
-
-                auto sess =
-                    GAppContext::getInstance().getSubSystem<ProjectSession>();
-                auto txn = sess ? sess->getSubSystem<ProjectTxV2>() : nullptr;
-                if (txn) {
-                    m_entDragState.txnCtx =
-                        txn->begin(m_attachedScene->getSceneId());
+        if (auto *drag = std::get_if<EntityDragInteraction>(&m_interaction)) {
+            if (inputSubSystem->isMouseBtnPressed(MouseButton::left)) {
+                const glm::vec2 mouseWorld =
+                    ctx.camera->toWorldPos(ctx.viewportCtx->inputCtx.mousePos);
+                if (glm::length(mouseWorld - drag->startMouseWorldPos) >
+                    0.001f) {
+                    drag->moved = true;
                 }
-
-                auto selView = reg.group<Canvas::ECS::Comps::Selected,
-                                         Canvas::ECS::Comps::Transform,
-                                         Canvas::ECS::Comps::Dragable>();
-                for (const auto &ent : selView) {
-                    auto &transform =
-                        selView.get<Canvas::ECS::Comps::Transform>(ent);
-                    auto offset = glm::vec2(transform.position) - mousePos;
-                    m_entDragState.ents.emplace_back(ent, offset);
-
-                    if (m_entDragState.txnCtx.started) {
-                        if (auto *idComp =
-                                reg.try_get<Canvas::ECS::Comps::Id>(ent)) {
-                            auto change = m_entDragState.txnCtx.initChange<
-                                Canvas::ECS::Comps::Transform>(
-                                idComp->id, ChangeType::update);
-                            m_entDragState.txnChanges.emplace_back(
-                                ent, std::move(change));
-                        }
+                for (auto &[ent, offset] : drag->ents) {
+                    if (reg.valid(ent)) {
+                        auto &transform =
+                            reg.get<Canvas::ECS::Comps::Transform>(ent);
+                        transform.position =
+                            glm::vec3(mouseWorld + offset, transform.position.z);
                     }
                 }
             }
+            return;
+        }
 
-            if (glm::length(mousePos - m_entDragState.startMouseWorldPos) >
-                0.001f) {
-                m_entDragState.moved = true;
+        // Idle interaction: start marquee box select or entity drag on LMB drag.
+        if (!inputSubSystem->isMouseBtnPressed(MouseButton::left)) {
+            return;
+        }
+
+        const entt::entity entity =
+            (entt::entity)m_frameState.pickingId.runtimeId;
+        const bool isValidEntt =
+            m_frameState.pickingId.isValid() && reg.valid(entity);
+        const bool isDragable =
+            isValidEntt && reg.all_of<Canvas::ECS::Comps::Dragable>(entity);
+
+        if (!isValidEntt) {
+            const glm::vec2 mousePos = ctx.viewportCtx->inputCtx.mousePos;
+            auto &selBox = m_interaction.emplace<SelBoxInteraction>();
+            selBox.startPos = mousePos;
+            selBox.endPos = mousePos;
+        } else if (isDragable) {
+            const glm::vec2 mouseWorld =
+                ctx.camera->toWorldPos(ctx.viewportCtx->inputCtx.mousePos);
+            auto &drag = m_interaction.emplace<EntityDragInteraction>();
+            drag.startMouseWorldPos = mouseWorld;
+
+            auto sess =
+                GAppContext::getInstance().getSubSystem<ProjectSession>();
+            auto txn = sess ? sess->getSubSystem<ProjectTxV2>() : nullptr;
+            if (txn) {
+                drag.txnCtx = txn->begin(m_attachedScene->getSceneId());
             }
 
-            for (auto &[ent, offset] : m_entDragState.ents) {
-                auto &transform = reg.get<Canvas::ECS::Comps::Transform>(ent);
-                transform.position =
-                    glm::vec3(mousePos + offset, transform.position.z);
+            auto selView = reg.group<Canvas::ECS::Comps::Selected,
+                                     Canvas::ECS::Comps::Transform,
+                                     Canvas::ECS::Comps::Dragable>();
+            for (const auto &ent : selView) {
+                auto &transform =
+                    selView.get<Canvas::ECS::Comps::Transform>(ent);
+                const glm::vec2 offset =
+                    glm::vec2(transform.position) - mouseWorld;
+                drag.ents.emplace_back(ent, offset);
+
+                if (drag.txnCtx.started) {
+                    if (auto *idComp =
+                            reg.try_get<Canvas::ECS::Comps::Id>(ent)) {
+                        auto change =
+                            drag.txnCtx
+                                .initChange<Canvas::ECS::Comps::Transform>(
+                                    idComp->id, ChangeType::update);
+                        drag.txnChanges.emplace_back(ent, std::move(change));
+                    }
+                }
             }
         }
     }
 
     void ViewportClient::handelMouseWheel(const ViewportUpdateContext &ctx) {
-
         const auto &inputSubSystem =
             GAppContext::getInstance().getSubSystem<InputSubSystem>();
-
-        const auto &frameInputState = inputSubSystem->getFrameInpState();
-
         const auto &mouseWheel = inputSubSystem->getMouseWheelState();
         const auto &delta = mouseWheel.offset;
 
@@ -763,7 +784,7 @@ namespace Bess::Core {
             ctx.camera->incrementPos(dPos);
         }
 
-        if (m_connDragState.isActive) {
+        if (std::holds_alternative<ConnectWireInteraction>(m_interaction)) {
             updateConnectionPreview(ctx);
         }
     }
@@ -775,7 +796,6 @@ namespace Bess::Core {
 
         const bool isCtrlPressed = inputSubSystem->isCtrlPressed();
         const auto &pickingId = m_frameState.pickingId;
-
         const auto entity = (entt::entity)pickingId.runtimeId;
 
         auto *sceneState = m_attachedScene->getSceneState().get();
@@ -789,115 +809,48 @@ namespace Bess::Core {
 
         m_frameState.leftMousePressed = action == MouseButtonAction::press;
 
-        auto tryConnectTo = [&](const UUID &targetEndpointId) {
-            auto actionSubSystem =
-                GAppContext::getInstance()
-                    .getSubSystem<ActionSystem::ActionSubSystem>();
-            if (!actionSubSystem) {
-                return;
-            }
-
-            Canvas::ConnectionsV2::ConnectPortsUserData userData;
-            userData.portAId = m_connDragState.startPortId;
-            userData.portBId = targetEndpointId;
-
-            ActionSystem::ActionExecCtx actionCtx;
-            actionCtx.projCtx.projSession =
-                GAppContext::getInstance().getSubSystem<ProjectSession>();
-            actionCtx.sceneCtx.state = sceneState;
-            actionCtx.sceneCtx.sceneId = m_attachedScene->getSceneId();
-            actionCtx.userData = &userData;
-
-            actionSubSystem->executeAction("scene.connect_ports", actionCtx);
-        };
-
-        auto tryCreateJointAndConnect = [&](const UUID &hostConnId,
-                                            uint32_t segIdx,
-                                            float t) {
-            auto actionSubSystem =
-                GAppContext::getInstance()
-                    .getSubSystem<ActionSystem::ActionSubSystem>();
-            if (!actionSubSystem) {
-                return;
-            }
-
-            Canvas::ConnectionsV2::CreateJointUserData userData;
-            userData.hostConnId = hostConnId;
-            userData.segIdx = segIdx;
-            userData.t = t;
-            userData.inputPortId = m_connDragState.startPortId;
-
-            ActionSystem::ActionExecCtx actionCtx;
-            actionCtx.projCtx.projSession =
-                GAppContext::getInstance().getSubSystem<ProjectSession>();
-            actionCtx.sceneCtx.state = sceneState;
-            actionCtx.sceneCtx.sceneId = m_attachedScene->getSceneId();
-            actionCtx.userData = &userData;
-
-            actionSubSystem->executeAction("scene.create_joint_and_connect",
-                                           actionCtx);
-        };
-
-        auto tryCreateStandaloneJoint = [&](const UUID &hostConnId,
-                                            uint32_t segIdx,
-                                            float t) {
-            auto actionSubSystem =
-                GAppContext::getInstance()
-                    .getSubSystem<ActionSystem::ActionSubSystem>();
-            if (!actionSubSystem) {
-                return;
-            }
-
-            Canvas::ConnectionsV2::CreateJointUserData userData;
-            userData.hostConnId = hostConnId;
-            userData.segIdx = segIdx;
-            userData.t = t;
-
-            ActionSystem::ActionExecCtx actionCtx;
-            actionCtx.projCtx.projSession =
-                GAppContext::getInstance().getSubSystem<ProjectSession>();
-            actionCtx.sceneCtx.state = sceneState;
-            actionCtx.sceneCtx.sceneId = m_attachedScene->getSceneId();
-            actionCtx.userData = &userData;
-
-            actionSubSystem->executeAction("scene.create_joint", actionCtx);
-        };
-
-        if (m_connDragState.isActive) {
+        if (auto *connDrag =
+                std::get_if<ConnectWireInteraction>(&m_interaction)) {
+            const UUID startPortId = connDrag->startPortId;
+            const bool isStartOutput = connDrag->isStartOutput;
+            const bool draggedAway = connDrag->draggedAway;
             const auto preferredDir =
-                m_connDragState.isStartOutput
-                    ? ::Bess::SimEngine::PortDirection::input
-                    : ::Bess::SimEngine::PortDirection::output;
+                isStartOutput ? ::Bess::SimEngine::PortDirection::input
+                              : ::Bess::SimEngine::PortDirection::output;
             const float snapRadius = getWiringSnapRadius(ctx);
 
             auto tryCompleteTargetAtCursor = [&]() -> bool {
-                const entt::entity targetPortEnt = resolvePortEntity(
-                    *sceneState,
-                    reg,
-                    pickingId,
-                    mouseWorld,
-                    m_connDragState.startPortId,
-                    snapRadius,
-                    preferredDir);
+                const entt::entity targetPortEnt =
+                    resolvePortEntity(*sceneState,
+                                      reg,
+                                      pickingId,
+                                      mouseWorld,
+                                      startPortId,
+                                      snapRadius,
+                                      preferredDir);
                 if (targetPortEnt != entt::null) {
-                    const UUID targetPortId =
+                    Canvas::ConnectionsV2::ConnectPortsUserData userData;
+                    userData.portAId = startPortId;
+                    userData.portBId =
                         reg.get<Canvas::ECS::Comps::Id>(targetPortEnt).id;
-                    tryConnectTo(targetPortId);
+                    executeSceneAction("scene.connect_ports", &userData);
                     return true;
                 }
 
-                if (!m_connDragState.isStartOutput) {
+                if (!isStartOutput) {
                     const entt::entity targetJointEnt = resolveJointEntity(
                         *sceneState,
                         reg,
                         pickingId,
                         mouseWorld,
-                        m_connDragState.startPortId,
+                        startPortId,
                         snapRadius);
                     if (targetJointEnt != entt::null) {
-                        const UUID targetJointId =
+                        Canvas::ConnectionsV2::ConnectPortsUserData userData;
+                        userData.portAId = startPortId;
+                        userData.portBId =
                             reg.get<Canvas::ECS::Comps::Id>(targetJointEnt).id;
-                        tryConnectTo(targetJointId);
+                        executeSceneAction("scene.connect_ports", &userData);
                         return true;
                     }
 
@@ -921,12 +874,14 @@ namespace Bess::Core {
                                 projSeg,
                                 projT,
                                 closestPt)) {
-                            const UUID hostConnId =
+                            Canvas::ConnectionsV2::CreateJointUserData userData;
+                            userData.hostConnId =
                                 reg.get<Canvas::ECS::Comps::Id>(entity).id;
-                            tryCreateJointAndConnect(
-                                hostConnId,
-                                projSeg,
-                                std::clamp(projT, 0.06f, 0.94f));
+                            userData.segIdx = projSeg;
+                            userData.t = std::clamp(projT, 0.06f, 0.94f);
+                            userData.inputPortId = startPortId;
+                            executeSceneAction("scene.create_joint_and_connect",
+                                               &userData);
                             return true;
                         }
                     }
@@ -941,27 +896,27 @@ namespace Bess::Core {
                     return;
                 }
 
-                const entt::entity clickedAnyPort = resolvePortEntity(
-                    *sceneState,
-                    reg,
-                    pickingId,
-                    mouseWorld,
-                    UUID::null,
-                    getStartPortHitRadius());
-                const entt::entity clickedAnyJoint = resolveJointEntity(
-                    *sceneState,
-                    reg,
-                    pickingId,
-                    mouseWorld,
-                    UUID::null,
-                    getStartPortHitRadius() + 1.f);
+                const entt::entity clickedAnyPort =
+                    resolvePortEntity(*sceneState,
+                                      reg,
+                                      pickingId,
+                                      mouseWorld,
+                                      UUID::null,
+                                      getStartPortHitRadius());
+                const entt::entity clickedAnyJoint =
+                    resolveJointEntity(*sceneState,
+                                       reg,
+                                       pickingId,
+                                       mouseWorld,
+                                       UUID::null,
+                                       getStartPortHitRadius() + 1.f);
                 const bool clickedStartEndpoint =
                     (clickedAnyPort != entt::null &&
                      reg.get<Canvas::ECS::Comps::Id>(clickedAnyPort).id ==
-                         m_connDragState.startPortId) ||
+                         startPortId) ||
                     (clickedAnyJoint != entt::null &&
                      reg.get<Canvas::ECS::Comps::Id>(clickedAnyJoint).id ==
-                         m_connDragState.startPortId);
+                         startPortId);
                 cancelConnectionPreview(ctx);
                 if (clickedStartEndpoint ||
                     action == MouseButtonAction::doubleClick) {
@@ -970,46 +925,44 @@ namespace Bess::Core {
                 // Fall through on press so clicking empty canvas/gate updates
                 // selection naturally.
             } else if (action == MouseButtonAction::release) {
-                if (tryCompleteTargetAtCursor()) {
-                    cancelConnectionPreview(ctx);
-                } else if (m_connDragState.draggedAway) {
+                if (tryCompleteTargetAtCursor() || draggedAway) {
                     cancelConnectionPreview(ctx);
                 }
                 // Released on same port without dragging away: stay active for
                 // click-to-connect UX.
                 return;
             }
-        } else if (action == MouseButtonAction::press) {
-            const entt::entity startPortEnt = resolvePortEntity(
-                *sceneState,
-                reg,
-                pickingId,
-                mouseWorld,
-                UUID::null,
-                getStartPortHitRadius());
+        }
+
+        if (action == MouseButtonAction::press) {
+            const entt::entity startPortEnt =
+                resolvePortEntity(*sceneState,
+                                  reg,
+                                  pickingId,
+                                  mouseWorld,
+                                  UUID::null,
+                                  getStartPortHitRadius());
             if (startPortEnt != entt::null) {
                 const UUID clickedPortId =
                     reg.get<Canvas::ECS::Comps::Id>(startPortEnt).id;
                 const auto &port =
                     reg.get<Canvas::ECS::Comps::Port>(startPortEnt);
-                m_connDragState.reset();
-                m_connDragState.isActive = true;
-                m_connDragState.startPortId = clickedPortId;
-                m_connDragState.isStartOutput =
+                auto &conn = m_interaction.emplace<ConnectWireInteraction>();
+                conn.startPortId = clickedPortId;
+                conn.isStartOutput =
                     port.dir == ::Bess::SimEngine::PortDirection::output;
-                m_connDragState.startScreenPos =
-                    ctx.viewportCtx->inputCtx.mousePos;
+                conn.startScreenPos = ctx.viewportCtx->inputCtx.mousePos;
                 updateConnectionPreview(ctx);
                 return;
             }
 
-            const entt::entity jointEnt = resolveJointEntity(
-                *sceneState,
-                reg,
-                pickingId,
-                mouseWorld,
-                UUID::null,
-                getStartPortHitRadius() + 1.f);
+            const entt::entity jointEnt =
+                resolveJointEntity(*sceneState,
+                                   reg,
+                                   pickingId,
+                                   mouseWorld,
+                                   UUID::null,
+                                   getStartPortHitRadius() + 1.f);
             if (jointEnt != entt::null) {
                 if (isCtrlPressed) {
                     if (reg.all_of<Canvas::ECS::Comps::Selected>(jointEnt)) {
@@ -1023,13 +976,11 @@ namespace Bess::Core {
                         jointEnt);
                 }
 
-                m_jointDragState.reset();
-                m_jointDragState.isPending = true;
-                m_jointDragState.jointEnt = jointEnt;
-                m_jointDragState.jointId =
-                    reg.get<Canvas::ECS::Comps::Id>(jointEnt).id;
-                m_jointDragState.startScreenPos =
-                    ctx.viewportCtx->inputCtx.mousePos;
+                auto &jd = m_interaction.emplace<JointSlideInteraction>();
+                jd.isPending = true;
+                jd.jointEnt = jointEnt;
+                jd.jointId = reg.get<Canvas::ECS::Comps::Id>(jointEnt).id;
+                jd.startScreenPos = ctx.viewportCtx->inputCtx.mousePos;
                 return;
             }
 
@@ -1052,10 +1003,12 @@ namespace Bess::Core {
                         projSeg,
                         projT,
                         closestPt)) {
-                    const UUID hostConnId =
+                    Canvas::ConnectionsV2::CreateJointUserData userData;
+                    userData.hostConnId =
                         reg.get<Canvas::ECS::Comps::Id>(entity).id;
-                    tryCreateStandaloneJoint(
-                        hostConnId, projSeg, std::clamp(projT, 0.06f, 0.94f));
+                    userData.segIdx = projSeg;
+                    userData.t = std::clamp(projT, 0.06f, 0.94f);
+                    executeSceneAction("scene.create_joint", &userData);
                     return;
                 }
             }
@@ -1064,36 +1017,60 @@ namespace Bess::Core {
         const size_t selCount = reg.view<Canvas::ECS::Comps::Selected>().size();
 
         if (action == MouseButtonAction::press) {
-            // Clear selection if invlaid zone is clicked
             if (!isEntValid) {
                 reg.clear<Canvas::ECS::Comps::Selected>();
             } else if (isSelectableEntity(reg, entity)) {
                 if (isCtrlPressed) {
-                    // Toggle selection if ctrl is pressed
                     const bool isSelected =
                         reg.all_of<Canvas::ECS::Comps::Selected>(entity);
-
                     if (isSelected) {
                         reg.remove<Canvas::ECS::Comps::Selected>(entity);
                     } else {
                         reg.emplace<Canvas::ECS::Comps::Selected>(entity);
                     }
-                } else if (selCount <= 1) { // Only do clear selection on
-                                            // release, for good drag UX
-                    // Clear selection if ctrl is not pressed
+                } else if (selCount <= 1) {
                     reg.clear<Canvas::ECS::Comps::Selected>();
                     reg.emplace_or_replace<Canvas::ECS::Comps::Selected>(
                         entity);
                 }
+
+                // Arm pending orthogonal wire segment drag (activates only
+                // after crossing 5px drag threshold in handelMouseMove).
+                if (!isCtrlPressed &&
+                    reg.all_of<Canvas::ECS::Comps::Connection,
+                               Canvas::ECS::Comps::Id>(entity)) {
+                    const auto &conn =
+                        reg.get<Canvas::ECS::Comps::Connection>(entity);
+                    bool isVertical = false;
+                    if (conn.routeMode ==
+                            Canvas::ECS::Comps::WireRouteMode::orthogonal &&
+                        Canvas::ConnectionsV2::ensureConnectionRoute(
+                            *sceneState, reg, entity) &&
+                        Canvas::ConnectionsV2::getWireSegmentOrientation(
+                            reg.get<Canvas::ECS::Comps::ConnectionRouteCache>(
+                                   entity)
+                                .points,
+                            conn.routeMode,
+                            pickingId.info,
+                            isVertical)) {
+                        auto &wd =
+                            m_interaction.emplace<WireSegDragInteraction>();
+                        wd.isPending = true;
+                        wd.connEnt = entity;
+                        wd.connId = reg.get<Canvas::ECS::Comps::Id>(entity).id;
+                        wd.pendingSegIdx = pickingId.info;
+                        wd.startScreenPos = ctx.viewportCtx->inputCtx.mousePos;
+                    }
+                }
             }
-        } else if (action == MouseButtonAction::doubleClick) {
-            // For better UX, I am toggeling on double click as well if ctrl is
-            // pressed. Makes it feel blazing fast
+            return;
+        }
+
+        if (action == MouseButtonAction::doubleClick) {
+            m_interaction = IdleInteraction{};
             if (isCtrlPressed && isSelectableEntity(reg, entity)) {
-                // Toggle selection if ctrl is pressed
                 const bool isSelected =
                     reg.all_of<Canvas::ECS::Comps::Selected>(entity);
-
                 if (isSelected) {
                     reg.remove<Canvas::ECS::Comps::Selected>(entity);
                 } else {
@@ -1191,35 +1168,36 @@ namespace Bess::Core {
                     return;
                 }
             }
-        } else if (action == MouseButtonAction::release) {
-            if (m_jointDragState.isPending || m_jointDragState.isSliding) {
-                if (m_jointDragState.isSliding) {
-                    if (m_jointDragState.txnCtx.started &&
-                        reg.valid(m_jointDragState.jointEnt)) {
+            return;
+        }
+
+        if (action == MouseButtonAction::release) {
+            if (auto *jd = std::get_if<JointSlideInteraction>(&m_interaction)) {
+                if (jd->isSliding) {
+                    if (jd->txnCtx.started && reg.valid(jd->jointEnt)) {
                         if (auto sess = GAppContext::getInstance()
                                             .getSubSystem<ProjectSession>()) {
                             if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
                                 if (auto *joint = reg.try_get<
                                         Canvas::ECS::Comps::ConnectionJoint>(
-                                        m_jointDragState.jointEnt)) {
-                                    m_jointDragState.txnChange.valPtr = joint;
-                                    m_jointDragState.txnCtx.submitChange(
-                                        m_jointDragState.txnChange);
-                                    txn->end(m_jointDragState.txnCtx);
+                                        jd->jointEnt)) {
+                                    jd->txnChange.valPtr = joint;
+                                    jd->txnCtx.submitChange(jd->txnChange);
+                                    txn->end(jd->txnCtx);
                                 }
                             }
                         }
                     }
-                    m_jointDragState.reset();
+                    m_interaction = IdleInteraction{};
                 } else {
-                    const UUID clickedJointId = m_jointDragState.jointId;
-                    m_jointDragState.reset();
+                    const UUID clickedJointId = jd->jointId;
+                    m_interaction = IdleInteraction{};
                     if (!isCtrlPressed && clickedJointId != UUID::null) {
-                        m_connDragState.reset();
-                        m_connDragState.isActive = true;
-                        m_connDragState.startPortId = clickedJointId;
-                        m_connDragState.isStartOutput = true;
-                        m_connDragState.startScreenPos =
+                        auto &conn =
+                            m_interaction.emplace<ConnectWireInteraction>();
+                        conn.startPortId = clickedJointId;
+                        conn.isStartOutput = true;
+                        conn.startScreenPos =
                             ctx.viewportCtx->inputCtx.mousePos;
                         updateConnectionPreview(ctx);
                     }
@@ -1227,94 +1205,86 @@ namespace Bess::Core {
                 return;
             }
 
-            if (m_wireSegDragState.isActive) {
-                if (m_wireSegDragState.moved &&
-                    m_wireSegDragState.txnCtx.started &&
-                    reg.valid(m_wireSegDragState.connEnt)) {
+            if (auto *wd =
+                    std::get_if<WireSegDragInteraction>(&m_interaction)) {
+                if (wd->isActive && wd->moved && wd->txnCtx.started &&
+                    reg.valid(wd->connEnt)) {
                     if (auto sess = GAppContext::getInstance()
                                         .getSubSystem<ProjectSession>()) {
                         if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
                             if (auto *conn =
                                     reg.try_get<Canvas::ECS::Comps::Connection>(
-                                        m_wireSegDragState.connEnt)) {
-                                m_wireSegDragState.txnChange.valPtr = conn;
-                                m_wireSegDragState.txnCtx.submitChange(
-                                    m_wireSegDragState.txnChange);
+                                        wd->connEnt)) {
+                                wd->txnChange.valPtr = conn;
+                                wd->txnCtx.submitChange(wd->txnChange);
                                 for (auto &[jEnt, jChange] :
-                                     m_wireSegDragState.jointTxnChanges) {
+                                     wd->jointTxnChanges) {
                                     if (reg.valid(jEnt)) {
                                         if (auto *joint = reg.try_get<
                                                 Canvas::ECS::Comps::
                                                     ConnectionJoint>(jEnt)) {
                                             jChange.valPtr = joint;
-                                            m_wireSegDragState.txnCtx
-                                                .submitChange(jChange);
+                                            wd->txnCtx.submitChange(jChange);
                                         }
                                     }
                                 }
-                                txn->end(m_wireSegDragState.txnCtx);
+                                txn->end(wd->txnCtx);
                             }
                         }
                     }
                 }
-                m_wireSegDragState.reset();
+                m_interaction = IdleInteraction{};
                 return;
             }
 
-            if (m_selBoxState.isDragActive) {
-                m_selBoxState.shouldInitReadback = true;
-            } else if (isSelectableEntity(reg, entity) && !isCtrlPressed &&
-                       selCount > 1 && !m_entDragState.isActive) {
-                // Clear selection if ctrl is not pressed
-                reg.clear<Canvas::ECS::Comps::Selected>();
-                reg.emplace_or_replace<Canvas::ECS::Comps::Selected>(entity);
+            if (auto *selBox = std::get_if<SelBoxInteraction>(&m_interaction)) {
+                m_shouldInitSelBoxReadback = true;
+                m_lastSelBoxStart = selBox->startPos;
+                m_lastSelBoxEnd = selBox->endPos;
+                m_interaction = IdleInteraction{};
+                return;
             }
 
-            if (m_entDragState.isActive) {
-                if (m_entDragState.moved && m_entDragState.txnCtx.started &&
-                    !m_entDragState.txnChanges.empty()) {
+            if (auto *drag =
+                    std::get_if<EntityDragInteraction>(&m_interaction)) {
+                if (drag->moved && drag->txnCtx.started &&
+                    !drag->txnChanges.empty()) {
                     auto sess = GAppContext::getInstance()
                                     .getSubSystem<ProjectSession>();
                     auto txn =
                         sess ? sess->getSubSystem<ProjectTxV2>() : nullptr;
                     if (txn) {
-                        for (auto &[ent, change] : m_entDragState.txnChanges) {
+                        for (auto &[ent, change] : drag->txnChanges) {
                             if (reg.valid(ent)) {
                                 if (auto *transform = reg.try_get<
                                         Canvas::ECS::Comps::Transform>(ent)) {
                                     change.valPtr = transform;
-                                    m_entDragState.txnCtx.submitChange(change);
+                                    drag->txnCtx.submitChange(change);
                                 }
                             }
                         }
-                        txn->end(m_entDragState.txnCtx);
+                        txn->end(drag->txnCtx);
                     }
                 }
-                m_entDragState.reset();
+                m_interaction = IdleInteraction{};
+                return;
             }
 
-            if (m_selBoxState.isDragActive) {
-                m_selBoxState.resetDrag();
+            // Idle release: collapse multi-selection when clicking one entity.
+            if (isSelectableEntity(reg, entity) && !isCtrlPressed &&
+                selCount > 1) {
+                reg.clear<Canvas::ECS::Comps::Selected>();
+                reg.emplace_or_replace<Canvas::ECS::Comps::Selected>(entity);
             }
         }
     }
 
     void ViewportClient::handelRightMouseAction(
         const MouseButtonAction &action, const ViewportUpdateContext &ctx) {
-        if (action == MouseButtonAction::press && m_connDragState.isActive) {
+        if (action == MouseButtonAction::press &&
+            std::holds_alternative<ConnectWireInteraction>(m_interaction)) {
             cancelConnectionPreview(ctx);
             return;
-        }
-
-        const auto actionSubSystem =
-            GAppContext::getInstance()
-                .getSubSystem<ActionSystem::ActionSubSystem>();
-        if (!actionSubSystem) {
-            return;
-        }
-
-        if (action == MouseButtonAction::press) {
-            // Context menu / right-click actions will be wired here.
         }
     }
 
@@ -1325,7 +1295,8 @@ namespace Bess::Core {
 
     void
     ViewportClient::updateConnectionPreview(const ViewportUpdateContext &ctx) {
-        if (!m_attachedScene || !m_attachedScene->getSceneState() ||
+        auto *connDrag = std::get_if<ConnectWireInteraction>(&m_interaction);
+        if (!connDrag || !m_attachedScene || !m_attachedScene->getSceneState() ||
             !ctx.viewportCtx || !ctx.camera) {
             return;
         }
@@ -1333,7 +1304,7 @@ namespace Bess::Core {
         auto *sceneState = m_attachedScene->getSceneState().get();
         auto &reg = sceneState->getRegistry();
         const entt::entity startEnt =
-            sceneState->findEntity(m_connDragState.startPortId);
+            sceneState->findEntity(connDrag->startPortId);
         const bool startIsPort =
             startEnt != entt::null && reg.valid(startEnt) &&
             reg.all_of<Canvas::ECS::Comps::Port>(startEnt);
@@ -1347,8 +1318,8 @@ namespace Bess::Core {
 
         auto &connCtx = ctx.viewportCtx->connDrawCtx;
         connCtx.isActive = true;
-        connCtx.startCompId = m_connDragState.startPortId;
-        connCtx.isStartOutput = m_connDragState.isStartOutput;
+        connCtx.startCompId = connDrag->startPortId;
+        connCtx.isStartOutput = connDrag->isStartOutput;
         ctx.viewportCtx->drawMode = Viewport::ViewportDrawMode::connection;
 
         const glm::vec3 startWorld3 =
@@ -1374,19 +1345,18 @@ namespace Bess::Core {
         const glm::vec2 mouseWorld =
             ctx.camera->toWorldPos(ctx.viewportCtx->inputCtx.mousePos);
         const auto preferredDir =
-            m_connDragState.isStartOutput
-                ? ::Bess::SimEngine::PortDirection::input
-                : ::Bess::SimEngine::PortDirection::output;
+            connDrag->isStartOutput ? ::Bess::SimEngine::PortDirection::input
+                                    : ::Bess::SimEngine::PortDirection::output;
         const float snapRadius = getWiringSnapRadius(ctx);
 
-        const entt::entity hoverPortEnt = resolvePortEntity(
-            *sceneState,
-            reg,
-            m_frameState.pickingId,
-            mouseWorld,
-            m_connDragState.startPortId,
-            snapRadius,
-            preferredDir);
+        const entt::entity hoverPortEnt =
+            resolvePortEntity(*sceneState,
+                              reg,
+                              m_frameState.pickingId,
+                              mouseWorld,
+                              connDrag->startPortId,
+                              snapRadius,
+                              preferredDir);
         if (hoverPortEnt != entt::null) {
             const UUID targetId =
                 reg.get<Canvas::ECS::Comps::Id>(hoverPortEnt).id;
@@ -1410,21 +1380,21 @@ namespace Bess::Core {
                     Canvas::ConnectionsV2::canConnectEndpoints(
                         *sceneState,
                         sess->sim(),
-                        m_connDragState.startPortId,
+                        connDrag->startPortId,
                         targetId);
                 connCtx.canConnectTarget = ok;
             }
             return;
         }
 
-        if (!m_connDragState.isStartOutput) {
-            const entt::entity hoverJointEnt = resolveJointEntity(
-                *sceneState,
-                reg,
-                m_frameState.pickingId,
-                mouseWorld,
-                m_connDragState.startPortId,
-                snapRadius);
+        if (!connDrag->isStartOutput) {
+            const entt::entity hoverJointEnt =
+                resolveJointEntity(*sceneState,
+                                   reg,
+                                   m_frameState.pickingId,
+                                   mouseWorld,
+                                   connDrag->startPortId,
+                                   snapRadius);
             if (hoverJointEnt != entt::null) {
                 const UUID targetId =
                     reg.get<Canvas::ECS::Comps::Id>(hoverJointEnt).id;
@@ -1442,7 +1412,7 @@ namespace Bess::Core {
                         Canvas::ConnectionsV2::canConnectEndpoints(
                             *sceneState,
                             sess->sim(),
-                            m_connDragState.startPortId,
+                            connDrag->startPortId,
                             targetId);
                     connCtx.canConnectTarget = ok;
                 }
@@ -1494,7 +1464,7 @@ namespace Bess::Core {
                                     canConnectPortToConnection(
                                         *sceneState,
                                         sess->sim(),
-                                        m_connDragState.startPortId,
+                                        connDrag->startPortId,
                                         hostConnId);
                             connCtx.canConnectTarget = ok;
                         }
@@ -1509,7 +1479,9 @@ namespace Bess::Core {
 
     void
     ViewportClient::cancelConnectionPreview(const ViewportUpdateContext &ctx) {
-        m_connDragState.reset();
+        if (std::holds_alternative<ConnectWireInteraction>(m_interaction)) {
+            m_interaction = IdleInteraction{};
+        }
         if (ctx.viewportCtx) {
             ctx.viewportCtx->connDrawCtx.reset();
             if (ctx.viewportCtx->drawMode ==

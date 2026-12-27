@@ -1,5 +1,7 @@
 #pragma once
 
+#include "bess_core/animator/animator.h"
+#include "bess_core/g_app_context.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/scene_base.h"
 #include "common/bess_api.h"
@@ -31,7 +33,51 @@ namespace Bess::Core::Canvas::ECS::Systems {
         ~AnimationSystem() override = default;
 
         void onHoverEnter(entt::registry &reg, entt::entity entity) {
-            auto anim = reg.try_get<ECS::Comps::Animations>(entity);
+            auto *anim = reg.try_get<ECS::Comps::Animations>(entity);
+
+            if (!anim && m_sceneState &&
+                reg.all_of<ECS::Comps::SimEngineHandle,
+                           ECS::Comps::Transform,
+                           ECS::Comps::Id>(entity)) {
+                const auto animator =
+                    GAppContext::getInstance().getSubSystem<Core::Animator>();
+                if (animator) {
+                    const UUID entId = reg.get<ECS::Comps::Id>(entity).id;
+                    const glm::vec2 baseScale =
+                        reg.get<ECS::Comps::Transform>(entity).scale;
+                    ISceneState *sceneState = m_sceneState;
+                    auto resolveScale = [sceneState, entId]() -> glm::vec2 * {
+                        if (!sceneState) {
+                            return nullptr;
+                        }
+                        const entt::entity ent = sceneState->findEntity(entId);
+                        auto &r = sceneState->getRegistry();
+                        if (ent == entt::null || !r.valid(ent)) {
+                            return nullptr;
+                        }
+                        auto *tf = r.try_get<ECS::Comps::Transform>(ent);
+                        return tf ? &tf->scale : nullptr;
+                    };
+
+                    anim = &reg.emplace<ECS::Comps::Animations>(entity);
+                    anim->animations[m_sceneId]["OnHoverEnter"].emplace_back(
+                        animator->addVec(Core::AnimDesc<glm::vec2>{
+                            .valPtr = resolveScale,
+                            .start = baseScale,
+                            .end = baseScale + glm::vec2(8.f),
+                            .duration = TimeMs(200),
+                            .startFromCurrent = true,
+                        }));
+                    anim->animations[m_sceneId]["OnHoverLeave"].emplace_back(
+                        animator->addVec(Core::AnimDesc<glm::vec2>{
+                            .valPtr = resolveScale,
+                            .start = baseScale + glm::vec2(8.f),
+                            .end = baseScale,
+                            .duration = TimeMs(200),
+                            .startFromCurrent = true,
+                        }));
+                }
+            }
 
             if (anim) {
                 anim->playAndStopOthers(m_sceneId, "OnHoverEnter");
@@ -55,6 +101,7 @@ namespace Bess::Core::Canvas::ECS::Systems {
                 return;
             }
 
+            m_sceneState = sceneState.get();
             auto &reg = sceneState->getRegistry();
 
             reg.on_construct<Canvas::ECS::Comps::EntityHovered>()
@@ -80,10 +127,12 @@ namespace Bess::Core::Canvas::ECS::Systems {
 
             reg.on_destroy<Canvas::ECS::Comps::EntityHovered>()
                 .disconnect<&AnimationSystem::onHoverLeave>(this);
+            m_sceneState = nullptr;
         }
 
       private:
         UUID m_sceneId;
+        ISceneState *m_sceneState = nullptr;
     };
 
     struct BESS_API PortCountChangeEvent {

@@ -190,6 +190,7 @@ set(Source_Files
 	"src/bess_core/scene_v2/entt_components.cpp"
 	"src/bess_core/scene_v2/components_scene.cpp"
 	"src/bess_core/scene_v2/sim_sync_system.cpp"
+	"src/bess_core/scene_v2/wire_router.cpp"
 	"src/bess_core/scene_v2/connection_ops.cpp"
 	"src/bess_core/g_app_context.cpp"
 	

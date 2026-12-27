@@ -11,6 +11,8 @@
 
 namespace Bess::Wgpu::Renderer2DDetail {
 
+    constexpr uint32_t kBatchPrimitiveFlagWritePicking = 1u << 1u;
+
     struct DrawRun {
         Core::Renderer::TextureHandle texture = 0;
         uint32_t firstInstance = 0;
@@ -63,12 +65,10 @@ namespace Bess::Wgpu::Renderer2DDetail {
             m_gpuInstances.resize(m_maxCapacity);
             m_submitOrders.resize(m_maxCapacity);
             m_scissors.resize(m_maxCapacity);
-            m_writePickings.resize(m_maxCapacity);
             m_drawRuns.resize(m_maxCapacity);
             m_gpuInstancesPtr = m_gpuInstances.data();
             m_submitOrdersPtr = m_submitOrders.data();
             m_scissorsPtr = m_scissors.data();
-            m_writePickingsPtr = m_writePickings.data();
             m_drawRunsPtr = m_drawRuns.data();
             m_instanceCount = 0;
             m_drawRunsCount = 0;
@@ -106,7 +106,6 @@ namespace Bess::Wgpu::Renderer2DDetail {
             }
             m_submitOrdersPtr[m_instanceCount] = submitOrder;
             m_scissorsPtr[m_instanceCount] = scissor;
-            m_writePickingsPtr[m_instanceCount] = writePicking ? 1u : 0u;
             return m_gpuInstancesPtr[m_instanceCount++];
         }
 
@@ -120,7 +119,9 @@ namespace Bess::Wgpu::Renderer2DDetail {
                     m_drawRunsPtr[0].zIndex = m_gpuInstancesPtr[0].position[2];
                     m_drawRunsPtr[0].submitOrder = m_submitOrdersPtr[0];
                     m_drawRunsPtr[0].scissor = m_scissorsPtr[0];
-                    m_drawRunsPtr[0].writePicking = m_writePickingsPtr[0] != 0u;
+                    m_drawRunsPtr[0].writePicking =
+                        (m_gpuInstancesPtr[0].flags &
+                         kBatchPrimitiveFlagWritePicking) != 0u;
                 }
                 return;
             }
@@ -162,8 +163,6 @@ namespace Bess::Wgpu::Renderer2DDetail {
             m_sortScissors.resize(m_instanceCount);
             Core::Renderer::RendererScissorState *sortedScissorsPtr =
                 m_sortScissors.data();
-            m_sortWritePickings.resize(m_instanceCount);
-            uint8_t *sortedWritePickingsPtr = m_sortWritePickings.data();
             m_drawRunsCount = 0;
 
             for (uint32_t i = 0; i < m_instanceCount; ++i) {
@@ -171,12 +170,13 @@ namespace Bess::Wgpu::Renderer2DDetail {
                 sortedPtr[i] = m_gpuInstancesPtr[oldIdx];
                 sortedOrdersPtr[i] = m_submitOrdersPtr[oldIdx];
                 sortedScissorsPtr[i] = m_scissorsPtr[oldIdx];
-                sortedWritePickingsPtr[i] = m_writePickingsPtr[oldIdx];
                 Core::Renderer::TextureHandle tex = texPtr[oldIdx];
                 const float zIndex = sortedPtr[i].position[2];
                 const uint64_t submitOrder = sortedOrdersPtr[i];
                 const auto scissor = sortedScissorsPtr[i];
-                const bool writePicking = sortedWritePickingsPtr[i] != 0u;
+                const bool writePicking =
+                    (sortedPtr[i].flags & kBatchPrimitiveFlagWritePicking) !=
+                    0u;
 
                 if (m_drawRunsCount == 0 ||
                     m_drawRunsPtr[m_drawRunsCount - 1].texture != tex ||
@@ -201,7 +201,6 @@ namespace Bess::Wgpu::Renderer2DDetail {
                 m_gpuInstancesPtr[i] = sortedPtr[i];
                 m_submitOrdersPtr[i] = sortedOrdersPtr[i];
                 m_scissorsPtr[i] = sortedScissorsPtr[i];
-                m_writePickingsPtr[i] = sortedWritePickingsPtr[i];
             }
         }
 
@@ -234,18 +233,15 @@ namespace Bess::Wgpu::Renderer2DDetail {
         std::vector<Piplines::PrimitiveInstance> m_gpuInstances;
         std::vector<uint64_t> m_submitOrders;
         std::vector<Core::Renderer::RendererScissorState> m_scissors;
-        std::vector<uint8_t> m_writePickings;
         std::vector<DrawRun> m_drawRuns;
         std::vector<uint32_t> m_sortIndices;
         std::vector<Core::Renderer::TextureHandle> m_sortTextures;
         std::vector<Piplines::PrimitiveInstance> m_sortInstances;
         std::vector<uint64_t> m_sortSubmitOrders;
         std::vector<Core::Renderer::RendererScissorState> m_sortScissors;
-        std::vector<uint8_t> m_sortWritePickings;
         Piplines::PrimitiveInstance *m_gpuInstancesPtr = nullptr;
         uint64_t *m_submitOrdersPtr = nullptr;
         Core::Renderer::RendererScissorState *m_scissorsPtr = nullptr;
-        uint8_t *m_writePickingsPtr = nullptr;
         DrawRun *m_drawRunsPtr = nullptr;
         uint32_t m_instanceCount = 0;
         uint32_t m_drawRunsCount = 0;

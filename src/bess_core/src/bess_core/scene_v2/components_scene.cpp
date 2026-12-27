@@ -104,6 +104,7 @@ namespace Bess::Core::Canvas {
              ViewportTheme::colors.gridAxisYColor},
             Core::Renderer::CustomQuadTransformMode::Screen);
 
+#ifdef DEBUG
         view.renderer->drawFont(
             std::format("{}", view.viewportCtx->inputCtx.pickingId.runtimeId),
             {
@@ -119,6 +120,7 @@ namespace Bess::Core::Canvas {
                     .color = ViewportTheme::colors.text,
                 });
         }
+#endif
 
         if (view.viewportCtx->selBoxCtx.draw) {
             const auto &selBoxCtx = view.viewportCtx->selBoxCtx;
@@ -175,10 +177,6 @@ namespace Bess::Core::Canvas {
                                           : conn.startPortId;
             const entt::entity sourceEnt =
                 m_sceneState->findEntity(sourcePortId);
-            const entt::entity startEnt =
-                m_sceneState->findEntity(conn.startPortId);
-            const entt::entity endEnt =
-                m_sceneState->findEntity(conn.endPortId);
 
             const bool isSelected = reg.all_of<ECS::Comps::Selected>(entity);
             const auto *hoveredComp =
@@ -199,25 +197,11 @@ namespace Bess::Core::Canvas {
                 }
             }
 
-            const float startZ =
-                (startEnt != entt::null && reg.valid(startEnt))
-                    ? ConnectionsV2::getEndpointWorldPos(
-                          *m_sceneState, reg, startEnt)
-                          .z
-                    : 0.f;
-            const float endZ =
-                (endEnt != entt::null && reg.valid(endEnt))
-                    ? ConnectionsV2::getEndpointWorldPos(
-                          *m_sceneState, reg, endEnt)
-                          .z
-                    : 0.f;
-            const float wireBaseZ = std::min(0.f, std::min(startZ, endZ));
-
             const float thickness = isSelected ? 3.2f : 2.4f;
             // Always render connections below components (0.0f) and ports
             // (+0.50f), and above the grid (-100.0f) and ghost preview (-0.60f).
             const float zIndex =
-                wireBaseZ + ((isSelected || isHovered) ? -0.44f : -0.50f);
+                cache.cachedBaseZ + ((isSelected || isHovered) ? -0.44f : -0.50f);
             ConnectionsV2::drawWirePath(
                 view.renderer,
                 cache.points,

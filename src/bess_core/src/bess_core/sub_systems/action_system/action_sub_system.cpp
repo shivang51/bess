@@ -353,12 +353,15 @@ namespace Bess::Core::ActionSystem {
                         txnCtx.initChange<Canvas::ECS::Comps::Children>(
                             parent->parentId, ChangeType::update);
                     parentChildren->children.erase(entId);
+                    change.valPtr = parentChildren;
                     txnCtx.submitChange(change);
                 }
             }
 
             // Capture and remove every registered component dynamically via
-            // ECS::Comps metadata, removing Id last so lookups stay valid.
+            // ECS::Comps metadata, skipping non-persistent transient components
+            // from undo capture (e.g. EntityHovered, caches, Animations) and
+            // removing Id last so lookups stay valid.
             const auto &metas = Canvas::ECS::Comps::getAllComponentMetas();
             const uint32_t idTid =
                 Canvas::ECS::Comps::getId<Canvas::ECS::Comps::Id>();
@@ -369,13 +372,30 @@ namespace Bess::Core::ActionSystem {
                     continue;
                 }
 
+                if (auto *anim =
+                        reg.try_get<Canvas::ECS::Comps::Animations>(ent)) {
+                    for (auto &[_, sceneAnims] : anim->animations) {
+                        for (auto &[__, clips] : sceneAnims) {
+                            for (auto &clip : clips) {
+                                if (clip) {
+                                    clip->stop();
+                                }
+                            }
+                        }
+                    }
+                }
+
                 for (const auto &meta : metas) {
                     if (meta.id == idTid) {
                         continue;
                     }
-                    if (txnCtx.captureRemoveByTId(meta.id, entId, reg, ent)) {
-                        Canvas::ECS::Comps::removeCompByTId(meta.id, reg, ent);
+                    if (!Canvas::ECS::Comps::hasCompByTId(meta.id, reg, ent)) {
+                        continue;
                     }
+                    if (meta.serializable) {
+                        txnCtx.captureRemoveByTId(meta.id, entId, reg, ent);
+                    }
+                    Canvas::ECS::Comps::removeCompByTId(meta.id, reg, ent);
                 }
 
                 if (txnCtx.captureRemoveByTId(idTid, entId, reg, ent)) {

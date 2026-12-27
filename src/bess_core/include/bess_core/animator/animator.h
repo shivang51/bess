@@ -117,12 +117,21 @@ namespace Bess::Core {
         }
 
         void play(bool restart = false) override {
-            m_state = AnimationState::playing;
+            if (!m_currValCB) {
+                stop();
+                return;
+            }
 
             if (m_startFromCurrent) {
                 auto *currVal = m_currValCB();
+                if (!currVal) {
+                    stop();
+                    return;
+                }
                 m_startVal = *currVal;
             }
+
+            m_state = AnimationState::playing;
 
             if (restart) {
                 reset();
@@ -165,7 +174,15 @@ namespace Bess::Core {
         }
 
         void setVal(TVal val) {
+            if (!m_currValCB) {
+                stop();
+                return;
+            }
             auto *currVal = m_currValCB();
+            if (!currVal) {
+                stop();
+                return;
+            }
             *currVal = val;
         }
 

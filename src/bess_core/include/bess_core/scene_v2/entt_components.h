@@ -229,6 +229,7 @@ namespace Bess::Core::Canvas::ECS::Comps {
         WireRouteMode cachedMode = WireRouteMode::orthogonal;
         bool cachedHasCustomSegments = false;
         std::vector<WireSegment> cachedSegments;
+        float cachedBaseZ = 0.f;
         bool valid = false;
         std::vector<glm::vec2> points;
     };

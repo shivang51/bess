@@ -102,16 +102,8 @@ namespace Bess::Core::ActionSystem::Actions {
             compTransform.scale = glm::vec2(100.f, 80.f);
             compTransform.position = pos;
 
-            const auto &animator =
-                GAppContext::getInstance().getSubSystem<Core::Animator>();
-
             const auto &inpSlots = compDef->getInputPortDescriptor();
             const auto &outSlots = compDef->getOutputPortDescriptor();
-
-            auto &animationComp =
-                reg.emplace<Canvas::ECS::Comps::Animations>(ent);
-            initAddCompChange<Canvas::ECS::Comps::Animations>(
-                changes, txnCtx, ent1.id, ent);
 
             const auto maxSlots = std::max(inpSlots.count, outSlots.count);
             const auto nodeHeight =
@@ -121,34 +113,6 @@ namespace Bess::Core::ActionSystem::Actions {
                 (::Bess::Canvas::Styles::componentStyles.paddingY * 2.f);
 
             compTransform.scale.y = nodeHeight;
-
-            animationComp.animations[sceneId]["OnHoverEnter"].emplace_back(
-                animator->addVec(Core::AnimDesc<glm::vec2>{
-                    .valPtr =
-                        [parentEnt, &reg]() {
-                            return &(reg.get<Canvas::ECS::Comps::Transform>(
-                                            parentEnt)
-                                         .scale);
-                        },
-                    .start = compTransform.scale,
-                    .end = compTransform.scale + glm::vec2(8.f),
-                    .duration = TimeMs(200),
-                    .startFromCurrent = true,
-                }));
-
-            animationComp.animations[sceneId]["OnHoverLeave"].emplace_back(
-                animator->addVec(Core::AnimDesc<glm::vec2>{
-                    .valPtr =
-                        [parentEnt, &reg]() {
-                            return &(reg.get<Canvas::ECS::Comps::Transform>(
-                                            parentEnt)
-                                         .scale);
-                        },
-                    .start = compTransform.scale + glm::vec2(8.f),
-                    .end = compTransform.scale,
-                    .duration = TimeMs(200),
-                    .startFromCurrent = true,
-                }));
 
             auto &label =
                 reg.emplace<Canvas::ECS::Comps::Label>(ent, compDef->getName());

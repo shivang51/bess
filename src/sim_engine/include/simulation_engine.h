@@ -16,6 +16,7 @@
 #include <span>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace Bess::SimEngine {
     class ComponentDefinition;
@@ -273,6 +274,7 @@ namespace Bess::SimEngine {
         uint64_t m_schedulerRevision{0};
         std::atomic<uint64_t> m_runGeneration{0};
         std::atomic<uint64_t> m_liveRevision{1};
+        mutable std::unordered_set<UUID> m_snapshotActiveIdsScratch;
 
         std::set<UUID> m_pendingSignalSources;
 

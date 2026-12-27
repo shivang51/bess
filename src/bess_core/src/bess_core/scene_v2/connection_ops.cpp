@@ -3,105 +3,110 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 
 namespace Bess::Core::Canvas::ConnectionsV2 {
     namespace {
-        constexpr float kWireStubLength = 22.f;
-        constexpr float kGateLoopMargin = 20.f;
-        constexpr float kJointRadius = 8.f;
-        constexpr float kStraightEps = 0.5f;
-        constexpr float kSnapZeroEps = 4.f;
-        constexpr float kMinSplitSegLen = 28.f;
-        constexpr float kMinStraightSplitLen = 36.f;
-        constexpr int kBezierProjectionSamples = 24;
-
-        ECS::Comps::WireSegOrientation
-        oppositeOrientation(ECS::Comps::WireSegOrientation ori) {
-            return ori == ECS::Comps::WireSegOrientation::horizontal
-                       ? ECS::Comps::WireSegOrientation::vertical
-                       : ECS::Comps::WireSegOrientation::horizontal;
-        }
-
-        void pushUniquePoint(std::vector<glm::vec2> &pts, const glm::vec2 &p) {
-            if (!pts.empty() &&
-                glm::length(pts.back() - p) < kStraightEps) {
+        void attachConnToPort(entt::registry &reg,
+                              entt::entity portEnt,
+                              const UUID &portId,
+                              const UUID &connId,
+                              TxnContext *txnCtx) {
+            const bool hadConns =
+                reg.all_of<ECS::Comps::PortConnections>(portEnt);
+            if (!hadConns) {
+                auto &pc = reg.emplace<ECS::Comps::PortConnections>(portEnt);
+                pc.connections.insert(connId);
+                if (txnCtx && txnCtx->started) {
+                    auto change =
+                        txnCtx->initChange<ECS::Comps::PortConnections>(
+                            portId, ChangeType::create);
+                    change.valPtr = &pc;
+                    txnCtx->submitChange(change);
+                }
                 return;
             }
-            pts.push_back(p);
+
+            TxnChange change;
+            if (txnCtx && txnCtx->started) {
+                change = txnCtx->initChange<ECS::Comps::PortConnections>(
+                    portId, ChangeType::update);
+            }
+            auto &pc = reg.get<ECS::Comps::PortConnections>(portEnt);
+            pc.connections.insert(connId);
+            if (txnCtx && txnCtx->started) {
+                change.valPtr = &pc;
+                txnCtx->submitChange(change);
+            }
         }
 
-        // Remove redundant collinear intermediate points for auto-routed
-        // polylines so rounded corners stay crisp.
-        void simplifyCollinear(std::vector<glm::vec2> &pts) {
-            if (pts.size() <= 2) {
-                return;
+        void resolveClampedJointOnHost(const ISceneState &state,
+                                       entt::registry &reg,
+                                       entt::entity hostEnt,
+                                       const ECS::Comps::Connection &hostConn,
+                                       uint32_t segIdx,
+                                       float t,
+                                       uint32_t &outSeg,
+                                       float &outT,
+                                       glm::vec2 &outPos) {
+            ensureConnectionRoute(state, reg, hostEnt);
+            const auto *hostCache =
+                reg.try_get<ECS::Comps::ConnectionRouteCache>(hostEnt);
+            outT = std::clamp(t, 0.04f, 0.96f);
+            outSeg = segIdx;
+            outPos = {0.f, 0.f};
+            if (hostCache && hostCache->points.size() >= 2) {
+                outSeg = hostConn.routeMode == ECS::Comps::WireRouteMode::bezier
+                             ? 0u
+                             : std::min<uint32_t>(
+                                   segIdx,
+                                   static_cast<uint32_t>(
+                                       hostCache->points.size() - 2));
+                outPos = evalRoutePoint(
+                    hostCache->points, hostConn.routeMode, outSeg, outT);
             }
-            std::vector<glm::vec2> clean;
-            clean.reserve(pts.size());
-            clean.push_back(pts.front());
-            for (size_t i = 1; i + 1 < pts.size(); ++i) {
-                const glm::vec2 a = clean.back();
-                const glm::vec2 b = pts[i];
-                const glm::vec2 c = pts[i + 1];
-                const bool sameX = std::abs(a.x - b.x) < kStraightEps &&
-                                   std::abs(b.x - c.x) < kStraightEps;
-                const bool sameY = std::abs(a.y - b.y) < kStraightEps &&
-                                   std::abs(b.y - c.y) < kStraightEps;
-                if (!sameX && !sameY) {
-                    clean.push_back(b);
-                }
-            }
-            clean.push_back(pts.back());
-            pts = std::move(clean);
         }
 
-        glm::vec2 evalCubicBezier(const glm::vec2 &p0,
-                                  const glm::vec2 &c1,
-                                  const glm::vec2 &c2,
-                                  const glm::vec2 &p1,
-                                  float t) {
-            const float u = 1.f - t;
-            const float uu = u * u;
-            const float tt = t * t;
-            return (uu * u) * p0 + (3.f * uu * t) * c1 + (3.f * u * tt) * c2 +
-                   (tt * t) * p1;
-        }
+        UUID spawnJointEntity(entt::registry &reg,
+                              const UUID &hostConnId,
+                              const UUID &sourcePortId,
+                              uint32_t segIdx,
+                              float t,
+                              const glm::vec2 &pos,
+                              const UUID &initialBranchConnId,
+                              TxnContext *txnCtx) {
+            const entt::entity jointEnt = reg.create();
+            const UUID jointId = reg.emplace<ECS::Comps::Id>(jointEnt).id;
+            auto &jointComp =
+                reg.emplace<ECS::Comps::ConnectionJoint>(jointEnt);
+            jointComp.hostConnectionId = hostConnId;
+            jointComp.sourcePortId = sourcePortId;
+            jointComp.segIdx = segIdx;
+            jointComp.t = t;
+            if (initialBranchConnId != UUID::null) {
+                jointComp.branchConnections.insert(initialBranchConnId);
+            }
+            auto &jointTf = reg.emplace<ECS::Comps::Transform>(
+                jointEnt, glm::vec2(8.f, 8.f), glm::vec3(pos, 0.f));
 
-        void evaluateCustomSegments(
-            const glm::vec2 &startPos,
-            const glm::vec2 &endPos,
-            std::span<const ECS::Comps::WireSegment> segments,
-            std::vector<glm::vec2> &outPoints) {
-            outPoints.clear();
-            outPoints.reserve(segments.size() + 2);
-            glm::vec2 cur = startPos;
-            outPoints.push_back(cur);
+            if (txnCtx && txnCtx->started) {
+                auto idChange = txnCtx->initChange<ECS::Comps::Id>(
+                    jointId, ChangeType::create);
+                idChange.valPtr = reg.try_get<ECS::Comps::Id>(jointEnt);
+                txnCtx->submitChange(idChange);
 
-            for (size_t i = 0; i < segments.size(); ++i) {
-                const auto &seg = segments[i];
-                const bool isLastStored = (i + 1 == segments.size());
-                if (isLastStored) {
-                    // Auto-close the final stored segment orthogonally onto
-                    // endPos's axis so the implicit tail terminates cleanly.
-                    if (seg.orientation ==
-                        ECS::Comps::WireSegOrientation::horizontal) {
-                        cur.x = endPos.x;
-                    } else {
-                        cur.y = endPos.y;
-                    }
-                } else {
-                    if (seg.orientation ==
-                        ECS::Comps::WireSegOrientation::horizontal) {
-                        cur.x += seg.delta;
-                    } else {
-                        cur.y += seg.delta;
-                    }
-                }
-                outPoints.push_back(cur);
+                auto jointChange =
+                    txnCtx->initChange<ECS::Comps::ConnectionJoint>(
+                        jointId, ChangeType::create);
+                jointChange.valPtr = &jointComp;
+                txnCtx->submitChange(jointChange);
+
+                auto tfChange = txnCtx->initChange<ECS::Comps::Transform>(
+                    jointId, ChangeType::create);
+                tfChange.valPtr = &jointTf;
+                txnCtx->submitChange(tfChange);
             }
 
-            outPoints.push_back(endPos);
+            return jointId;
         }
     } // namespace
 
@@ -170,103 +175,6 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
         return UUID::null;
     }
 
-    glm::vec2 evalRoutePoint(const std::vector<glm::vec2> &points,
-                             ECS::Comps::WireRouteMode mode,
-                             uint32_t segIdx,
-                             float t) {
-        if (points.empty()) {
-            return {0.f, 0.f};
-        }
-        if (points.size() == 1) {
-            return points.front();
-        }
-        const float ct = std::clamp(t, 0.f, 1.f);
-        if (mode == ECS::Comps::WireRouteMode::bezier && points.size() == 4) {
-            return evalCubicBezier(
-                points[0], points[1], points[2], points[3], ct);
-        }
-
-        const size_t maxSeg = points.size() - 2;
-        const size_t idx = std::min<size_t>(segIdx, maxSeg);
-        return glm::mix(points[idx], points[idx + 1], ct);
-    }
-
-    bool projectPointOntoRoute(const std::vector<glm::vec2> &points,
-                               ECS::Comps::WireRouteMode mode,
-                               const glm::vec2 &worldPos,
-                               uint32_t &outSegIdx,
-                               float &outT,
-                               glm::vec2 &outClosestPt) {
-        if (points.size() < 2) {
-            return false;
-        }
-
-        float bestDistSq = std::numeric_limits<float>::max();
-        uint32_t bestSeg = 0;
-        float bestT = 0.5f;
-        glm::vec2 bestPt = points.front();
-
-        if (mode == ECS::Comps::WireRouteMode::bezier && points.size() == 4) {
-            glm::vec2 prev = points[0];
-            for (int i = 1; i <= kBezierProjectionSamples; ++i) {
-                const float t1 = static_cast<float>(i) /
-                                 static_cast<float>(kBezierProjectionSamples);
-                const float t0 = static_cast<float>(i - 1) /
-                                 static_cast<float>(kBezierProjectionSamples);
-                const glm::vec2 cur = evalCubicBezier(
-                    points[0], points[1], points[2], points[3], t1);
-                const glm::vec2 ab = cur - prev;
-                const float lenSq = glm::dot(ab, ab);
-                const float localT =
-                    lenSq > 1e-6f
-                        ? std::clamp(glm::dot(worldPos - prev, ab) / lenSq,
-                                     0.f,
-                                     1.f)
-                        : 0.f;
-                const glm::vec2 proj = prev + ab * localT;
-                const glm::vec2 diff = worldPos - proj;
-                const float distSq = glm::dot(diff, diff);
-                if (distSq < bestDistSq) {
-                    bestDistSq = distSq;
-                    bestSeg = 0;
-                    bestT = glm::mix(t0, t1, localT);
-                }
-                prev = cur;
-            }
-            bestPt = evalCubicBezier(
-                points[0], points[1], points[2], points[3], bestT);
-            outSegIdx = bestSeg;
-            outT = bestT;
-            outClosestPt = bestPt;
-            return true;
-        }
-
-        for (size_t i = 0; i + 1 < points.size(); ++i) {
-            const glm::vec2 &a = points[i];
-            const glm::vec2 &b = points[i + 1];
-            const glm::vec2 ab = b - a;
-            const float lenSq = glm::dot(ab, ab);
-            const float localT =
-                lenSq > 1e-6f
-                    ? std::clamp(glm::dot(worldPos - a, ab) / lenSq, 0.f, 1.f)
-                    : 0.f;
-            const glm::vec2 proj = a + ab * localT;
-            const glm::vec2 diff = worldPos - proj;
-            const float distSq = glm::dot(diff, diff);
-            if (distSq < bestDistSq) {
-                bestDistSq = distSq;
-                bestSeg = static_cast<uint32_t>(i);
-                bestT = localT;
-                bestPt = proj;
-            }
-        }
-
-        outSegIdx = bestSeg;
-        outT = bestT;
-        outClosestPt = bestPt;
-        return true;
-    }
-
     bool ensureConnectionRoute(const ISceneState &state,
                                entt::registry &reg,
                                entt::entity connEnt,
@@ -306,6 +214,8 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
 
         auto &cache =
             reg.get_or_emplace<ECS::Comps::ConnectionRouteCache>(connEnt);
+        cache.cachedBaseZ = std::min(0.f, std::min(startWorld3.z, endWorld3.z));
+
         constexpr float kDirtyEps = 0.01f;
         const bool dirty =
             !cache.valid || cache.cachedMode != conn->routeMode ||
@@ -566,8 +476,6 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
             return {false, "Invalid source or destination port"};
         }
 
-        // Prevent duplicate logical connections between the exact same
-        // (sourcePortId -> endPortId) pair, whether direct or via a joint.
         if (const auto *endConns =
                 reg.try_get<ECS::Comps::PortConnections>(endEnt)) {
             for (const UUID &existingConnId : endConns->connections) {
@@ -681,10 +589,9 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
         const entt::entity startEnt = state.findEntity(startEndpointId);
         const entt::entity endEnt = state.findEntity(endPortId);
         const entt::entity sourcePortEnt = state.findEntity(sourcePortId);
-        const auto &srcPort = reg.get<ECS::Comps::Port>(sourcePortEnt);
-        const auto &dstPort = reg.get<ECS::Comps::Port>(endEnt);
-        const auto srcRef = makePortRef(srcPort);
-        const auto dstRef = makePortRef(dstPort);
+        const auto srcRef =
+            makePortRef(reg.get<ECS::Comps::Port>(sourcePortEnt));
+        const auto dstRef = makePortRef(reg.get<ECS::Comps::Port>(endEnt));
 
         if (!sim.connectPorts(srcRef, dstRef, false)) {
             BESS_WARN("connectPortEntities: SimulationEngine rejected edge");
@@ -730,34 +637,6 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
             txnCtx.submitChange(cacheChange);
         }
 
-        auto attachToPort = [&](entt::entity portEnt, const UUID &portId) {
-            const bool hadConns =
-                reg.all_of<ECS::Comps::PortConnections>(portEnt);
-            if (!hadConns) {
-                auto &pc = reg.emplace<ECS::Comps::PortConnections>(portEnt);
-                pc.connections.insert(connId);
-                if (txn) {
-                    auto change =
-                        txnCtx.initChange<ECS::Comps::PortConnections>(
-                            portId, ChangeType::create);
-                    change.valPtr = &pc;
-                    txnCtx.submitChange(change);
-                }
-            } else {
-                TxnChange change;
-                if (txn) {
-                    change = txnCtx.initChange<ECS::Comps::PortConnections>(
-                        portId, ChangeType::update);
-                }
-                auto &pc = reg.get<ECS::Comps::PortConnections>(portEnt);
-                pc.connections.insert(connId);
-                if (txn) {
-                    change.valPtr = &pc;
-                    txnCtx.submitChange(change);
-                }
-            }
-        };
-
         if (auto *startJoint =
                 reg.try_get<ECS::Comps::ConnectionJoint>(startEnt)) {
             TxnChange change;
@@ -771,10 +650,12 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
                 txnCtx.submitChange(change);
             }
         } else {
-            attachToPort(startEnt, startEndpointId);
+            attachConnToPort(
+                reg, startEnt, startEndpointId, connId, txn ? &txnCtx : nullptr);
         }
 
-        attachToPort(endEnt, endPortId);
+        attachConnToPort(
+            reg, endEnt, endPortId, connId, txn ? &txnCtx : nullptr);
 
         if (txn) {
             txn->end(txnCtx);
@@ -811,22 +692,12 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
             return UUID::null;
         }
 
-        ensureConnectionRoute(state, reg, hostEnt);
-        const auto *hostCache =
-            reg.try_get<ECS::Comps::ConnectionRouteCache>(hostEnt);
-        const float clampedT = std::clamp(t, 0.04f, 0.96f);
-        uint32_t clampedSeg = segIdx;
+        uint32_t clampedSeg = 0;
+        float clampedT = 0.5f;
         glm::vec2 jointPos{0.f};
-        if (hostCache && hostCache->points.size() >= 2) {
-            if (hostConn->routeMode == ECS::Comps::WireRouteMode::bezier) {
-                clampedSeg = 0;
-            } else {
-                clampedSeg = std::min<uint32_t>(
-                    segIdx, static_cast<uint32_t>(hostCache->points.size() - 2));
-            }
-            jointPos = evalRoutePoint(
-                hostCache->points, hostConn->routeMode, clampedSeg, clampedT);
-        }
+        resolveClampedJointOnHost(
+            state, reg, hostEnt, *hostConn, segIdx, t, clampedSeg, clampedT,
+            jointPos);
 
         auto txn = session.getSubSystem<ProjectTxV2>();
         TxnContext txnCtx;
@@ -837,37 +708,21 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
                 hostConnId, ChangeType::update);
         }
 
-        const entt::entity jointEnt = reg.create();
-        const UUID jointId = reg.emplace<ECS::Comps::Id>(jointEnt).id;
-        auto &jointComp = reg.emplace<ECS::Comps::ConnectionJoint>(jointEnt);
-        jointComp.hostConnectionId = hostConnId;
-        jointComp.sourcePortId = sourcePortId;
-        jointComp.segIdx = clampedSeg;
-        jointComp.t = clampedT;
-        auto &tfComp = reg.emplace<ECS::Comps::Transform>(
-            jointEnt, glm::vec2(8.f, 8.f), glm::vec3(jointPos, 0.f));
+        const UUID jointId = spawnJointEntity(reg,
+                                              hostConnId,
+                                              sourcePortId,
+                                              clampedSeg,
+                                              clampedT,
+                                              jointPos,
+                                              UUID::null,
+                                              txn ? &txnCtx : nullptr);
 
+        hostConn = reg.try_get<ECS::Comps::Connection>(hostEnt);
         hostConn->joints.insert(jointId);
 
         if (txn) {
-            auto idChange =
-                txnCtx.initChange<ECS::Comps::Id>(jointId, ChangeType::create);
-            idChange.valPtr = reg.try_get<ECS::Comps::Id>(jointEnt);
-            txnCtx.submitChange(idChange);
-
-            auto jointChange = txnCtx.initChange<ECS::Comps::ConnectionJoint>(
-                jointId, ChangeType::create);
-            jointChange.valPtr = &jointComp;
-            txnCtx.submitChange(jointChange);
-
-            auto tfChange = txnCtx.initChange<ECS::Comps::Transform>(
-                jointId, ChangeType::create);
-            tfChange.valPtr = &tfComp;
-            txnCtx.submitChange(tfChange);
-
             hostChange.valPtr = hostConn;
             txnCtx.submitChange(hostChange);
-
             txn->end(txnCtx);
         }
 
@@ -912,32 +767,21 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
             return {UUID::null, UUID::null};
         }
 
-        const auto &srcPort = reg.get<ECS::Comps::Port>(sourcePortEnt);
-        const auto &dstPort = reg.get<ECS::Comps::Port>(endEnt);
-        const auto srcRef = makePortRef(srcPort);
-        const auto dstRef = makePortRef(dstPort);
+        const auto srcRef =
+            makePortRef(reg.get<ECS::Comps::Port>(sourcePortEnt));
+        const auto dstRef = makePortRef(reg.get<ECS::Comps::Port>(endEnt));
 
         if (!sim.connectPorts(srcRef, dstRef, false)) {
             BESS_WARN("createJointAndConnect: SimulationEngine rejected edge");
             return {UUID::null, UUID::null};
         }
 
-        ensureConnectionRoute(state, reg, hostEnt);
-        const auto *hostCache =
-            reg.try_get<ECS::Comps::ConnectionRouteCache>(hostEnt);
-        const float clampedT = std::clamp(t, 0.04f, 0.96f);
-        uint32_t clampedSeg = segIdx;
+        uint32_t clampedSeg = 0;
+        float clampedT = 0.5f;
         glm::vec2 jointPos{0.f};
-        if (hostCache && hostCache->points.size() >= 2) {
-            if (hostConn->routeMode == ECS::Comps::WireRouteMode::bezier) {
-                clampedSeg = 0;
-            } else {
-                clampedSeg = std::min<uint32_t>(
-                    segIdx, static_cast<uint32_t>(hostCache->points.size() - 2));
-            }
-            jointPos = evalRoutePoint(
-                hostCache->points, hostConn->routeMode, clampedSeg, clampedT);
-        }
+        resolveClampedJointOnHost(
+            state, reg, hostEnt, *hostConn, segIdx, t, clampedSeg, clampedT,
+            jointPos);
 
         auto txn = session.getSubSystem<ProjectTxV2>();
         TxnContext txnCtx;
@@ -953,23 +797,19 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
                 hostConnId, ChangeType::update);
         }
 
-        // Create branch Connection entity first so its UUID can be included in
-        // the newly created ConnectionJoint's initial snapshot.
+        // Allocate branch Connection entity first so its UUID can be included
+        // in the newly spawned ConnectionJoint's initial snapshot.
         const entt::entity connEnt = reg.create();
         const UUID connId = reg.emplace<ECS::Comps::Id>(connEnt).id;
 
-        const entt::entity jointEnt = reg.create();
-        const UUID jointId = reg.emplace<ECS::Comps::Id>(jointEnt).id;
-
-        auto &jointComp = reg.emplace<ECS::Comps::ConnectionJoint>(jointEnt);
-        jointComp.hostConnectionId = hostConnId;
-        jointComp.sourcePortId = sourcePortId;
-        jointComp.segIdx = clampedSeg;
-        jointComp.t = clampedT;
-        jointComp.branchConnections.insert(connId);
-
-        auto &jointTf = reg.emplace<ECS::Comps::Transform>(
-            jointEnt, glm::vec2(8.f, 8.f), glm::vec3(jointPos, 0.f));
+        const UUID jointId = spawnJointEntity(reg,
+                                              hostConnId,
+                                              sourcePortId,
+                                              clampedSeg,
+                                              clampedT,
+                                              jointPos,
+                                              connId,
+                                              txn ? &txnCtx : nullptr);
 
         auto &connComp = reg.emplace<ECS::Comps::Connection>(connEnt);
         connComp.startPortId = jointId;
@@ -984,21 +824,6 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
         hostConn->joints.insert(jointId);
 
         if (txn) {
-            auto jIdChange =
-                txnCtx.initChange<ECS::Comps::Id>(jointId, ChangeType::create);
-            jIdChange.valPtr = reg.try_get<ECS::Comps::Id>(jointEnt);
-            txnCtx.submitChange(jIdChange);
-
-            auto jCompChange = txnCtx.initChange<ECS::Comps::ConnectionJoint>(
-                jointId, ChangeType::create);
-            jCompChange.valPtr = &jointComp;
-            txnCtx.submitChange(jCompChange);
-
-            auto jTfChange = txnCtx.initChange<ECS::Comps::Transform>(
-                jointId, ChangeType::create);
-            jTfChange.valPtr = &jointTf;
-            txnCtx.submitChange(jTfChange);
-
             auto cIdChange =
                 txnCtx.initChange<ECS::Comps::Id>(connId, ChangeType::create);
             cIdChange.valPtr = reg.try_get<ECS::Comps::Id>(connEnt);
@@ -1019,30 +844,8 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
             txnCtx.submitChange(hostChange);
         }
 
-        // Attach branch connection to destination input port.
-        const bool hadConns = reg.all_of<ECS::Comps::PortConnections>(endEnt);
-        if (!hadConns) {
-            auto &pc = reg.emplace<ECS::Comps::PortConnections>(endEnt);
-            pc.connections.insert(connId);
-            if (txn) {
-                auto change = txnCtx.initChange<ECS::Comps::PortConnections>(
-                    inputPortId, ChangeType::create);
-                change.valPtr = &pc;
-                txnCtx.submitChange(change);
-            }
-        } else {
-            TxnChange change;
-            if (txn) {
-                change = txnCtx.initChange<ECS::Comps::PortConnections>(
-                    inputPortId, ChangeType::update);
-            }
-            auto &pc = reg.get<ECS::Comps::PortConnections>(endEnt);
-            pc.connections.insert(connId);
-            if (txn) {
-                change.valPtr = &pc;
-                txnCtx.submitChange(change);
-            }
-        }
+        attachConnToPort(
+            reg, endEnt, inputPortId, connId, txn ? &txnCtx : nullptr);
 
         if (txn) {
             txn->end(txnCtx);
@@ -1100,320 +903,6 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
         return dependents;
     }
 
-    void computeWireRoute(const WireRouteInput &input,
-                          std::vector<glm::vec2> &outPoints) {
-        outPoints.clear();
-        const glm::vec2 start = input.startPos;
-        const glm::vec2 end = input.endPos;
-
-        if (input.mode == ECS::Comps::WireRouteMode::bezier) {
-            const float dx = std::abs(end.x - start.x);
-            const float handle = std::clamp(dx * 0.5f, 40.f, 180.f);
-            outPoints.reserve(4);
-            outPoints.push_back(start);
-            outPoints.push_back({start.x + handle, start.y});
-            outPoints.push_back({end.x - handle, end.y});
-            outPoints.push_back(end);
-            return;
-        }
-
-        if (input.hasCustomSegments && !input.segments.empty()) {
-            evaluateCustomSegments(start, end, input.segments, outPoints);
-            return;
-        }
-
-        // Default auto-routed orthogonal Manhattan wire:
-        // Forward case: clean 3-segment Z-route through midpoint X.
-        if (end.x >= start.x + (kWireStubLength * 2.f)) {
-            outPoints.reserve(4);
-            pushUniquePoint(outPoints, start);
-            if (std::abs(start.y - end.y) >= kStraightEps) {
-                const float midX = (start.x + end.x) * 0.5f;
-                pushUniquePoint(outPoints, {midX, start.y});
-                pushUniquePoint(outPoints, {midX, end.y});
-            }
-            pushUniquePoint(outPoints, end);
-            simplifyCollinear(outPoints);
-            return;
-        }
-
-        // Backward case: exit right, loop cleanly above or below gate bounds,
-        // then enter left into the target input port.
-        float exitX = start.x + kWireStubLength;
-        float enterX = end.x - kWireStubLength;
-        if (input.hasStartBounds) {
-            exitX = std::max(exitX,
-                             input.startParentPos.x +
-                                 (input.startParentSize.x * 0.5f) +
-                                 kGateLoopMargin);
-        }
-        if (input.hasEndBounds) {
-            enterX = std::min(enterX,
-                              input.endParentPos.x -
-                                  (input.endParentSize.x * 0.5f) -
-                                  kGateLoopMargin);
-        }
-
-        float topCorridorY = std::min(start.y, end.y) - kGateLoopMargin * 2.f;
-        float bottomCorridorY =
-            std::max(start.y, end.y) + kGateLoopMargin * 2.f;
-
-        if (input.hasStartBounds) {
-            topCorridorY = std::min(topCorridorY,
-                                    input.startParentPos.y -
-                                        (input.startParentSize.y * 0.5f) -
-                                        kGateLoopMargin);
-            bottomCorridorY = std::max(bottomCorridorY,
-                                       input.startParentPos.y +
-                                           (input.startParentSize.y * 0.5f) +
-                                           kGateLoopMargin);
-        }
-        if (input.hasEndBounds) {
-            topCorridorY = std::min(topCorridorY,
-                                    input.endParentPos.y -
-                                        (input.endParentSize.y * 0.5f) -
-                                        kGateLoopMargin);
-            bottomCorridorY = std::max(bottomCorridorY,
-                                       input.endParentPos.y +
-                                           (input.endParentSize.y * 0.5f) +
-                                           kGateLoopMargin);
-        }
-
-        // Choose whichever corridor minimizes vertical travel distance.
-        const float topCost =
-            std::abs(start.y - topCorridorY) + std::abs(end.y - topCorridorY);
-        const float bottomCost = std::abs(start.y - bottomCorridorY) +
-                                 std::abs(end.y - bottomCorridorY);
-        const float corridorY =
-            topCost <= bottomCost ? topCorridorY : bottomCorridorY;
-
-        outPoints.reserve(6);
-        pushUniquePoint(outPoints, start);
-        pushUniquePoint(outPoints, {exitX, start.y});
-        pushUniquePoint(outPoints, {exitX, corridorY});
-        pushUniquePoint(outPoints, {enterX, corridorY});
-        pushUniquePoint(outPoints, {enterX, end.y});
-        pushUniquePoint(outPoints, end);
-        simplifyCollinear(outPoints);
-    }
-
-    bool getWireSegmentOrientation(const std::vector<glm::vec2> &points,
-                                   ECS::Comps::WireRouteMode mode,
-                                   uint32_t segIdx,
-                                   bool &outIsVertical) {
-        if (mode != ECS::Comps::WireRouteMode::orthogonal ||
-            points.size() < 2) {
-            return false;
-        }
-        const size_t segCount = points.size() - 1;
-        if (segIdx >= segCount) {
-            return false;
-        }
-
-        const glm::vec2 &a = points[segIdx];
-        const glm::vec2 &b = points[segIdx + 1];
-        const float dx = std::abs(b.x - a.x);
-        const float dy = std::abs(b.y - a.y);
-        if (dx < 1e-4f && dy < 1e-4f) {
-            // Degenerate zero-length segment: infer from neighbor if available.
-            if (segIdx > 0) {
-                const glm::vec2 &prev = points[segIdx - 1];
-                const bool prevVert =
-                    std::abs(a.x - prev.x) < std::abs(a.y - prev.y);
-                outIsVertical = !prevVert;
-                return true;
-            }
-            if (segIdx + 2 < points.size()) {
-                const glm::vec2 &next = points[segIdx + 2];
-                const bool nextVert =
-                    std::abs(next.x - b.x) < std::abs(next.y - b.y);
-                outIsVertical = !nextVert;
-                return true;
-            }
-            outIsVertical = false;
-            return true;
-        }
-        outIsVertical = dy > dx;
-        return true;
-    }
-
-    WireSegmentDragPrep
-    prepareWireSegmentDrag(ECS::Comps::Connection &conn,
-                           const std::vector<glm::vec2> &currentPoints,
-                           uint32_t segIdx,
-                           bool startIsJoint) {
-        WireSegmentDragPrep prep{};
-        if (conn.routeMode != ECS::Comps::WireRouteMode::orthogonal ||
-            currentPoints.size() < 2) {
-            return prep;
-        }
-
-        using Ori = ECS::Comps::WireSegOrientation;
-
-        if (!conn.hasCustomSegments || conn.segments.empty()) {
-            if (currentPoints.size() == 2) {
-                // Straight 2-point wire: immediately materialize into a clean
-                // U-detour keeping port stubs intact on both ends.
-                const glm::vec2 d = currentPoints[1] - currentPoints[0];
-                const bool isHoriz = std::abs(d.x) >= std::abs(d.y);
-                const float len = isHoriz ? d.x : d.y;
-                const Ori ori = isHoriz ? Ori::horizontal : Ori::vertical;
-                const Ori opp = oppositeOrientation(ori);
-
-                if (std::abs(len) >= kMinStraightSplitLen) {
-                    const float sign = len >= 0.f ? 1.f : -1.f;
-                    const float stub =
-                        sign * std::clamp(std::abs(len) * 0.25f, 16.f, 28.f);
-                    conn.segments = {
-                        {ori, stub},
-                        {opp, 0.f},
-                        {ori, len - (2.f * stub)},
-                        {opp, 0.f},
-                    };
-                    conn.hasCustomSegments = true;
-                    prep.activeSegIdx = 2;
-                    prep.isVerticalSeg = (ori == Ori::vertical);
-                    prep.insertedAtFront = 2;
-                    prep.valid = true;
-                    return prep;
-                }
-
-                conn.segments = {
-                    {opp, 0.f},
-                    {ori, len},
-                };
-                conn.hasCustomSegments = true;
-                prep.activeSegIdx = 1;
-                prep.isVerticalSeg = (ori == Ori::vertical);
-                prep.insertedAtFront = 1;
-                prep.valid = true;
-                return prep;
-            }
-
-            const size_t k = currentPoints.size() - 2;
-            conn.segments.clear();
-            conn.segments.reserve(k);
-            for (size_t i = 0; i < k; ++i) {
-                const glm::vec2 d = currentPoints[i + 1] - currentPoints[i];
-                Ori ori;
-                if (i == 0) {
-                    ori = std::abs(d.x) >= std::abs(d.y) ? Ori::horizontal
-                                                         : Ori::vertical;
-                } else {
-                    ori = oppositeOrientation(conn.segments.back().orientation);
-                }
-                const float delta = (ori == Ori::horizontal) ? d.x : d.y;
-                conn.segments.push_back({ori, delta});
-            }
-            conn.hasCustomSegments = true;
-        }
-
-        const size_t k = conn.segments.size();
-        if (segIdx > k) {
-            return prep;
-        }
-
-        if (segIdx == 0) {
-            const Ori ori0 = conn.segments[0].orientation;
-            const Ori opp0 = oppositeOrientation(ori0);
-            const glm::vec2 &p0 = currentPoints[0];
-            const glm::vec2 &p1 = currentPoints[1];
-            const float len0 =
-                (ori0 == Ori::horizontal) ? (p1.x - p0.x) : (p1.y - p0.y);
-
-            if (!startIsJoint && std::abs(len0) >= kMinSplitSegLen) {
-                const float sign = len0 >= 0.f ? 1.f : -1.f;
-                const float stub =
-                    sign * std::clamp(std::abs(len0) * 0.3f, 18.f, 28.f);
-                conn.segments.insert(conn.segments.begin(),
-                                     {{ori0, stub}, {opp0, 0.f}});
-                if (conn.segments.size() > 3) {
-                    conn.segments[2].delta -= stub;
-                }
-                prep.activeSegIdx = 2;
-                prep.isVerticalSeg = (ori0 == Ori::vertical);
-                prep.insertedAtFront = 2;
-                prep.valid = true;
-                return prep;
-            }
-
-            conn.segments.insert(conn.segments.begin(), {opp0, 0.f});
-            prep.activeSegIdx = 1;
-            prep.isVerticalSeg = (ori0 == Ori::vertical);
-            prep.insertedAtFront = 1;
-            prep.valid = true;
-            return prep;
-        }
-
-        if (segIdx == k) {
-            const Ori oppTail = conn.segments[k - 1].orientation;
-            const Ori oriTail = oppositeOrientation(oppTail);
-            if (currentPoints.size() < k + 2) {
-                return prep;
-            }
-
-            const glm::vec2 &prevPt = currentPoints[k - 1];
-            const glm::vec2 &tailStart = currentPoints[k];
-            const glm::vec2 &tailEnd = currentPoints[k + 1];
-
-            // Materialize the previously auto-closed segment before appending.
-            conn.segments[k - 1].delta =
-                (oppTail == Ori::horizontal) ? (tailStart.x - prevPt.x)
-                                             : (tailStart.y - prevPt.y);
-
-            const float tailLen =
-                (oriTail == Ori::horizontal) ? (tailEnd.x - tailStart.x)
-                                             : (tailEnd.y - tailStart.y);
-
-            if (std::abs(tailLen) >= kMinSplitSegLen) {
-                const float sign = tailLen >= 0.f ? 1.f : -1.f;
-                const float stub =
-                    sign * std::clamp(std::abs(tailLen) * 0.3f, 18.f, 28.f);
-                conn.segments.push_back({oriTail, tailLen - stub});
-                conn.segments.push_back({oppTail, 0.f});
-            } else {
-                conn.segments.push_back({oriTail, tailLen});
-            }
-
-            prep.activeSegIdx = static_cast<uint32_t>(k);
-            prep.isVerticalSeg = (oriTail == Ori::vertical);
-            prep.insertedAtFront = 0;
-            prep.valid = true;
-            return prep;
-        }
-
-        // Interior segment: 0 < segIdx < k.
-        prep.activeSegIdx = segIdx;
-        prep.isVerticalSeg = (conn.segments[segIdx].orientation == Ori::vertical);
-        prep.insertedAtFront = 0;
-        prep.valid = true;
-        return prep;
-    }
-
-    void applyWireSegmentDragDelta(ECS::Comps::Connection &conn,
-                                   uint32_t activeSegIdx,
-                                   float axisDelta,
-                                   float initialPrevDelta,
-                                   float initialNextDelta,
-                                   bool hasNextCompensate) {
-        if (activeSegIdx == 0 || activeSegIdx > conn.segments.size()) {
-            return;
-        }
-
-        float newPrev = initialPrevDelta + axisDelta;
-        if (std::abs(newPrev) < kSnapZeroEps) {
-            newPrev = 0.f;
-        }
-        const float appliedDelta = newPrev - initialPrevDelta;
-        conn.segments[activeSegIdx - 1].delta = newPrev;
-
-        if (hasNextCompensate &&
-            static_cast<size_t>(activeSegIdx + 1) + 1 < conn.segments.size()) {
-            conn.segments[activeSegIdx + 1].delta =
-                initialNextDelta - appliedDelta;
-        }
-    }
-
     void reprojectConnectionJoints(
         ISceneState &state,
         entt::registry &reg,
@@ -1467,88 +956,5 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
                 txnCtx->submitChange(change);
             }
         }
-    }
-
-    void drawWirePath(const std::shared_ptr<Renderer::IRenderer2D> &r,
-                      const std::vector<glm::vec2> &points,
-                      ECS::Comps::WireRouteMode mode,
-                      const Renderer::Color &color,
-                      float thickness,
-                      float zIndex,
-                      PickingId pickingId,
-                      int32_t hoveredSegIdx,
-                      bool drawGlow) {
-        if (!r || points.size() < 2) {
-            return;
-        }
-
-        if (drawGlow) {
-            Renderer::PathProps glowProps;
-            glowProps.strokeColor = color.withAlpha(0.22f);
-            glowProps.strokeSize = thickness + 4.0f;
-            glowProps.jointRadius =
-                mode == ECS::Comps::WireRouteMode::orthogonal ? kJointRadius
-                                                              : 0.f;
-            glowProps.renderFill = false;
-            glowProps.closePath = false;
-            glowProps.zIndex = zIndex - 0.01f;
-            glowProps.id = PickingId::invalid();
-            glowProps.writePicking = false;
-            glowProps.lineCap = Renderer::PathLineCap::Round;
-            glowProps.lineJoin = Renderer::PathLineJoin::Round;
-
-            r->beginPath(glowProps);
-            r->pathMoveTo(points.front());
-            if (mode == ECS::Comps::WireRouteMode::bezier &&
-                points.size() == 4) {
-                r->pathCubicTo(points[1],
-                               points[2],
-                               points[3],
-                               glowProps.strokeSize,
-                               PickingId::invalid());
-            } else {
-                for (size_t i = 1; i < points.size(); ++i) {
-                    r->pathLineTo(points[i],
-                                  glowProps.strokeSize,
-                                  PickingId::invalid());
-                }
-            }
-            r->endPath();
-        }
-
-        Renderer::PathProps pathProps;
-        pathProps.strokeColor = color;
-        pathProps.strokeSize = thickness;
-        pathProps.jointRadius =
-            mode == ECS::Comps::WireRouteMode::orthogonal ? kJointRadius : 0.f;
-        pathProps.renderFill = false;
-        pathProps.closePath = false;
-        pathProps.zIndex = zIndex;
-        pathProps.id = pickingId;
-        pathProps.writePicking = pickingId.isValid();
-        pathProps.lineCap = Renderer::PathLineCap::Round;
-        pathProps.lineJoin = Renderer::PathLineJoin::Round;
-
-        r->beginPath(pathProps);
-        r->pathMoveTo(points.front());
-
-        if (mode == ECS::Comps::WireRouteMode::bezier && points.size() == 4) {
-            r->pathCubicTo(points[1], points[2], points[3], thickness, pickingId);
-        } else {
-            for (size_t i = 1; i < points.size(); ++i) {
-                const uint32_t segIdx = static_cast<uint32_t>(i - 1);
-                PickingId segPick = pickingId;
-                if (pickingId.isValid()) {
-                    segPick.info = segIdx;
-                }
-                const float segWidth =
-                    hoveredSegIdx == static_cast<int32_t>(segIdx)
-                        ? thickness + 1.3f
-                        : thickness;
-                r->pathLineTo(points[i], segWidth, segPick);
-            }
-        }
-
-        r->endPath();
     }
 } // namespace Bess::Core::Canvas::ConnectionsV2

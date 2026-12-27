@@ -101,18 +101,18 @@ namespace Bess::SimEngine {
 
         // Remove stale entries no longer requested while retaining vector
         // capacity for active components.
-        std::unordered_set<UUID> activeIds;
-        activeIds.reserve(componentIds.size());
+        m_snapshotActiveIdsScratch.clear();
+        m_snapshotActiveIdsScratch.reserve(componentIds.size());
         for (const auto &id : componentIds) {
             if (id != UUID::null) {
-                activeIds.insert(id);
+                m_snapshotActiveIdsScratch.insert(id);
             }
         }
-        std::erase_if(out, [&activeIds](const auto &entry) {
-            return !activeIds.contains(entry.first);
+        std::erase_if(out, [this](const auto &entry) {
+            return !m_snapshotActiveIdsScratch.contains(entry.first);
         });
 
-        for (const auto &id : activeIds) {
+        for (const auto &id : m_snapshotActiveIdsScratch) {
             bool found = false;
             for (const auto &driver : m_simDrivers) {
                 if (driver->hasComponent(id)) {
