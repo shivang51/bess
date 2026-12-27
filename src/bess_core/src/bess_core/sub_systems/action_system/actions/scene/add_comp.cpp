@@ -139,9 +139,10 @@ namespace Bess::Core::ActionSystem::Actions {
             simHwd.def = compDef;
 
             const auto &compStyles = ::Bess::Canvas::Styles::componentStyles;
-            const float startY = (-compTransform.scale.y / 2.f) +
-                                 compStyles.headerHeight +
-                                 compStyles.rowMargin + compStyles.rowGap;
+            const float startY =
+                (-compTransform.scale.y * 0.5f) + compStyles.headerHeight +
+                compStyles.paddingY +
+                (::Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE * 0.5f);
             const float startXOffset =
                 (compTransform.scale.x / 2.f) -
                 (compStyles.paddingX + compStyles.slotRadius);

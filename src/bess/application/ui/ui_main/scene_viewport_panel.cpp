@@ -811,11 +811,48 @@ namespace Bess::UI {
     }
 
     void SceneViewportPanel::focusCameraOnSelected() {
-        if (!m_attachedScene || !m_camera) {
+        if (!m_camera) {
             return;
         }
 
-        m_attachedScene->focusCameraOnSelected(m_camera);
+        if (m_attachedSceneV2 && m_attachedSceneV2->getSceneState()) {
+            auto &reg = m_attachedSceneV2->getSceneState()->getRegistry();
+            glm::vec2 sumPos{0.f};
+            size_t count = 0;
+
+            auto tfView =
+                reg.view<Core::Canvas::ECS::Comps::Selected,
+                         Core::Canvas::ECS::Comps::Transform>();
+            for (const auto ent : tfView) {
+                const auto &tf =
+                    tfView.get<Core::Canvas::ECS::Comps::Transform>(ent);
+                sumPos += glm::vec2(tf.position.x, tf.position.y);
+                ++count;
+            }
+
+            if (count == 0) {
+                auto connView =
+                    reg.view<Core::Canvas::ECS::Comps::Selected,
+                             Core::Canvas::ECS::Comps::ConnectionRouteCache>();
+                for (const auto ent : connView) {
+                    const auto &cache = connView.get<
+                        Core::Canvas::ECS::Comps::ConnectionRouteCache>(ent);
+                    if (!cache.points.empty()) {
+                        sumPos += cache.points[cache.points.size() / 2];
+                        ++count;
+                    }
+                }
+            }
+
+            if (count > 0) {
+                m_camera->focusAtPoint(sumPos / static_cast<float>(count));
+                return;
+            }
+        }
+
+        if (m_attachedScene) {
+            m_attachedScene->focusCameraOnSelected(m_camera);
+        }
     }
 
     std::shared_ptr<Camera> SceneViewportPanel::getCamera() const {

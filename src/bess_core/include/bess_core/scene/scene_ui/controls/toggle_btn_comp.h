@@ -5,6 +5,7 @@
 #include "bess_core/scene/scene_ui/ui_scene_component.h"
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace Bess::Canvas::UI {
@@ -25,6 +26,10 @@ namespace Bess::Canvas::UI {
         MAKE_GETTER_SETTER_WC(glm::vec2, TrackSize, m_trackSize, makeUIDirty)
         MAKE_GETTER_SETTER_WC(glm::vec2, ThumbSize, m_thumbSize, makeUIDirty)
         MAKE_GETTER_SETTER(ToggleBtnCallback, Callback, m_callback)
+
+        void setCustomTrackColors(const Color &onColor, const Color &offColor);
+        void setCustomThumbColors(const Color &onColor, const Color &offColor);
+        void clearCustomColors();
 
         static std::shared_ptr<ToggleBtnComp> create(const CompConfig &config);
         static std::shared_ptr<ToggleBtnComp>
@@ -53,5 +58,9 @@ namespace Bess::Canvas::UI {
         Color m_trackOnColor;
         Color m_thumbOffColor;
         Color m_thumbOnColor;
+        std::optional<Color> m_customTrackOnColor;
+        std::optional<Color> m_customTrackOffColor;
+        std::optional<Color> m_customThumbOnColor;
+        std::optional<Color> m_customThumbOffColor;
     };
 } // namespace Bess::Canvas::UI

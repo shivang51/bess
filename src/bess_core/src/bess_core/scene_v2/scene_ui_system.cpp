@@ -80,8 +80,9 @@ namespace Bess::Core::Canvas {
 
             const float edgeOffset =
                 (tf->scale.x * 0.5f) - (styles.paddingX + styles.slotRadius);
-            const float startY = (-tf->scale.y * 0.5f) + styles.headerHeight +
-                                 styles.rowMargin + styles.rowGap;
+            const float startY =
+                (-tf->scale.y * 0.5f) + styles.headerHeight + styles.paddingY +
+                (::Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE * 0.5f);
 
             for (const UUID &childId : children->children) {
                 const entt::entity cEnt = sceneState.findEntity(childId);

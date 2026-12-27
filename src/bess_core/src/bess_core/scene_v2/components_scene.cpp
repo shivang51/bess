@@ -185,6 +185,15 @@ namespace Bess::Core::Canvas {
             }
         }
 
+        Renderer::Color mixColor(const Renderer::Color &a,
+                                 const Renderer::Color &b,
+                                 float t) {
+            return Renderer::Color(a.r + ((b.r - a.r) * t),
+                                   a.g + ((b.g - a.g) * t),
+                                   a.b + ((b.b - a.b) * t),
+                                   a.a + ((b.a - a.a) * t));
+        }
+
         void drawPortProbe(entt::registry &reg,
                            const ISceneState &sceneState,
                            entt::entity entity,
@@ -210,6 +219,23 @@ namespace Bess::Core::Canvas {
             const auto *stateCache =
                 isAttached ? reg.try_get<ECS::Comps::PortStateCache>(portEnt)
                            : nullptr;
+            const bool isDigital =
+                isAttached && stateCache &&
+                stateCache->state.signalKind ==
+                    ::Bess::SimEngine::SignalKind::digital;
+            const bool isHigh =
+                isDigital && stateCache->state.getLogicState() ==
+                                 ::Bess::SimEngine::LogicState::high;
+            const bool isLow =
+                isDigital && stateCache->state.getLogicState() ==
+                                 ::Bess::SimEngine::LogicState::low;
+            const bool isHighZ =
+                isDigital && stateCache->state.getLogicState() ==
+                                 ::Bess::SimEngine::LogicState::high_z;
+            const bool isUnknown =
+                isDigital && stateCache->state.getLogicState() ==
+                                 ::Bess::SimEngine::LogicState::unknown;
+
             const std::string badgeText =
                 isAttached ? (stateCache
                                   ? formatPortStateBadge(stateCache->state)
@@ -226,10 +252,10 @@ namespace Bess::Core::Canvas {
             const glm::vec2 badgeSize = view.renderer->measureText(
                 badgeText, {.fontSize = kBadgeFontSize});
 
-            const float badgeWidth = std::max(18.f, badgeSize.x + 8.f);
-            const float pillHeight = 24.f;
+            const float badgeWidth = std::max(20.f, badgeSize.x + 10.f);
+            const float pillHeight = 26.f;
             const float pillWidth =
-                std::max(64.f, 14.f + nameSize.x + 8.f + badgeWidth + 8.f);
+                std::max(84.f, 26.f + nameSize.x + 8.f + badgeWidth + 6.f);
 
             auto &mutableTf = reg.get<ECS::Comps::Transform>(entity);
             mutableTf.scale = {pillWidth, pillHeight};
@@ -250,15 +276,25 @@ namespace Bess::Core::Canvas {
                 hoveredComp &&
                 hoveredComp->pickingInfo == ECS::PickingTags::kProbeAnchorInfo;
 
+            Renderer::Color cardBorderColor =
+                ViewportTheme::colors.componentBorder;
+            float cardBorderThickness = 1.1f;
+            if (isSelected) {
+                cardBorderColor = ViewportTheme::colors.selectedComp;
+                cardBorderThickness = 1.6f;
+            } else if (isHigh) {
+                cardBorderColor = ViewportTheme::colors.stateHigh.withAlpha(0.80f);
+                cardBorderThickness = 1.2f;
+            }
+
             Core::Renderer::QuadProps cardProps;
             cardProps.position = {pos.x, pos.y};
             cardProps.size = {pillWidth, pillHeight};
             cardProps.zIndex = pos.z;
             cardProps.color = ViewportTheme::colors.componentBG;
-            cardProps.borderColor =
-                isSelected ? ViewportTheme::colors.selectedComp : accentColor;
-            cardProps.thickness = glm::vec4(isSelected ? 1.6f : 1.2f);
-            cardProps.radius = glm::vec4(5.f);
+            cardProps.borderColor = cardBorderColor;
+            cardProps.thickness = glm::vec4(cardBorderThickness);
+            cardProps.radius = glm::vec4(6.f);
             cardProps.renderPass = Core::Renderer::QuadRenderPass::Transparent;
             cardProps.id = bodyPickId;
             view.renderer->drawQuad(cardProps);
@@ -266,17 +302,45 @@ namespace Bess::Core::Canvas {
             const float leftEdge = pos.x - (pillWidth * 0.5f);
             const float rightEdge = pos.x + (pillWidth * 0.5f);
 
+            // Subtle divider separating the attach socket from the label.
+            Core::Renderer::QuadProps sepProps;
+            sepProps.position = {leftEdge + 20.f, pos.y};
+            sepProps.size = {1.f, 13.f};
+            sepProps.zIndex = pos.z + 0.01f;
+            sepProps.color = ViewportTheme::colors.componentBorder.withAlpha(0.45f);
+            sepProps.renderPass = Core::Renderer::QuadRenderPass::Transparent;
+            sepProps.id = PickingId::invalid();
+            sepProps.writePicking = false;
+            view.renderer->drawQuad(sepProps);
+
             const float nameOffY = view.renderer->textCenterOffsetY(
                 name, {.fontSize = kNameFontSize});
             view.renderer->drawFont(
                 name,
                 {
-                    .position = {leftEdge + 12.f, pos.y + nameOffY},
+                    .position = {leftEdge + 26.f, pos.y + nameOffY},
                     .fontSize = kNameFontSize,
                     .color = ViewportTheme::colors.text,
                     .zIndex = pos.z + 0.01f,
                     .id = bodyPickId,
                 });
+
+            Renderer::Color badgeFill = ViewportTheme::colors.background;
+            Renderer::Color badgeBorder = ViewportTheme::colors.componentBorder;
+            Renderer::Color badgeTextColor = ViewportTheme::colors.text;
+            if (!isAttached) {
+                badgeBorder =
+                    ViewportTheme::colors.componentBorder.withAlpha(0.60f);
+                badgeTextColor = ViewportTheme::colors.text.withAlpha(0.55f);
+            } else if (isHigh) {
+                badgeFill = ViewportTheme::colors.stateHigh;
+                badgeBorder = ViewportTheme::colors.stateHigh;
+                badgeTextColor = ViewportTheme::colors.background;
+            } else if (isHighZ || isUnknown) {
+                badgeFill = accentColor.withAlpha(0.24f);
+                badgeBorder = accentColor;
+                badgeTextColor = ViewportTheme::colors.text;
+            }
 
             const glm::vec2 badgeCenter{rightEdge - 6.f - (badgeWidth * 0.5f),
                                         pos.y};
@@ -284,9 +348,8 @@ namespace Bess::Core::Canvas {
             badgeProps.position = badgeCenter;
             badgeProps.size = {badgeWidth, 16.f};
             badgeProps.zIndex = pos.z + 0.01f;
-            badgeProps.color = isAttached ? accentColor.withAlpha(0.24f)
-                                          : ViewportTheme::colors.background;
-            badgeProps.borderColor = accentColor;
+            badgeProps.color = badgeFill;
+            badgeProps.borderColor = badgeBorder;
             badgeProps.thickness = glm::vec4(1.f);
             badgeProps.radius = glm::vec4(4.f);
             badgeProps.renderPass = Core::Renderer::QuadRenderPass::Transparent;
@@ -302,23 +365,37 @@ namespace Bess::Core::Canvas {
                     .position = {badgeCenter.x - (badgeSize.x * 0.5f),
                                  badgeCenter.y + badgeOffY},
                     .fontSize = kBadgeFontSize,
-                    .color = isAttached ? accentColor
-                                        : ViewportTheme::colors.text,
+                    .color = badgeTextColor,
                     .zIndex = pos.z + 0.02f,
                     .id = bodyPickId,
                 });
 
-            // Left-edge attach anchor ring so users can drag directly from a
-            // probe to any port.
-            const glm::vec2 anchorPos{leftEdge, pos.y};
+            // Inset left attach socket styled like a regular port so users can
+            // drag directly from the probe to any port.
+            const glm::vec2 anchorPos{leftEdge + 11.f, pos.y};
             const float anchorZ = pos.z + 0.50f;
-            const float anchorRadius = anchorHovered ? 5.2f : 4.2f;
+            const float anchorRadius = anchorHovered ? 4.8f : 4.0f;
+
+            Renderer::Color socketColor = ViewportTheme::colors.componentBorder;
+            if (isAttached) {
+                if (isHigh) {
+                    socketColor = ViewportTheme::colors.stateHigh;
+                } else if (isHighZ || isUnknown) {
+                    socketColor = accentColor;
+                } else if (isLow) {
+                    socketColor = mixColor(ViewportTheme::colors.componentBorder,
+                                           ViewportTheme::colors.stateHigh,
+                                           0.45f);
+                } else {
+                    socketColor = accentColor;
+                }
+            }
 
             Core::Renderer::CircleProps hitProps;
             hitProps.position = anchorPos;
-            hitProps.radius = anchorRadius + 1.5f;
+            hitProps.radius = anchorRadius + 2.0f;
             hitProps.thickness = 0.f;
-            hitProps.color = accentColor.withAlpha(0.f);
+            hitProps.color = socketColor.withAlpha(0.f);
             hitProps.zIndex = anchorZ;
             hitProps.id = anchorPickId;
             view.renderer->drawCircle(hitProps);
@@ -326,9 +403,9 @@ namespace Bess::Core::Canvas {
             Core::Renderer::CircleProps ringProps;
             ringProps.position = anchorPos;
             ringProps.radius = anchorRadius;
-            ringProps.thickness = 1.4f;
+            ringProps.thickness = 1.3f;
             ringProps.color = anchorHovered ? ViewportTheme::colors.selectedComp
-                                            : accentColor;
+                                            : socketColor;
             ringProps.zIndex = anchorZ;
             ringProps.id = anchorPickId;
             view.renderer->drawCircle(ringProps);
@@ -336,12 +413,24 @@ namespace Bess::Core::Canvas {
             if (isAttached) {
                 Core::Renderer::CircleProps dotProps;
                 dotProps.position = anchorPos;
-                dotProps.radius = 2.0f;
+                dotProps.radius = 1.9f;
                 dotProps.thickness = 0.f;
-                dotProps.color = accentColor;
+                dotProps.color = socketColor;
                 dotProps.zIndex = anchorZ + 0.005f;
                 dotProps.id = anchorPickId;
                 view.renderer->drawCircle(dotProps);
+
+                Renderer::Color leaderColor = ViewportTheme::colors.wire;
+                if (isHigh) {
+                    leaderColor = ViewportTheme::colors.stateHigh.withAlpha(0.85f);
+                } else if (isLow) {
+                    leaderColor = mixColor(ViewportTheme::colors.componentBorder,
+                                           ViewportTheme::colors.stateHigh,
+                                           0.35f)
+                                      .withAlpha(0.80f);
+                } else if (isHighZ || isUnknown) {
+                    leaderColor = accentColor.withAlpha(0.85f);
+                }
 
                 const glm::vec3 targetPos3 = ConnectionsV2::getEntityWorldPos(
                     sceneState, reg, portEnt);
@@ -355,8 +444,8 @@ namespace Bess::Core::Canvas {
                     view.renderer,
                     leaderPts,
                     ECS::Comps::WireRouteMode::bezier,
-                    accentColor,
-                    1.6f,
+                    leaderColor,
+                    1.5f,
                     -0.46f,
                     PickingId::invalid());
             }
@@ -697,7 +786,13 @@ namespace Bess::Core::Canvas {
                 reg.try_get<ECS::Comps::SimEngineHandle>(entity)) {
             const auto pickingId = PickingId{.runtimeId = (uint32_t)entity};
             const auto pos = transform.position + parentPos;
-            paintNodeBg(pickingId, pos, transform.scale, view, isSelected);
+            const Renderer::Color headerColor =
+                handle->def
+                    ? ViewportTheme::getCompHeaderColor(
+                          handle->def->getGroupName())
+                    : Core::Renderer::Colors::gold;
+            paintNodeBg(
+                pickingId, pos, transform.scale, view, isSelected, headerColor);
 
             const auto &label = reg.get<ECS::Comps::Label>(entity);
             const auto labelPos =
@@ -779,7 +874,8 @@ namespace Bess::Core::Canvas {
                                       const glm::vec3 &pos,
                                       const glm::vec2 &size,
                                       View2D &view,
-                                      bool isSelected) {
+                                      bool isSelected,
+                                      const Renderer::Color &headerColor) {
         Core::Renderer::QuadProps quadProps;
         quadProps.position = pos;
         quadProps.size = size;
@@ -811,7 +907,7 @@ namespace Bess::Core::Canvas {
                             .x, // border size
                         ::Bess::Canvas::Styles::componentStyles.borderSize.y,
                     },
-                    Core::Renderer::Colors::gold,
+                    headerColor,
                     borderColor,
                     glm::vec4(
                         headerRatio, (int)ViewportTheme::isDark, 0.f, 0.f),

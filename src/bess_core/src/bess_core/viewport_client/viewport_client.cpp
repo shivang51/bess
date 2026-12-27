@@ -1444,7 +1444,7 @@ namespace Bess::Core {
             connCtx.startCompId = probeAttach->probeId;
             connCtx.isStartOutput = false;
             ctx.viewportCtx->drawMode = Viewport::ViewportDrawMode::connection;
-            connCtx.startWorldPos = {tf.position.x - (tf.scale.x * 0.5f),
+            connCtx.startWorldPos = {tf.position.x - (tf.scale.x * 0.5f) + 11.f,
                                      tf.position.y};
             connCtx.startParentPos = {0.f, 0.f};
             connCtx.startParentSize = {0.f, 0.f};
@@ -1663,8 +1663,9 @@ namespace Bess::Core {
                            Canvas::ECS::Comps::Transform>(hoverProbeEnt)) {
                 const auto &tf =
                     reg.get<Canvas::ECS::Comps::Transform>(hoverProbeEnt);
-                connCtx.endWorldPos = {tf.position.x - (tf.scale.x * 0.5f),
-                                       tf.position.y};
+                connCtx.endWorldPos = {
+                    tf.position.x - (tf.scale.x * 0.5f) + 11.f,
+                    tf.position.y};
                 connCtx.hasHoverTarget = true;
                 connCtx.canConnectTarget = true;
                 ctx.viewportCtx->inputCtx.requestCursor(

@@ -1,167 +1,101 @@
 #include "ui/ui_main/project_explorer.h"
 #include "bess_core/g_app_context.h"
-#include "bess_core/settings/viewport_theme.h"
-#include "common/bess_uuid.h"
+#include "bess_core/project_session/project_session.h"
+#include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/scene_v2/scene_driver.h"
+#include "bess_core/sub_systems/action_system/action_sub_system.h"
+#include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/helpers.h"
 #include "common/logger.h"
-#include "common/types.h"
-#include "dig_sim_driver.h"
 #include "imgui.h"
 #include "imgui_internal.h"
-#include "pages/main_page/main_page.h"
-#include "pages/main_page/scene_components/group_scene_component.h"
-#include "pages/main_page/scene_components/scene_comp_types.h"
-#include "pages/main_page/scene_components/sim_scene_component.h"
-#include "bess_core/project_session/project_session.h"
-#include "simulation_engine.h"
 #include "ui/icons/CodIcons_Remapped.h"
 #include "ui/icons/FontAwesomeIcons_Remapped.h"
+#include "ui/ui_main/scene_viewport_panel.h"
+#include "ui/ui_main/ui_main.h"
 #include "ui/widgets/m_widgets.h"
-#include <cstdint>
-#include <memory>
-#include <ranges>
+
+#include <algorithm>
+#include <format>
 
 namespace Bess::UI {
     static constexpr auto windowName = Common::Helpers::concat(
         Icons::CodIcons::SYMBOL_CLASS, "  Project Explorer");
 
-    ProjectExplorer::ProjectExplorer() : Panel(std::string(windowName.data())) {
-        m_defaultDock = Dock::left;
-        m_visible = true;
-    }
-
     namespace {
-        bool matchesProjectExplorerIoFilter(const Canvas::SceneComponent *comp,
-                                            bool filterInputs,
-                                            bool filterOutputs) {
-            if (!filterInputs && !filterOutputs) {
-                return true;
+        namespace ECS = Core::Canvas::ECS;
+        namespace Actions = Core::ActionSystem::Actions;
+
+        enum class ExplorerKind : uint8_t {
+            simComp,
+            probe,
+            connection,
+        };
+
+        struct ExplorerRow {
+            UUID id = UUID::null;
+            entt::entity ent = entt::null;
+            ExplorerKind kind = ExplorerKind::simComp;
+            std::string displayLabel;
+            std::string searchText;
+            bool isSelected = false;
+        };
+
+        Core::ActionSystem::ActionExecCtx makeExecCtx(
+            const std::shared_ptr<ProjectSession> &session,
+            Core::Canvas::ISceneState *sceneState,
+            const UUID &sceneId) {
+            Core::ActionSystem::ActionExecCtx ctx;
+            ctx.projCtx.projSession = session;
+            ctx.sceneCtx.state = sceneState;
+            ctx.sceneCtx.sceneId = sceneId;
+            return ctx;
+        }
+
+        const char *resolveSimIcon(const ECS::Comps::SimEngineHandle &handle) {
+            if (!handle.def) {
+                return Icons::FontAwesomeIcons::FA_MICROCHIP;
             }
-
-            const auto simComp =
-                comp ? dynamic_cast<const Canvas::SimulationSceneComponent *>(
-                           comp)
-                     : nullptr;
-            if (!simComp) {
-                return false;
+            switch (handle.def->getBehaviorType()) {
+            case SimEngine::ComponentBehaviorType::input:
+                return Icons::FontAwesomeIcons::FA_TOGGLE_ON;
+            case SimEngine::ComponentBehaviorType::output:
+                return Icons::FontAwesomeIcons::FA_LIGHTBULB;
+            default:
+                return Icons::FontAwesomeIcons::FA_MICROCHIP;
             }
+        }
 
-            const auto simId = simComp->getSimEngineId();
-            if (simId == UUID::null) {
-                return false;
+        std::string formatShortBadge(const SimEngine::PortState &state) {
+            switch (state.signalKind) {
+            case SimEngine::SignalKind::digital:
+                switch (state.getLogicState()) {
+                case SimEngine::LogicState::high:
+                    return "1";
+                case SimEngine::LogicState::low:
+                    return "0";
+                case SimEngine::LogicState::high_z:
+                    return "Z";
+                case SimEngine::LogicState::unknown:
+                    return "X";
+                }
+                return "0";
+            case SimEngine::SignalKind::scalar:
+                return std::format("{:.3g}", state.scalarValue);
+            case SimEngine::SignalKind::string:
+                return state.stringValue.empty() ? "\"\"" : state.stringValue;
+            case SimEngine::SignalKind::vector:
+                return std::format("[{}]", state.vectorValue.size());
+            case SimEngine::SignalKind::none:
+                break;
             }
-
-            auto &appCtx = Bess::GAppContext::getInstance();
-            auto projectCtx = appCtx.getSubSystem<Bess::ProjectSession>();
-            auto &simEngine = projectCtx->sim();
-            if (!simEngine.getComponent<SimEngine::Drivers::SimComponent>(
-                    simId)) {
-                return false;
-            }
-
-            const auto &def = simEngine.getComponentDefinition(simId);
-
-            const auto &definition = std::dynamic_pointer_cast<
-                SimEngine::Drivers::Digital::DigCompDef>(def);
-
-            const auto behaviorType = definition->getBehaviorType();
-            const bool isInput =
-                behaviorType == SimEngine::ComponentBehaviorType::input;
-            const bool isOutput =
-                behaviorType == SimEngine::ComponentBehaviorType::output;
-
-            return (filterInputs && isInput) || (filterOutputs && isOutput);
+            return "--";
         }
     } // namespace
 
-    bool ProjectExplorer::shouldDisplayEntity(const UUID &entityId) const {
-
-        auto driver = GAppContext::getInstance()
-                          .getSubSystem<Bess::ProjectSession>()
-                          ->getSubSystem<SceneDriver>();
-
-        if (driver->getIsPaused()) {
-            return false;
-        }
-
-        auto &sceneState = driver->getActiveScene()->getState();
-        const auto comp = sceneState.getComponentByUuid(entityId);
-        if (!comp) {
-            return false;
-        }
-
-        const bool passesIoFilter = matchesProjectExplorerIoFilter(
-            comp, m_filterInputs, m_filterOutputs);
-
-        bool passesSearch = m_searchQuery.empty();
-        if (!passesSearch) {
-            const auto query = Common::Helpers::toLowerCase(m_searchQuery);
-            const auto name = Common::Helpers::toLowerCase(comp->getName());
-            passesSearch = name.contains(query);
-        }
-
-        if (passesIoFilter && passesSearch) {
-            return true;
-        }
-
-        for (const auto &childId : comp->getChildComponents()) {
-            if (shouldDisplayEntity(childId)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    std::vector<UUID> takeDropIds() {
-        std::vector<UUID> ids;
-        if (ImGui::BeginDragDropTarget()) {
-            if (const ImGuiPayload *payload =
-                    ImGui::AcceptDragDropPayload("TREE_NODE_PAYLOAD")) {
-                const auto dataPtr =
-                    static_cast<const std::uint64_t *>(payload->Data);
-                const auto size = (payload->DataSize / sizeof(uint64_t));
-                ids.reserve(static_cast<std::size_t>(size));
-                for (int i = 0; i < size; ++i) {
-                    ids.emplace_back(dataPtr[i]);
-                }
-            }
-            ImGui::EndDragDropTarget();
-        }
-        return ids;
-    }
-
-    void parentComps(Canvas::SceneState &state,
-                     const std::vector<std::pair<UUID, UUID>> &moves) {
-        if (moves.empty()) {
-            return;
-        }
-
-        auto &session =
-            *GAppContext::getInstance().getSubSystem<ProjectSession>();
-        auto tx = session.tx("Reparent components");
-        for (const auto &[id, parent] : moves) {
-            const auto comp = state.getComponentByUuid(id);
-            if (!comp || comp->getParentComponent() == parent) {
-                continue;
-            }
-            const auto status = tx.parentComp(id, parent, state.getSceneId());
-            if (!status) {
-                tx.cancel();
-                BESS_WARN("Could not prepare component reparent: {}",
-                          status.msg());
-                return;
-            }
-        }
-
-        if (tx.isEmpty()) {
-            tx.cancel();
-            return;
-        }
-        const auto result = tx.commit();
-        if (!result) {
-            BESS_WARN("Could not reparent components: {}", result.status.msg());
-        }
+    ProjectExplorer::ProjectExplorer() : Panel(std::string(windowName.data())) {
+        m_defaultDock = Dock::left;
+        m_visible = true;
     }
 
     void ProjectExplorer::onBeforeDraw() {
@@ -177,15 +111,29 @@ namespace Bess::UI {
             ImGui::GetStyle().Colors[ImGuiCol_TableRowBgAlt];
         const auto &style = ImGui::GetStyle();
 
-        auto driver = GAppContext::getInstance()
-                          .getSubSystem<Bess::ProjectSession>()
-                          ->getSubSystem<SceneDriver>();
-        auto &sceneState = driver->getActiveScene()->getState();
+        auto &appCtx = GAppContext::getInstance();
+        if (!appCtx.hasSubSystem<ProjectSession>()) {
+            ImGui::TextUnformatted("No active session.");
+            return;
+        }
+        auto session = appCtx.getSubSystem<ProjectSession>();
+        auto actionSys =
+            appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
+                ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
+                : nullptr;
+        auto driverV2 = session->hasSubSystem<Core::SceneDriverV2>()
+                            ? session->getSubSystem<Core::SceneDriverV2>()
+                            : nullptr;
+        auto activeScene = driverV2 ? driverV2->getActiveScene() : nullptr;
+        auto sceneState = activeScene ? activeScene->getSceneState() : nullptr;
 
-        const auto size = sceneState.getRootComponents().size();
-        const auto selSize = sceneState.getSelectedComponents().size();
+        if (!activeScene || !sceneState) {
+            ImGui::TextUnformatted("No active scene.");
+            return;
+        }
 
-        m_isMultiSelected = selSize > 1;
+        auto &reg = sceneState->getRegistry();
+        const UUID sceneId = activeScene->getSceneId();
 
         ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x - 34.f);
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 4.f);
@@ -207,11 +155,165 @@ namespace Bess::UI {
                 ImGui::Selectable("Outputs",
                                   &m_filterOutputs,
                                   ImGuiSelectableFlags_DontClosePopups);
+                ImGui::Selectable("Probes",
+                                  &m_filterProbes,
+                                  ImGuiSelectableFlags_DontClosePopups);
+                ImGui::Selectable("Connections",
+                                  &m_filterConnections,
+                                  ImGuiSelectableFlags_DontClosePopups);
                 ImGui::EndMenu();
             }
             ImGui::EndPopup();
         }
         ImGui::PopStyleVar();
+
+        const bool anyTypeFilter = m_filterInputs || m_filterOutputs ||
+                                   m_filterProbes || m_filterConnections;
+        const std::string lowerQuery = Common::Helpers::toLowerCase(m_searchQuery);
+
+        std::vector<ExplorerRow> rows;
+        size_t totalComponents = 0;
+        size_t totalSelected = 0;
+
+        auto rootView =
+            reg.view<ECS::Comps::Id>(entt::exclude<ECS::Comps::Parent>);
+        for (const auto ent : rootView) {
+            if (reg.all_of<ECS::Comps::ConnectionJoint>(ent)) {
+                continue;
+            }
+
+            const UUID id = rootView.get<ECS::Comps::Id>(ent).id;
+            const bool isSelected = reg.all_of<ECS::Comps::Selected>(ent);
+            if (isSelected) {
+                ++totalSelected;
+            }
+
+            if (const auto *handle =
+                    reg.try_get<ECS::Comps::SimEngineHandle>(ent)) {
+                ++totalComponents;
+                const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
+                const std::string baseName =
+                    (lbl && !lbl->text.empty())
+                        ? lbl->text
+                        : (handle->def ? handle->def->getName() : "Component");
+
+                const bool isInput =
+                    handle->def && handle->def->getBehaviorType() ==
+                                       SimEngine::ComponentBehaviorType::input;
+                const bool isOutput =
+                    handle->def && handle->def->getBehaviorType() ==
+                                       SimEngine::ComponentBehaviorType::output;
+
+                if (anyTypeFilter) {
+                    const bool matched =
+                        (m_filterInputs && isInput) ||
+                        (m_filterOutputs && isOutput);
+                    if (!matched) {
+                        continue;
+                    }
+                }
+
+                const std::string lowerName =
+                    Common::Helpers::toLowerCase(baseName);
+                if (!lowerQuery.empty() && !lowerName.contains(lowerQuery)) {
+                    continue;
+                }
+
+                rows.push_back(ExplorerRow{
+                    .id = id,
+                    .ent = ent,
+                    .kind = ExplorerKind::simComp,
+                    .displayLabel = std::format(
+                        " {}   {}", resolveSimIcon(*handle), baseName),
+                    .searchText = lowerName,
+                    .isSelected = isSelected,
+                });
+            } else if (const auto *probe =
+                           reg.try_get<ECS::Comps::PortProbe>(ent)) {
+                ++totalComponents;
+                if (anyTypeFilter && !m_filterProbes) {
+                    continue;
+                }
+
+                const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
+                const std::string baseName =
+                    (lbl && !lbl->text.empty()) ? lbl->text : "Probe";
+                const std::string lowerName =
+                    Common::Helpers::toLowerCase(baseName);
+                if (!lowerQuery.empty() && !lowerName.contains(lowerQuery)) {
+                    continue;
+                }
+
+                std::string badge = "--";
+                if (probe->probedPortId != UUID::null) {
+                    const entt::entity pEnt =
+                        sceneState->findEntity(probe->probedPortId);
+                    if (pEnt != entt::null && reg.valid(pEnt)) {
+                        if (const auto *cache =
+                                reg.try_get<ECS::Comps::PortStateCache>(pEnt)) {
+                            badge = formatShortBadge(cache->state);
+                        }
+                    }
+                }
+
+                rows.push_back(ExplorerRow{
+                    .id = id,
+                    .ent = ent,
+                    .kind = ExplorerKind::probe,
+                    .displayLabel = std::format(
+                        " {}   {} [{}]",
+                        Icons::FontAwesomeIcons::FA_CROSSHAIRS,
+                        baseName,
+                        badge),
+                    .searchText = lowerName,
+                    .isSelected = isSelected,
+                });
+            } else if (reg.all_of<ECS::Comps::Connection>(ent)) {
+                if (!m_filterConnections) {
+                    continue;
+                }
+
+                const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
+                const std::string baseName =
+                    (lbl && !lbl->text.empty())
+                        ? lbl->text
+                        : std::format("Wire {}",
+                                      static_cast<uint64_t>(id) & 0xFFFFu);
+                const std::string lowerName =
+                    Common::Helpers::toLowerCase(baseName);
+                if (!lowerQuery.empty() && !lowerName.contains(lowerQuery)) {
+                    continue;
+                }
+
+                rows.push_back(ExplorerRow{
+                    .id = id,
+                    .ent = ent,
+                    .kind = ExplorerKind::connection,
+                    .displayLabel = std::format(
+                        " {}   {}", Icons::FontAwesomeIcons::FA_LINK, baseName),
+                    .searchText = lowerName,
+                    .isSelected = isSelected,
+                });
+            }
+        }
+
+        std::ranges::sort(rows, [](const ExplorerRow &a, const ExplorerRow &b) {
+            if (a.kind != b.kind) {
+                return static_cast<uint8_t>(a.kind) <
+                       static_cast<uint8_t>(b.kind);
+            }
+            if (a.searchText != b.searchText) {
+                return a.searchText < b.searchText;
+            }
+            return static_cast<uint64_t>(a.id) < static_cast<uint64_t>(b.id);
+        });
+
+        m_isMultiSelected = totalSelected > 1;
+        m_lastDisplayedOrder.clear();
+        m_lastDisplayedOrder.reserve(rows.size());
+        for (const auto &row : rows) {
+            m_lastDisplayedOrder.push_back(row.id);
+        }
 
         const float footerHeight = ImGui::GetTextLineHeightWithSpacing() +
                                    (style.ItemSpacing.y * 2) +
@@ -222,7 +324,81 @@ namespace Bess::UI {
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2, 2));
 
             m_nodesKeyCounter = 0;
-            drawEntites(sceneState.getRootComponents());
+            for (size_t i = 0; i < rows.size(); ++i) {
+                const auto &row = rows[i];
+                bool doubleClicked = false;
+                const bool clicked = drawLeafNode(m_nodesKeyCounter++,
+                                                  row.id,
+                                                  row.displayLabel.c_str(),
+                                                  row.isSelected,
+                                                  totalSelected > 1,
+                                                  &doubleClicked);
+
+                if (clicked && actionSys) {
+                    const int32_t currentIndex = static_cast<int32_t>(i);
+                    const bool ctrl = ImGui::GetIO().KeyCtrl;
+                    const bool shift = ImGui::GetIO().KeyShift;
+
+                    if (shift && m_lastSelectedIndex >= 0 &&
+                        m_lastSelectedIndex <
+                            static_cast<int32_t>(m_lastDisplayedOrder.size())) {
+                        const int32_t start =
+                            std::min(m_lastSelectedIndex, currentIndex);
+                        const int32_t end =
+                            std::max(m_lastSelectedIndex, currentIndex);
+                        std::vector<UUID> rangeIds;
+                        rangeIds.reserve(static_cast<size_t>(end - start + 1));
+                        for (int32_t idx = start; idx <= end; ++idx) {
+                            rangeIds.push_back(m_lastDisplayedOrder[idx]);
+                        }
+                        actionSys->executeAction(
+                            "scene.select_entities",
+                            makeExecCtx(session, sceneState.get(), sceneId),
+                            Actions::SelectEntitiesPayload{
+                                .entityIds = std::move(rangeIds),
+                                .clearExisting = !ctrl,
+                                .toggle = false,
+                            });
+                    } else if (ctrl) {
+                        actionSys->executeAction(
+                            "scene.select_entities",
+                            makeExecCtx(session, sceneState.get(), sceneId),
+                            Actions::SelectEntitiesPayload{
+                                .entityIds = {row.id},
+                                .clearExisting = false,
+                                .toggle = true,
+                            });
+                        m_lastSelectedIndex = currentIndex;
+                    } else {
+                        actionSys->executeAction(
+                            "scene.select_entities",
+                            makeExecCtx(session, sceneState.get(), sceneId),
+                            Actions::SelectEntitiesPayload{
+                                .entityIds = {row.id},
+                                .clearExisting = true,
+                                .toggle = false,
+                            });
+                        m_lastSelectedIndex = currentIndex;
+                    }
+                }
+
+                if (doubleClicked) {
+                    if (actionSys) {
+                        actionSys->executeAction(
+                            "scene.select_entities",
+                            makeExecCtx(session, sceneState.get(), sceneId),
+                            Actions::SelectEntitiesPayload{
+                                .entityIds = {row.id},
+                                .clearExisting = true,
+                                .toggle = false,
+                            });
+                    }
+                    if (auto viewportPanel =
+                            UIMain::getActiveSceneViewportPanel()) {
+                        viewportPanel->focusCameraOnSelected();
+                    }
+                }
+            }
 
             const ImGuiContext &g = *ImGui::GetCurrentContext();
             const ImGuiWindow *window = g.CurrentWindow;
@@ -230,17 +406,17 @@ namespace Bess::UI {
             const float height = g.FontSize + (g.Style.FramePadding.y * 2);
             const float x = window->Pos.x;
             float y = window->DC.CursorPos.y;
-            ImVec2 bgStart, bgEnd;
 
-            if (m_nodesKeyCounter &
-                1) { // skipping if its not alternating color row
+            if (m_nodesKeyCounter & 1) {
                 y += height;
             }
 
             while (y < window->Pos.y + window->Size.y) {
-                bgStart = ImVec2(x, y);
-                bgEnd = ImVec2(x + window->Size.x, y + height);
-                drawList->AddRectFilled(bgStart, bgEnd, itemAltBg, 0);
+                drawList->AddRectFilled(
+                    ImVec2(x, y),
+                    ImVec2(x + window->Size.x, y + height),
+                    itemAltBg,
+                    0);
                 y += height * 2;
             }
 
@@ -248,17 +424,20 @@ namespace Bess::UI {
 
             const ImVec2 remainingSpace = ImGui::GetContentRegionAvail();
             if (remainingSpace.x > 0.f && remainingSpace.y > 0.f) {
-                if (ImGui::InvisibleButton("project_explorer_root_drop_target",
-                                           remainingSpace)) {
-                    sceneState.clearSelectedComponents();
+                if (ImGui::InvisibleButton("project_explorer_empty_click",
+                                           remainingSpace) &&
+                    actionSys) {
+                    actionSys->executeAction(
+                        "scene.select_entities",
+                        makeExecCtx(session, sceneState.get(), sceneId),
+                        Actions::SelectEntitiesPayload{
+                            .entityIds = {},
+                            .clearExisting = true,
+                            .toggle = false,
+                        });
                 }
-
-                std::vector<std::pair<UUID, UUID>> moves;
-                for (const auto id : takeDropIds()) {
-                    moves.emplace_back(id, UUID::null);
-                }
-                parentComps(sceneState, moves);
             }
+
             drawContextMenu();
         }
         ImGui::EndChild();
@@ -266,43 +445,65 @@ namespace Bess::UI {
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 4.f);
-        if (size == 0) {
+        if (totalComponents == 0) {
             ImGui::Text("No Components Added");
-        } else if (size == 1) {
-            ImGui::Text("%lu Component Added", size);
+        } else if (totalComponents == 1) {
+            ImGui::Text("%zu Component Added", totalComponents);
         } else {
-            ImGui::Text("%lu Components Added", size);
+            ImGui::Text("%zu Components Added", totalComponents);
         }
 
-        if (selSize > 1) {
+        if (totalSelected > 0) {
             ImGui::SameLine();
-            ImGui::Text("(%lu / %lu Selected)", selSize, size);
+            ImGui::Text("(%zu Selected)", totalSelected);
         }
     }
 
     void ProjectExplorer::drawContextMenu() {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.f, 4.f));
         if (ImGui::BeginPopupContextWindow()) {
-            if (m_isMultiSelected) {
-                if (ImGui::MenuItem("Group Selected", "Ctrl-G")) {
-                    groupSelectedNodes();
-                }
-            } else {
-                if (ImGui::MenuItem("Create Empty Group", "Ctrl-G")) {
-                    const auto group =
-                        Canvas::GroupSceneComponent::create("New Group");
-                    auto &session = *GAppContext::getInstance()
-                                         .getSubSystem<ProjectSession>();
-                    const auto result = session.addComp(group);
-                    if (!result) {
-                        BESS_WARN("Could not add group: {}",
-                                  result.status.msg());
-                    }
+            auto &appCtx = GAppContext::getInstance();
+            auto session = appCtx.hasSubSystem<ProjectSession>()
+                               ? appCtx.getSubSystem<ProjectSession>()
+                               : nullptr;
+            auto actionSys =
+                appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
+                    ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
+                    : nullptr;
+            auto driverV2 =
+                (session && session->hasSubSystem<Core::SceneDriverV2>())
+                    ? session->getSubSystem<Core::SceneDriverV2>()
+                    : nullptr;
+            auto activeScene = driverV2 ? driverV2->getActiveScene() : nullptr;
+            auto sceneState =
+                activeScene ? activeScene->getSceneState() : nullptr;
+
+            if (ImGui::MenuItem("Focus Selected", "F")) {
+                if (auto viewportPanel =
+                        UIMain::getActiveSceneViewportPanel()) {
+                    viewportPanel->focusCameraOnSelected();
                 }
             }
 
-            if (ImGui::MenuItemEx("Regroup on nets", "", "")) {
-                groupOnNets();
+            if (ImGui::MenuItem("Delete Selected", "Del") && actionSys &&
+                activeScene && sceneState) {
+                actionSys->executeAction(
+                    "scene.del_sel",
+                    makeExecCtx(
+                        session, sceneState.get(), activeScene->getSceneId()));
+            }
+
+            if (ImGui::MenuItem("Clear Selection") && actionSys &&
+                activeScene && sceneState) {
+                actionSys->executeAction(
+                    "scene.select_entities",
+                    makeExecCtx(
+                        session, sceneState.get(), activeScene->getSceneId()),
+                    Actions::SelectEntitiesPayload{
+                        .entityIds = {},
+                        .clearExisting = true,
+                        .toggle = false,
+                    });
             }
 
             ImGui::EndPopup();
@@ -314,27 +515,25 @@ namespace Bess::UI {
                                        const uint64_t nodeId,
                                        const char *label,
                                        bool selected,
-                                       const bool multiSelectMode) {
+                                       const bool multiSelectMode,
+                                       bool *doubleClicked) {
+        (void)multiSelectMode;
         const ImGuiContext &g = *ImGui::GetCurrentContext();
-        const float rounding = g.Style.FrameRounding;
         ImGuiWindow *window = g.CurrentWindow;
         const ImGuiID id = window->GetID(std::to_string(nodeId).c_str());
         const ImVec2 pos = window->DC.CursorPos;
         const auto drawList = ImGui::GetWindowDrawList();
-
         const auto colors = ImGui::GetStyle().Colors;
-        const float rowMinX = window->WorkRect.Min.x;
-        const float rowMaxX = window->WorkRect.Max.x;
 
         if ((key & 1) == 0) {
-            float x = window->Pos.x;
-            float y = pos.y;
-            ImVec2 avail = ImGui::GetContentRegionAvail();
-            ImVec2 bgStart(x, y);
-            ImVec2 bgEnd(x + window->Size.x,
-                         y + g.FontSize + (g.Style.FramePadding.y * 2));
+            const float x = window->Pos.x;
+            const float y = pos.y;
             drawList->AddRectFilled(
-                bgStart, bgEnd, (ImColor)colors[ImGuiCol_TableRowBgAlt], 0);
+                ImVec2(x, y),
+                ImVec2(x + window->Size.x,
+                       y + g.FontSize + (g.Style.FramePadding.y * 2)),
+                static_cast<ImColor>(colors[ImGuiCol_TableRowBgAlt]),
+                0);
         }
 
         const ImRect bb(
@@ -342,8 +541,9 @@ namespace Bess::UI {
             ImVec2(window->Pos.x + window->Size.x - g.Style.FramePadding.x,
                    pos.y + g.FontSize + (g.Style.FramePadding.y * 2)));
 
-        bool hovered = false, held = false;
-        const auto pressed = ImGui::ButtonBehavior(
+        bool hovered = false;
+        bool held = false;
+        const bool pressed = ImGui::ButtonBehavior(
             bb, id, &hovered, &held, ImGuiButtonFlags_PressedOnClick);
 
         ImVec4 bgColor = ImVec4(0, 0, 0, 0);
@@ -354,21 +554,19 @@ namespace Bess::UI {
         }
 
         if (bgColor.w > 0.0f) {
-            float x = window->Pos.x;
-            float y = pos.y;
-            ImVec2 avail = ImGui::GetContentRegionAvail();
-            ImVec2 bgStart(x, y);
-            ImVec2 bgEnd(x + window->Size.x,
-                         y + g.FontSize + (g.Style.FramePadding.y * 2));
-
+            const float x = window->Pos.x;
+            const float y = pos.y;
             bgColor.w = 200.f / 255.f;
-            const auto color = ImGui::GetColorU32(bgColor);
-            drawList->AddRectFilled(bgStart, bgEnd, color, 0);
+            drawList->AddRectFilled(
+                ImVec2(x, y),
+                ImVec2(x + window->Size.x,
+                       y + g.FontSize + (g.Style.FramePadding.y * 2)),
+                ImGui::GetColorU32(bgColor),
+                0);
         }
 
         const auto fgColor = colors[ImGuiCol_Text];
-
-        auto textStart = bb.Min;
+        ImVec2 textStart = bb.Min;
         textStart.y += g.Style.FramePadding.y;
         textStart.x += g.Style.FramePadding.x;
         drawList->AddText(textStart,
@@ -381,353 +579,19 @@ namespace Bess::UI {
         ImGui::ItemSize(bb, g.Style.FramePadding.y * 2);
         ImGui::ItemAdd(bb, id);
 
+        if (doubleClicked) {
+            *doubleClicked =
+                hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+        }
+
         return pressed;
     }
 
     void ProjectExplorer::groupSelectedNodes() {
-        auto &session =
-            *GAppContext::getInstance().getSubSystem<ProjectSession>();
-        auto scene = session.getSubSystem<SceneDriver>();
-        auto &sceneState = scene->getActiveScene()->getState();
-
-        const auto &selComponents = sceneState.getSelectedComponents() |
-                                    std::views::keys |
-                                    std::ranges::to<std::vector>();
-
-        if (selComponents.empty())
-            return;
-
-        auto groupComp = Canvas::GroupSceneComponent::create("New Group");
-        auto tx = session.tx("Group components");
-        auto status = tx.addComp(groupComp, {}, sceneState.getSceneId());
-        for (const auto compId : selComponents) {
-            if (status) {
-                status = tx.parentComp(
-                    compId, groupComp->getUuid(), sceneState.getSceneId());
-            }
-        }
-        if (!status) {
-            tx.cancel();
-            BESS_WARN("Could not prepare group: {}", status.msg());
-            return;
-        }
-
-        const auto result = tx.commit();
-        if (!result) {
-            BESS_WARN("Could not add group: {}", result.status.msg());
-            return;
-        }
-
-        BESS_INFO(
-            "[ProjectExplorer] Grouped {} selected components into new group.",
-            selComponents.size());
+        BESS_TRACE("[ProjectExplorer] Grouping is not yet migrated to Scene V2");
     }
 
     void ProjectExplorer::groupOnNets() {
-
-        auto &appCtx = Bess::GAppContext::getInstance();
-        auto projectCtx = appCtx.getSubSystem<Bess::ProjectSession>();
-        auto &simEngine = projectCtx->sim();
-        if (!simEngine.isNetUpdated())
-            return;
-
-        const auto scene = GAppContext::getInstance()
-                               .getSubSystem<Bess::ProjectSession>()
-                               ->getSubSystem<SceneDriver>()
-                               ->getActiveScene();
-
-        std::unordered_map<UUID, std::vector<UUID>> netIdCompMap;
-
-        auto &sceneState = scene->getState();
-        std::unordered_map<UUID,
-                           std::shared_ptr<Canvas::SimulationSceneComponent>>
-            simIdToComp;
-
-        for (const auto &[compId, comp] : sceneState.getAllComponents()) {
-            if (comp->getType() == Canvas::SceneComponentType::simulation ||
-                comp->getType() == Canvas::SceneComponentType::module) {
-                const auto simComp =
-                    comp->cast<Canvas::SimulationSceneComponent>();
-                simIdToComp[simComp->getSimEngineId()] = simComp;
-            }
-        }
-
-        netIdCompMap.clear();
-        const auto &nets = simEngine.getNetsMap();
-        for (const auto &[netId, net] : nets) {
-            for (const auto &simId : net.getComponents()) {
-                if (simIdToComp.contains(simId)) {
-                    const auto &comp = simIdToComp[simId];
-                    netIdCompMap[netId].emplace_back(comp->getUuid());
-                    comp->setNetId(netId);
-                } else {
-                    BESS_WARN("[ProjectExplorer] Simulation component with "
-                              "simId {} not found in scene for net grouping.",
-                              (uint64_t)simId);
-                }
-            }
-        }
-
-        std::unordered_map<UUID, std::size_t> movedByParent;
-        for (const auto &[_, components] : netIdCompMap) {
-            for (const auto id : components) {
-                const auto comp = sceneState.getComponentByUuid(id);
-                if (comp && comp->getParentComponent() != UUID::null) {
-                    ++movedByParent[comp->getParentComponent()];
-                }
-            }
-        }
-
-        std::vector<UUID> emptyGroups;
-        for (const auto &[parent, count] : movedByParent) {
-            const auto group =
-                sceneState.getComponentByUuid<Canvas::GroupSceneComponent>(
-                    parent);
-            if (group && group->getChildComponents().size() == count) {
-                emptyGroups.push_back(parent);
-            }
-        }
-
-        auto &session = *projectCtx;
-        auto tx = session.tx("Group components by net");
-        int i = 1;
-        for (const auto &[netId, components] : netIdCompMap) {
-            std::shared_ptr<Canvas::GroupSceneComponent> group = nullptr;
-            if (emptyGroups.empty()) {
-                group = Canvas::GroupSceneComponent::create(
-                    "Net " + std::to_string(i++));
-                const auto status = tx.addComp(group, {}, scene->getSceneId());
-                if (!status) {
-                    tx.cancel();
-                    BESS_WARN("Could not prepare net group: {}", status.msg());
-                    return;
-                }
-            } else {
-                group = sceneState
-                            .getComponentByUuidSP<Canvas::GroupSceneComponent>(
-                                emptyGroups.back());
-                emptyGroups.pop_back();
-                const auto status = tx.nameComp(group->getUuid(),
-                                                "Net " + std::to_string(i++),
-                                                scene->getSceneId());
-                if (!status) {
-                    tx.cancel();
-                    BESS_WARN("Could not prepare net group rename: {}",
-                              status.msg());
-                    return;
-                }
-            }
-
-            for (const auto &compId : components) {
-                const auto comp = sceneState.getComponentByUuid(compId);
-                if (!comp || comp->getParentComponent() == group->getUuid()) {
-                    continue;
-                }
-                const auto status = tx.parentComp(
-                    compId, group->getUuid(), scene->getSceneId());
-                if (!status) {
-                    tx.cancel();
-                    BESS_WARN("Could not prepare net grouping: {}",
-                              status.msg());
-                    return;
-                }
-            }
-        }
-
-        if (!emptyGroups.empty()) {
-            const auto status = tx.rmComp(emptyGroups, scene->getSceneId());
-            if (!status) {
-                tx.cancel();
-                BESS_WARN("Could not prepare empty group removal: {}",
-                          status.msg());
-                return;
-            }
-        }
-        if (!tx.isEmpty()) {
-            const auto result = tx.commit();
-            if (!result) {
-                BESS_WARN("Could not group components by net: {}",
-                          result.status.msg());
-                return;
-            }
-        } else {
-            tx.cancel();
-        }
-        BESS_INFO(
-            "[ProjectExplorer] Grouped components on nets: created {} groups.",
-            netIdCompMap.size());
+        BESS_TRACE("[ProjectExplorer] Net grouping is not yet migrated to Scene V2");
     }
-
-    size_t ProjectExplorer::drawEntites(const OrderedSet<UUID> &entities) {
-        constexpr auto groupIcon = Icons::FontAwesomeIcons::FA_FOLDER;
-        constexpr auto groupOpenIcon = Icons::FontAwesomeIcons::FA_FOLDER_OPEN;
-        constexpr auto nodePopupName = "node_popup";
-        constexpr auto treeFlags =
-            ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_DrawLinesFull;
-
-        auto sceneDriver = GAppContext::getInstance()
-                               .getSubSystem<Bess::ProjectSession>()
-                               ->getSubSystem<SceneDriver>();
-        auto &sceneState = sceneDriver->getActiveScene()->getState();
-        const auto selSize = sceneState.getSelectedComponents().size();
-
-        size_t count = 0;
-
-        std::vector<std::pair<UUID, UUID>> pendingMoves;
-
-        for (const auto &compId : entities) {
-            if (!shouldDisplayEntity(compId)) {
-                continue;
-            }
-
-            const auto &comp = sceneState.getComponentByUuid(compId);
-            if (!comp)
-                continue;
-
-            const auto type = comp->getType();
-            if (!((int8_t)type &
-                  (int8_t)
-                      Canvas::SceneComponentTypeFlag::showInProjectExplorer))
-                continue;
-
-            bool clicked = false;
-            if (comp->getType() == Canvas::SceneComponentType::group) {
-
-                const auto key = m_nodesKeyCounter++;
-
-                ImGui::PushID((int)key);
-
-                const auto &win = ImGui::GetCurrentWindow();
-                const auto &storage =
-                    ImGui::GetCurrentWindow()->DC.StateStorage;
-                const ImGuiID openId = win->GetID("open");
-                bool opened = storage->GetInt(openId, 1) != 0;
-                ImGui::PopID();
-
-                const auto icon = opened ? groupOpenIcon : groupIcon;
-
-                const auto oldName = comp->getName();
-                const auto ret =
-                    Widgets::EditableTreeNode(key,
-                                              comp->getName(),
-                                              comp->getIsSelected(),
-                                              treeFlags,
-                                              icon,
-                                              ViewportTheme::colors.groupColor,
-                                              nodePopupName,
-                                              comp->getUuid());
-                if (comp->getName() != oldName) {
-                    auto name = comp->getName();
-                    comp->setName(oldName);
-                    const auto result = GAppContext::getInstance()
-                                            .getSubSystem<ProjectSession>()
-                                            ->nameComp(compId,
-                                                       std::move(name),
-                                                       sceneState.getSceneId());
-                    if (!result) {
-                        BESS_WARN("Could not rename group: {}",
-                                  result.status.msg());
-                    }
-                }
-
-                count++;
-                opened = ret.first;
-                clicked = ret.second;
-
-                for (const auto id : takeDropIds()) {
-                    pendingMoves.emplace_back(id, compId);
-                }
-
-                if (opened) {
-                    count += drawEntites(comp->getChildComponents());
-                    ImGui::TreePop();
-                }
-
-            } else {
-                const bool isModule =
-                    comp->getType() == Canvas::SceneComponentType::module;
-                const bool isAtRoot = comp->getParentComponent() == UUID::null;
-                std::string name;
-                if (isAtRoot) {
-                    name = std::format(
-                        " {}   {}", comp->getIcon(), comp->getName());
-                } else {
-                    name = std::format(
-                        "  {} {}", comp->getIcon(), comp->getName());
-                }
-
-                if (isModule) {
-                    const auto &moduleColor = ViewportTheme::colors.moduleColor;
-                    ImGui::PushStyleColor(ImGuiCol_Text, moduleColor.toHex());
-                }
-
-                const auto &pressed = drawLeafNode(m_nodesKeyCounter++,
-                                                   compId,
-                                                   name.c_str(),
-                                                   comp->getIsSelected(),
-                                                   selSize > 1);
-                if (isModule) {
-                    ImGui::PopStyleColor();
-                }
-
-                count++;
-                clicked = pressed;
-                if (ImGui::BeginDragDropSource()) {
-                    std::vector<uint64_t> payloadData;
-                    for (auto &selId : sceneState.getSelectedComponents() |
-                                           std::views::keys) {
-                        const auto selectedComp =
-                            sceneState.getComponentByUuid(selId);
-                        if (selectedComp) {
-                            payloadData.emplace_back(selId);
-                        }
-                    }
-                    ImGui::SetDragDropPayload("TREE_NODE_PAYLOAD",
-                                              payloadData.data(),
-                                              payloadData.size() *
-                                                  sizeof(uint64_t));
-                    ImGui::Text("Dragging %lu nodes", payloadData.size());
-                    ImGui::EndDragDropSource();
-                }
-            }
-
-            if (clicked) {
-                int32_t currentIndex = (int32_t)m_nodesKeyCounter - 1;
-                const bool ctrl = ImGui::GetIO().KeyCtrl;
-                const bool shift = ImGui::GetIO().KeyShift;
-
-                if (shift && m_lastSelectedIndex != -1) {
-                    // TODO (Shivang): Fix range selection
-                    // int start = std::min(lastSelectedIndex, currentIndex);
-                    // int end = std::max(lastSelectedIndex, currentIndex);
-                    // selectRange(start, end);
-                } else if (ctrl) {
-                    // Toggle selection
-                    // FIXME (Shivang): For now ignoring group nodes
-                    // if (node->isGroup) {
-                    //     node->selected = !node->selected;
-                    // } else {
-                    if (comp->getType() != Canvas::SceneComponentType::group) {
-                        if (comp->getIsSelected()) {
-                            sceneState.removeSelectedComponent(compId);
-                        } else {
-                            sceneState.addSelectedComponent(compId);
-                        }
-                    }
-                    m_lastSelectedIndex = currentIndex;
-                } else {
-                    // selects the clicked component and deselects all other
-                    // components
-                    sceneState.clearSelectedComponents();
-                    sceneState.addSelectedComponent(compId);
-                    m_lastSelectedIndex = currentIndex;
-                }
-            }
-        }
-
-        parentComps(sceneState, pendingMoves);
-
-        return count;
-    }
-
 } // namespace Bess::UI

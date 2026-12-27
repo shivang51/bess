@@ -9,6 +9,7 @@
 #include "bess_core/scene/scene_ui/controls/toggle_btn_comp.h"
 #include "bess_core/scene/scene_ui/ui_view.h"
 #include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/settings/viewport_theme.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/logger.h"
 
@@ -85,6 +86,38 @@ namespace Bess::Core::Canvas {
                 out.push_back(e);
             }
             return out;
+        }
+
+        void applyDigitalToggleColors(UI::ToggleBtnComp &toggle) {
+            const auto offTrack =
+                ViewportTheme::isDark
+                    ? Core::Renderer::Color(0.22f, 0.24f, 0.28f, 1.0f)
+                    : Core::Renderer::Color(0.74f, 0.77f, 0.81f, 1.0f);
+            const auto thumbColor =
+                Core::Renderer::Color(0.95f, 0.96f, 0.98f, 1.0f);
+            toggle.setCustomTrackColors(ViewportTheme::colors.stateHigh,
+                                        offTrack);
+            toggle.setCustomThumbColors(thumbColor, thumbColor);
+        }
+
+        float resolveFirstPortRowTopY(const ISceneState &sceneState,
+                                      const entt::registry &reg,
+                                      entt::entity entity,
+                                      ::Bess::SimEngine::PortDirection dir,
+                                      const ECS::Comps::Transform &tf) {
+            const auto ports =
+                collectOrderedPorts(sceneState, reg, entity, dir);
+            if (!ports.empty()) {
+                if (const auto *portTf =
+                        reg.try_get<ECS::Comps::Transform>(ports.front())) {
+                    return tf.position.y + portTf->position.y -
+                           (::Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE *
+                            0.5f);
+                }
+            }
+            const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
+            return tf.position.y - (tf.scale.y * 0.5f) + styles.headerHeight +
+                   styles.paddingY;
         }
 
         std::string
@@ -185,9 +218,11 @@ namespace Bess::Core::Canvas {
                             isHigh);
                         toggle->setShowLabel(false);
                         toggle->setTrackSize({28.f, 14.f});
-                        toggle->setThumbSize({14.f, 14.f});
+                        toggle->setThumbSize({10.f, 10.f});
+                        toggle->getStyle().borderRadius = glm::vec4(7.f);
                         toggle->getStyle().padding = Core::Style::Padding(0.f);
                         toggle->getStyle().margin = Core::Style::Margin(0.f);
+                        applyDigitalToggleColors(*toggle);
                         ctrl = std::move(toggle);
                     } else if (port.kind ==
                                ::Bess::SimEngine::SignalKind::scalar) {
@@ -310,6 +345,7 @@ namespace Bess::Core::Canvas {
                     if (ctrlComp && cache) {
                         if (auto *toggle =
                                 dynamic_cast<UI::ToggleBtnComp *>(ctrlComp)) {
+                            applyDigitalToggleColors(*toggle);
                             const bool isHigh =
                                 cache->state.getLogicState() ==
                                 ::Bess::SimEngine::LogicState::high;
@@ -347,8 +383,12 @@ namespace Bess::Core::Canvas {
                                      : glm::vec2{0.f};
                 const float leftX =
                     tf.position.x - (tf.scale.x * 0.5f) + styles.paddingX;
-                const float topY = tf.position.y - (tf.scale.y * 0.5f) +
-                                   styles.headerHeight + styles.rowMargin;
+                const float topY = resolveFirstPortRowTopY(
+                    *ctx.sceneState,
+                    reg,
+                    ctx.entity,
+                    ::Bess::SimEngine::PortDirection::output,
+                    tf);
                 return {
                     leftX + (uiSize.x * 0.5f),
                     topY + (uiSize.y * 0.5f),
@@ -488,8 +528,12 @@ namespace Bess::Core::Canvas {
                                      : glm::vec2{0.f};
                 const float rightX =
                     tf.position.x + (tf.scale.x * 0.5f) - styles.paddingX;
-                const float topY = tf.position.y - (tf.scale.y * 0.5f) +
-                                   styles.headerHeight + styles.rowMargin;
+                const float topY = resolveFirstPortRowTopY(
+                    *ctx.sceneState,
+                    reg,
+                    ctx.entity,
+                    ::Bess::SimEngine::PortDirection::input,
+                    tf);
                 return {
                     rightX - (uiSize.x * 0.5f),
                     topY + (uiSize.y * 0.5f),

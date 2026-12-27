@@ -1,6 +1,7 @@
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
 #include "bess_core/project_session/project_transaction_v2.h"
+#include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
 #include "bess_core/scene/scene_ui/controls/label_comp.h"
 #include "bess_core/scene/scene_ui/controls/scalar_input_comp.h"
 #include "bess_core/scene/scene_ui/controls/toggle_btn_comp.h"
@@ -2057,4 +2058,286 @@ TEST_F(SceneV2SimSyncTest, UISceneComponentDestructionSafeOnThemeChange) {
         .theme = Bess::Core::Style::BessTheme::defaultTheme(),
     });
     SUCCEED();
+}
+
+TEST_F(SceneV2SimSyncTest, PortAndControlRowVerticalAlignment) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace UI = Bess::Canvas::UI;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto *uiSys = scene->getUISystem();
+    ASSERT_NE(uiSys, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+
+    ActionSys::ActionExecCtx baseCtx;
+    baseCtx.projCtx.projSession = session;
+    baseCtx.sceneCtx.state = &state;
+    baseCtx.sceneCtx.sceneId = scene->getSceneId();
+
+    auto inputDef = makeDigitalDef("Digital Input", 0, 1);
+    inputDef->setBehaviorType(ComponentBehaviorType::input);
+    const UUID entId =
+        actions
+            .executeAction(ActionSys::Actions::AddCompAction::Name,
+                           baseCtx,
+                           ActionSys::Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(120.f, 40.f, 0.f),
+                               .compDef = inputDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(entId, UUID::null);
+
+    const entt::entity ent = state.findEntity(entId);
+    ASSERT_TRUE(ent != entt::null);
+
+    const auto &nodeTf = reg.get<ECS::Comps::Transform>(ent);
+    const auto &styles = Bess::Canvas::Styles::componentStyles;
+    const float expectedPortLocalY =
+        (-nodeTf.scale.y * 0.5f) + styles.headerHeight + styles.paddingY +
+        (Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE * 0.5f);
+
+    const auto &children = reg.get<ECS::Comps::Children>(ent);
+    ASSERT_EQ(children.children.size(), 1u);
+    const entt::entity portEnt = state.findEntity(*children.children.begin());
+    ASSERT_TRUE(portEnt != entt::null);
+    const auto &portTf = reg.get<ECS::Comps::Transform>(portEnt);
+    EXPECT_NEAR(portTf.position.y, expectedPortLocalY, 0.01f);
+
+    uiSys->syncEntities(state, scene->getSceneId(), 1);
+    ASSERT_TRUE(reg.all_of<ECS::Comps::EntityUI>(ent));
+    const auto &entityUI = reg.get<ECS::Comps::EntityUI>(ent);
+    auto *rootComp = dynamic_cast<UI::UISceneComponent *>(
+        uiSys->getUIHostState().getComponentByUuid(entityUI.rootWidgetId));
+    ASSERT_NE(rootComp, nullptr);
+    ASSERT_EQ(rootComp->getChildComponents().size(), 1u);
+
+    auto *rowComp = uiSys->getUIHostState().getComponentByUuid(
+        *rootComp->getChildComponents().begin());
+    ASSERT_NE(rowComp, nullptr);
+    ASSERT_EQ(rowComp->getChildComponents().size(), 1u);
+
+    auto *toggle = dynamic_cast<UI::ToggleBtnComp *>(
+        uiSys->getUIHostState().getComponentByUuid(
+            *rowComp->getChildComponents().begin()));
+    ASSERT_NE(toggle, nullptr);
+    EXPECT_EQ(toggle->getTrackSize(), glm::vec2(28.f, 14.f));
+    EXPECT_EQ(toggle->getThumbSize(), glm::vec2(10.f, 10.f));
+    ASSERT_TRUE(toggle->getStyle().borderRadius.has_value());
+    EXPECT_EQ(toggle->getStyle().borderRadius.value(), glm::vec4(7.f));
+
+    const auto *provider =
+        Bess::Core::Canvas::NodeUIRegistry::instance().resolve(reg, ent);
+    ASSERT_NE(provider, nullptr);
+    ASSERT_TRUE(provider->computeAnchorPos != nullptr);
+
+    Bess::Core::Canvas::NodeUICtx uiCtx{
+        .sceneState = &state,
+        .sceneId = scene->getSceneId(),
+        .entity = ent,
+        .entityId = entId,
+        .uiHostState = &uiSys->getUIHostState(),
+    };
+    const glm::vec3 anchorTop = provider->computeAnchorPos(uiCtx, *rootComp);
+    const float rowCenterWorldY =
+        anchorTop.y + (Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE * 0.5f);
+    const float portWorldY = nodeTf.position.y + portTf.position.y;
+    EXPECT_NEAR(rowCenterWorldY, portWorldY, 0.01f);
+}
+
+TEST_F(SceneV2SimSyncTest, RenameSetTransformConnectionStyleAndSelectActions) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto txn = session->getSubSystem<Bess::ProjectTxV2>();
+    ASSERT_NE(txn, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+
+    ActionSys::ActionExecCtx baseCtx;
+    baseCtx.projCtx.projSession = session;
+    baseCtx.sceneCtx.state = &state;
+    baseCtx.sceneCtx.sceneId = scene->getSceneId();
+
+    auto inDef = makeDigitalDef("InGate", 0, 1);
+    inDef->setBehaviorType(ComponentBehaviorType::input);
+    auto outDef = makeDigitalDef("OutGate", 1, 0);
+    outDef->setBehaviorType(ComponentBehaviorType::output);
+
+    const UUID inId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           baseCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = inDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID outId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           baseCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(200.f, 0.f, 0.f),
+                               .compDef = outDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(inId, UUID::null);
+    ASSERT_NE(outId, UUID::null);
+
+    const entt::entity inEnt = state.findEntity(inId);
+    const entt::entity outEnt = state.findEntity(outId);
+
+    // Rename entity and verify undo/redo.
+    const auto renameRes = actions.executeAction(
+        "scene.rename_entity",
+        baseCtx,
+        Actions::RenameEntityPayload{.entityId = inId, .name = "ClockIn"});
+    ASSERT_TRUE(renameRes.ok);
+    EXPECT_EQ(reg.get<ECS::Comps::Label>(inEnt).text, "ClockIn");
+
+    txn->undo();
+    EXPECT_EQ(reg.get<ECS::Comps::Label>(inEnt).text, "InGate");
+    txn->redo();
+    EXPECT_EQ(reg.get<ECS::Comps::Label>(inEnt).text, "ClockIn");
+
+    // Set transform and verify undo/redo.
+    const auto tfRes = actions.executeAction(
+        "scene.set_transform",
+        baseCtx,
+        Actions::SetTransformPayload{
+            .entityId = inId,
+            .position = glm::vec3(42.f, -18.f, 0.f),
+        });
+    ASSERT_TRUE(tfRes.ok);
+    EXPECT_EQ(reg.get<ECS::Comps::Transform>(inEnt).position,
+              glm::vec3(42.f, -18.f, 0.f));
+
+    txn->undo();
+    EXPECT_EQ(reg.get<ECS::Comps::Transform>(inEnt).position,
+              glm::vec3(0.f, 0.f, 0.f));
+    txn->redo();
+    EXPECT_EQ(reg.get<ECS::Comps::Transform>(inEnt).position,
+              glm::vec3(42.f, -18.f, 0.f));
+
+    // Create connection and test style update + segment reset + undo/redo.
+    const UUID outPortId = *reg.get<ECS::Comps::Children>(inEnt).children.begin();
+    const UUID inPortId = *reg.get<ECS::Comps::Children>(outEnt).children.begin();
+    const UUID connId =
+        actions
+            .executeAction("scene.connect_ports",
+                           baseCtx,
+                           Bess::Core::Canvas::ConnectionsV2::ConnectPortsUserData{
+                               .portAId = outPortId,
+                               .portBId = inPortId,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(connId, UUID::null);
+    const entt::entity connEnt = state.findEntity(connId);
+    ASSERT_TRUE(connEnt != entt::null);
+
+    {
+        auto &conn = reg.get<ECS::Comps::Connection>(connEnt);
+        conn.hasCustomSegments = true;
+        conn.segments.push_back(ECS::Comps::WireSegment{
+            .orientation = ECS::Comps::WireSegOrientation::horizontal,
+            .delta = 50.f,
+        });
+        auto &cache =
+            reg.get_or_emplace<ECS::Comps::ConnectionRouteCache>(connEnt);
+        cache.valid = true;
+    }
+
+    const glm::vec4 customCol{0.9f, 0.3f, 0.2f, 1.f};
+    const auto styleRes = actions.executeAction(
+        "scene.set_connection_style",
+        baseCtx,
+        Actions::SetConnectionStylePayload{
+            .connectionId = connId,
+            .routeMode = ECS::Comps::WireRouteMode::bezier,
+            .useCustomColor = true,
+            .customColor = customCol,
+            .resetCustomSegments = true,
+        });
+    ASSERT_TRUE(styleRes.ok);
+    {
+        const auto &conn = reg.get<ECS::Comps::Connection>(connEnt);
+        EXPECT_EQ(conn.routeMode, ECS::Comps::WireRouteMode::bezier);
+        EXPECT_TRUE(conn.useCustomColor);
+        EXPECT_EQ(conn.customColor, customCol);
+        EXPECT_FALSE(conn.hasCustomSegments);
+        EXPECT_TRUE(conn.segments.empty());
+        EXPECT_FALSE(reg.get<ECS::Comps::ConnectionRouteCache>(connEnt).valid);
+    }
+
+    txn->undo();
+    {
+        const auto &conn = reg.get<ECS::Comps::Connection>(connEnt);
+        EXPECT_EQ(conn.routeMode, ECS::Comps::WireRouteMode::orthogonal);
+        EXPECT_FALSE(conn.useCustomColor);
+        EXPECT_TRUE(conn.hasCustomSegments);
+        EXPECT_EQ(conn.segments.size(), 1u);
+    }
+    txn->redo();
+    {
+        const auto &conn = reg.get<ECS::Comps::Connection>(connEnt);
+        EXPECT_EQ(conn.routeMode, ECS::Comps::WireRouteMode::bezier);
+        EXPECT_TRUE(conn.useCustomColor);
+        EXPECT_EQ(conn.customColor, customCol);
+        EXPECT_FALSE(conn.hasCustomSegments);
+    }
+
+    // Test selection action: single select, toggle add/remove, and clear.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.select_entities",
+                                   baseCtx,
+                                   Actions::SelectEntitiesPayload{
+                                       .entityIds = {inId},
+                                       .clearExisting = true,
+                                       .toggle = false,
+                                   })
+                    .ok);
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(inEnt));
+    EXPECT_FALSE(reg.all_of<ECS::Comps::Selected>(outEnt));
+
+    ASSERT_TRUE(actions
+                    .executeAction("scene.select_entities",
+                                   baseCtx,
+                                   Actions::SelectEntitiesPayload{
+                                       .entityIds = {outId},
+                                       .clearExisting = false,
+                                       .toggle = true,
+                                   })
+                    .ok);
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(inEnt));
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(outEnt));
+
+    ASSERT_TRUE(actions
+                    .executeAction("scene.select_entities",
+                                   baseCtx,
+                                   Actions::SelectEntitiesPayload{
+                                       .entityIds = {inId},
+                                       .clearExisting = false,
+                                       .toggle = true,
+                                   })
+                    .ok);
+    EXPECT_FALSE(reg.all_of<ECS::Comps::Selected>(inEnt));
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(outEnt));
+
+    ASSERT_TRUE(actions
+                    .executeAction("scene.select_entities",
+                                   baseCtx,
+                                   Actions::SelectEntitiesPayload{
+                                       .entityIds = {},
+                                       .clearExisting = true,
+                                       .toggle = false,
+                                   })
+                    .ok);
+    EXPECT_FALSE(reg.all_of<ECS::Comps::Selected>(inEnt));
+    EXPECT_FALSE(reg.all_of<ECS::Comps::Selected>(outEnt));
 }

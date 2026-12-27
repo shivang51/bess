@@ -1086,6 +1086,274 @@ namespace Bess::Core::ActionSystem {
 
         registerAction(std::move(attachProbeAction));
 
+        ActionDesc renameEntityAction{
+            .name = "scene.rename_entity",
+            .description = "Renames a Scene V2 entity label",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    const auto *data =
+                        ctx.getPayload<Actions::RenameEntityPayload>();
+                    if (!data || !ctx.sceneCtx.state || !ctx.resolveSession() ||
+                        data->entityId == UUID::null) {
+                        return false;
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    const entt::entity ent =
+                        ctx.sceneCtx.state->findEntity(data->entityId);
+                    return ent != entt::null && reg.valid(ent) &&
+                           reg.all_of<Canvas::ECS::Comps::Label>(ent);
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    const auto *data =
+                        ctx.getPayload<Actions::RenameEntityPayload>();
+                    auto sess = ctx.resolveSession();
+                    if (!data || !ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for scene.rename_entity");
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+                    const entt::entity ent =
+                        sceneState.findEntity(data->entityId);
+                    if (ent == entt::null || !reg.valid(ent) ||
+                        !reg.all_of<Canvas::ECS::Comps::Label>(ent)) {
+                        return ActionResult::failure("Entity label not found");
+                    }
+
+                    auto &label = reg.get<Canvas::ECS::Comps::Label>(ent);
+                    if (label.text == data->name) {
+                        return ActionResult::success(data->name);
+                    }
+
+                    auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                    auto &txnCtx = txnScope.ctx();
+                    auto ch = txnCtx.initChange<Canvas::ECS::Comps::Label>(
+                        data->entityId, ChangeType::update);
+                    label.text = data->name;
+                    ch.valPtr = &label;
+                    txnCtx.submitChange(ch);
+                    txnScope.commit();
+                    return ActionResult::success(label.text);
+                },
+        };
+        registerAction(std::move(renameEntityAction));
+
+        ActionDesc setTransformAction{
+            .name = "scene.set_transform",
+            .description = "Updates a Scene V2 entity transform",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    const auto *data =
+                        ctx.getPayload<Actions::SetTransformPayload>();
+                    if (!data || !ctx.sceneCtx.state || !ctx.resolveSession() ||
+                        data->entityId == UUID::null) {
+                        return false;
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    const entt::entity ent =
+                        ctx.sceneCtx.state->findEntity(data->entityId);
+                    return ent != entt::null && reg.valid(ent) &&
+                           reg.all_of<Canvas::ECS::Comps::Transform>(ent);
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    const auto *data =
+                        ctx.getPayload<Actions::SetTransformPayload>();
+                    auto sess = ctx.resolveSession();
+                    if (!data || !ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for scene.set_transform");
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+                    const entt::entity ent =
+                        sceneState.findEntity(data->entityId);
+                    if (ent == entt::null || !reg.valid(ent) ||
+                        !reg.all_of<Canvas::ECS::Comps::Transform>(ent)) {
+                        return ActionResult::failure(
+                            "Entity transform not found");
+                    }
+
+                    auto &tf = reg.get<Canvas::ECS::Comps::Transform>(ent);
+                    const glm::vec2 nextScale =
+                        data->scale.value_or(tf.scale);
+                    const float nextRot = data->rotation.value_or(tf.rotation);
+                    if (tf.position == data->position &&
+                        tf.scale == nextScale && tf.rotation == nextRot) {
+                        return ActionResult::success(tf.position);
+                    }
+
+                    auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                    auto &txnCtx = txnScope.ctx();
+                    auto ch = txnCtx.initChange<Canvas::ECS::Comps::Transform>(
+                        data->entityId, ChangeType::update);
+                    tf.position = data->position;
+                    tf.scale = nextScale;
+                    tf.rotation = nextRot;
+                    ch.valPtr = &tf;
+                    txnCtx.submitChange(ch);
+                    txnScope.commit();
+                    return ActionResult::success(tf.position);
+                },
+        };
+        registerAction(std::move(setTransformAction));
+
+        ActionDesc setConnectionStyleAction{
+            .name = "scene.set_connection_style",
+            .description = "Updates Scene V2 connection style and routing",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    const auto *data =
+                        ctx.getPayload<Actions::SetConnectionStylePayload>();
+                    if (!data || !ctx.sceneCtx.state || !ctx.resolveSession() ||
+                        data->connectionId == UUID::null) {
+                        return false;
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    const entt::entity ent =
+                        ctx.sceneCtx.state->findEntity(data->connectionId);
+                    return ent != entt::null && reg.valid(ent) &&
+                           reg.all_of<Canvas::ECS::Comps::Connection>(ent);
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    const auto *data =
+                        ctx.getPayload<Actions::SetConnectionStylePayload>();
+                    auto sess = ctx.resolveSession();
+                    if (!data || !ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for "
+                            "scene.set_connection_style");
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+                    const entt::entity ent =
+                        sceneState.findEntity(data->connectionId);
+                    if (ent == entt::null || !reg.valid(ent) ||
+                        !reg.all_of<Canvas::ECS::Comps::Connection>(ent)) {
+                        return ActionResult::failure("Connection not found");
+                    }
+
+                    auto &conn = reg.get<Canvas::ECS::Comps::Connection>(ent);
+                    const auto nextMode =
+                        data->routeMode.value_or(conn.routeMode);
+                    const bool nextUseColor =
+                        data->useCustomColor.value_or(conn.useCustomColor);
+                    const glm::vec4 nextColor =
+                        data->customColor.value_or(conn.customColor);
+                    const bool willResetSegs =
+                        data->resetCustomSegments &&
+                        (conn.hasCustomSegments || !conn.segments.empty());
+
+                    if (conn.routeMode == nextMode &&
+                        conn.useCustomColor == nextUseColor &&
+                        conn.customColor == nextColor && !willResetSegs) {
+                        return ActionResult::success(data->connectionId);
+                    }
+
+                    auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                    auto &txnCtx = txnScope.ctx();
+                    auto ch = txnCtx.initChange<Canvas::ECS::Comps::Connection>(
+                        data->connectionId, ChangeType::update);
+                    conn.routeMode = nextMode;
+                    conn.useCustomColor = nextUseColor;
+                    conn.customColor = nextColor;
+                    if (data->resetCustomSegments) {
+                        conn.hasCustomSegments = false;
+                        conn.segments.clear();
+                    }
+                    ch.valPtr = &conn;
+                    txnCtx.submitChange(ch);
+                    txnScope.commit();
+
+                    if (auto *cache =
+                            reg.try_get<Canvas::ECS::Comps::ConnectionRouteCache>(
+                                ent)) {
+                        cache->valid = false;
+                    }
+                    return ActionResult::success(data->connectionId);
+                },
+        };
+        registerAction(std::move(setConnectionStyleAction));
+
+        ActionDesc selectEntitiesAction{
+            .name = "scene.select_entities",
+            .description = "Updates Scene V2 entity selection",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    return ctx.sceneCtx.state != nullptr &&
+                           ctx.getPayload<Actions::SelectEntitiesPayload>() !=
+                               nullptr;
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    const auto *data =
+                        ctx.getPayload<Actions::SelectEntitiesPayload>();
+                    if (!data || !ctx.sceneCtx.state) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for "
+                            "scene.select_entities");
+                    }
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+
+                    if (data->clearExisting) {
+                        reg.clear<Canvas::ECS::Comps::Selected>();
+                    }
+
+                    size_t selectedCount = 0;
+                    for (const UUID &id : data->entityIds) {
+                        const entt::entity ent = sceneState.findEntity(id);
+                        if (ent == entt::null || !reg.valid(ent)) {
+                            continue;
+                        }
+                        if (data->toggle) {
+                            if (reg.all_of<Canvas::ECS::Comps::Selected>(ent)) {
+                                reg.remove<Canvas::ECS::Comps::Selected>(ent);
+                            } else {
+                                reg.emplace<Canvas::ECS::Comps::Selected>(ent);
+                                ++selectedCount;
+                            }
+                        } else {
+                            reg.emplace_or_replace<Canvas::ECS::Comps::Selected>(
+                                ent);
+                            ++selectedCount;
+                        }
+                    }
+
+                    return ActionResult::success(selectedCount);
+                },
+        };
+        registerAction(std::move(selectEntitiesAction));
+
         registerAction(Actions::AddCompAction());
     }
 

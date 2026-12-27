@@ -1,10 +1,13 @@
 #pragma once
 
+#include "bess_core/scene_v2/entt_components.h"
 #include "common/bess_api.h"
 #include "common/bess_uuid.h"
 #include "common/types.h"
 #include "glm.hpp"
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace Bess::Core::ActionSystem::Actions {
     struct BESS_API ToggleInputPayload {
@@ -27,5 +30,31 @@ namespace Bess::Core::ActionSystem::Actions {
     struct BESS_API AttachProbePayload {
         UUID probeId = UUID::null;
         UUID portId = UUID::null;
+    };
+
+    struct BESS_API RenameEntityPayload {
+        UUID entityId = UUID::null;
+        std::string name;
+    };
+
+    struct BESS_API SetTransformPayload {
+        UUID entityId = UUID::null;
+        glm::vec3 position{0.f};
+        std::optional<glm::vec2> scale;
+        std::optional<float> rotation;
+    };
+
+    struct BESS_API SetConnectionStylePayload {
+        UUID connectionId = UUID::null;
+        std::optional<Canvas::ECS::Comps::WireRouteMode> routeMode;
+        std::optional<bool> useCustomColor;
+        std::optional<glm::vec4> customColor;
+        bool resetCustomSegments = false;
+    };
+
+    struct BESS_API SelectEntitiesPayload {
+        std::vector<UUID> entityIds;
+        bool clearExisting = true;
+        bool toggle = false;
     };
 } // namespace Bess::Core::ActionSystem::Actions
