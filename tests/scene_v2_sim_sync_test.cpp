@@ -2,6 +2,7 @@
 #include "bess_core/project_session/project_session.h"
 #include "bess_core/project_session/project_transaction_v2.h"
 #include "bess_core/scene_v2/components_scene.h"
+#include "bess_core/scene_v2/connection_ops.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/entt_systems.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
@@ -368,4 +369,250 @@ TEST_F(SceneV2SimSyncTest,
     txn->redo();
     EXPECT_EQ(state.findEntity(id), entt::entity{entt::null});
     EXPECT_EQ(reg.view<ECS::Comps::Id>().size(), 0u);
+}
+
+namespace {
+    struct TestGateEntities {
+        UUID simId = UUID::null;
+        UUID gateId = UUID::null;
+        UUID inPortId = UUID::null;
+        UUID outPortId = UUID::null;
+    };
+
+    TestGateEntities createTestGate(Bess::Core::Canvas::ISceneState &state,
+                                    SimulationEngine &sim,
+                                    const std::string &name,
+                                    const glm::vec3 &pos) {
+        TestGateEntities out;
+        auto def = makeDigitalDef(name, 1, 1);
+        out.simId = sim.addComponent(def);
+        EXPECT_NE(out.simId, UUID::null);
+
+        auto &reg = state.getRegistry();
+        const entt::entity gateEnt = reg.create();
+        out.gateId = reg.emplace<ECS::Comps::Id>(gateEnt).id;
+        reg.emplace<ECS::Comps::Transform>(
+            gateEnt, glm::vec2(100.f, 60.f), pos);
+        reg.emplace<ECS::Comps::Label>(gateEnt, name);
+        reg.emplace<ECS::Comps::SimEngineHandle>(
+            gateEnt, out.simId, UUID::null, def);
+        auto &children = reg.emplace<ECS::Comps::Children>(gateEnt).children;
+
+        const entt::entity inEnt = reg.create();
+        out.inPortId = reg.emplace<ECS::Comps::Id>(inEnt).id;
+        reg.emplace<ECS::Comps::Transform>(
+            inEnt, glm::vec2(4.f, 4.f), glm::vec3(-45.f, 0.f, 0.001f));
+        reg.emplace<ECS::Comps::Parent>(inEnt, out.gateId, gateEnt);
+        reg.emplace<ECS::Comps::Port>(
+            inEnt, PortDirection::input, SignalKind::digital, out.simId, 0);
+        reg.emplace<ECS::Comps::PortConnections>(inEnt);
+        children.insert(out.inPortId);
+
+        const entt::entity outEnt = reg.create();
+        out.outPortId = reg.emplace<ECS::Comps::Id>(outEnt).id;
+        reg.emplace<ECS::Comps::Transform>(
+            outEnt, glm::vec2(4.f, 4.f), glm::vec3(45.f, 0.f, 0.001f));
+        reg.emplace<ECS::Comps::Parent>(outEnt, out.gateId, gateEnt);
+        reg.emplace<ECS::Comps::Port>(
+            outEnt, PortDirection::output, SignalKind::digital, out.simId, 0);
+        reg.emplace<ECS::Comps::PortConnections>(outEnt);
+        children.insert(out.outPortId);
+
+        return out;
+    }
+} // namespace
+
+TEST_F(SceneV2SimSyncTest,
+       ConnectPortEntitiesNormalizesDirectionRejectsDuplicatesAndUndoRedoes) {
+    namespace ConnV2 = Bess::Core::Canvas::ConnectionsV2;
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto &sim = session->sim();
+
+    const auto gateA =
+        createTestGate(state, sim, "ConnSrc", {0.f, 0.f, 0.f});
+    const auto gateB =
+        createTestGate(state, sim, "ConnDst", {220.f, 0.f, 0.f});
+
+    // Same-direction connection must be rejected.
+    EXPECT_FALSE(
+        ConnV2::canConnectPortEntities(state, sim, gateA.outPortId, gateB.outPortId)
+            .first);
+    EXPECT_EQ(ConnV2::connectPortEntities(
+                  *session, scene->getSceneId(), gateA.outPortId, gateB.outPortId),
+              UUID::null);
+
+    // Reverse click order (input -> output) must normalize to output -> input.
+    const UUID connId = ConnV2::connectPortEntities(
+        *session, scene->getSceneId(), gateB.inPortId, gateA.outPortId);
+    ASSERT_NE(connId, UUID::null);
+
+    const entt::entity connEnt = state.findEntity(connId);
+    ASSERT_NE(connEnt, entt::entity{entt::null});
+    const auto &connComp = reg.get<ECS::Comps::Connection>(connEnt);
+    EXPECT_EQ(connComp.startPortId, gateA.outPortId);
+    EXPECT_EQ(connComp.endPortId, gateB.inPortId);
+
+    const auto &srcPC =
+        reg.get<ECS::Comps::PortConnections>(state.findEntity(gateA.outPortId));
+    const auto &dstPC =
+        reg.get<ECS::Comps::PortConnections>(state.findEntity(gateB.inPortId));
+    EXPECT_TRUE(srcPC.connections.contains(connId));
+    EXPECT_TRUE(dstPC.connections.contains(connId));
+    ASSERT_EQ(sim.getConnections(gateA.simId).outputs.at(0).size(), 1u);
+    EXPECT_EQ(sim.getConnections(gateA.simId).outputs.at(0).at(0).first,
+              gateB.simId);
+
+    // Duplicate edge must be rejected.
+    EXPECT_FALSE(
+        ConnV2::canConnectPortEntities(state, sim, gateA.outPortId, gateB.inPortId)
+            .first);
+
+    // Undo removes wire, clears adjacency, and disconnects SimulationEngine.
+    txn->undo();
+    EXPECT_EQ(state.findEntity(connId), entt::entity{entt::null});
+    EXPECT_TRUE(
+        reg.get<ECS::Comps::PortConnections>(state.findEntity(gateA.outPortId))
+            .connections.empty());
+    EXPECT_TRUE(
+        reg.get<ECS::Comps::PortConnections>(state.findEntity(gateB.inPortId))
+            .connections.empty());
+    EXPECT_TRUE(sim.getConnections(gateA.simId).outputs.at(0).empty());
+
+    // Redo restores wire, adjacency, and SimulationEngine edge.
+    txn->redo();
+    ASSERT_NE(state.findEntity(connId), entt::entity{entt::null});
+    EXPECT_TRUE(
+        reg.get<ECS::Comps::PortConnections>(state.findEntity(gateA.outPortId))
+            .connections.contains(connId));
+    EXPECT_TRUE(
+        reg.get<ECS::Comps::PortConnections>(state.findEntity(gateB.inPortId))
+            .connections.contains(connId));
+    ASSERT_EQ(sim.getConnections(gateA.simId).outputs.at(0).size(), 1u);
+}
+
+TEST_F(SceneV2SimSyncTest, DeleteSelectedConnectionAndGateCascadeUndoRedo) {
+    namespace ConnV2 = Bess::Core::Canvas::ConnectionsV2;
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto &sim = session->sim();
+
+    const auto gateA =
+        createTestGate(state, sim, "CascadeSrc", {0.f, 0.f, 0.f});
+    const auto gateB =
+        createTestGate(state, sim, "CascadeDst", {220.f, 0.f, 0.f});
+
+    const UUID connId = ConnV2::connectPortEntities(
+        *session, scene->getSceneId(), gateA.outPortId, gateB.inPortId);
+    ASSERT_NE(connId, UUID::null);
+
+    Bess::Core::ActionSystem::ActionSubSystem actions;
+    actions.onInit();
+    Bess::Core::ActionSystem::ActionExecCtx execCtx;
+    execCtx.projCtx.projSession = session;
+    execCtx.sceneCtx.state = &state;
+    execCtx.sceneCtx.sceneId = scene->getSceneId();
+
+    // 1) Delete only the wire entity.
+    reg.emplace_or_replace<ECS::Comps::Selected>(state.findEntity(connId));
+    ASSERT_TRUE(actions.executeAction("scene.del_sel", execCtx));
+    EXPECT_EQ(state.findEntity(connId), entt::entity{entt::null});
+    EXPECT_NE(state.findEntity(gateA.gateId), entt::entity{entt::null});
+    EXPECT_NE(state.findEntity(gateB.gateId), entt::entity{entt::null});
+    EXPECT_TRUE(
+        reg.get<ECS::Comps::PortConnections>(state.findEntity(gateA.outPortId))
+            .connections.empty());
+    EXPECT_TRUE(
+        reg.get<ECS::Comps::PortConnections>(state.findEntity(gateB.inPortId))
+            .connections.empty());
+    EXPECT_TRUE(sim.getConnections(gateA.simId).outputs.at(0).empty());
+
+    txn->undo();
+    ASSERT_NE(state.findEntity(connId), entt::entity{entt::null});
+    EXPECT_TRUE(
+        reg.get<ECS::Comps::PortConnections>(state.findEntity(gateA.outPortId))
+            .connections.contains(connId));
+    ASSERT_EQ(sim.getConnections(gateA.simId).outputs.at(0).size(), 1u);
+
+    txn->redo();
+    EXPECT_EQ(state.findEntity(connId), entt::entity{entt::null});
+    EXPECT_TRUE(sim.getConnections(gateA.simId).outputs.at(0).empty());
+
+    txn->undo();
+    ASSERT_NE(state.findEntity(connId), entt::entity{entt::null});
+    ASSERT_EQ(sim.getConnections(gateA.simId).outputs.at(0).size(), 1u);
+
+    // 2) Delete gateB -> cascades to its ports and the attached wire.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace_or_replace<ECS::Comps::Selected>(state.findEntity(gateB.gateId));
+    ASSERT_TRUE(actions.executeAction("scene.del_sel", execCtx));
+    EXPECT_EQ(state.findEntity(gateB.gateId), entt::entity{entt::null});
+    EXPECT_EQ(state.findEntity(gateB.inPortId), entt::entity{entt::null});
+    EXPECT_EQ(state.findEntity(connId), entt::entity{entt::null});
+    EXPECT_EQ(sim.getComponentDefinition(gateB.simId), nullptr);
+    EXPECT_TRUE(
+        reg.get<ECS::Comps::PortConnections>(state.findEntity(gateA.outPortId))
+            .connections.empty());
+    EXPECT_TRUE(sim.getConnections(gateA.simId).outputs.at(0).empty());
+
+    // Undo restores gateB, its ports, the wire, adjacency, and sim wiring.
+    txn->undo();
+    EXPECT_NE(state.findEntity(gateB.gateId), entt::entity{entt::null});
+    EXPECT_NE(state.findEntity(gateB.inPortId), entt::entity{entt::null});
+    EXPECT_NE(state.findEntity(connId), entt::entity{entt::null});
+    EXPECT_NE(sim.getComponentDefinition(gateB.simId), nullptr);
+    EXPECT_TRUE(
+        reg.get<ECS::Comps::PortConnections>(state.findEntity(gateA.outPortId))
+            .connections.contains(connId));
+    EXPECT_TRUE(
+        reg.get<ECS::Comps::PortConnections>(state.findEntity(gateB.inPortId))
+            .connections.contains(connId));
+    ASSERT_EQ(sim.getConnections(gateA.simId).outputs.at(0).size(), 1u);
+}
+
+TEST_F(SceneV2SimSyncTest, WireRouterForwardBackwardLoopAndBezier) {
+    namespace ConnV2 = Bess::Core::Canvas::ConnectionsV2;
+    std::vector<glm::vec2> pts;
+
+    // Forward Z-route through midpoint X.
+    ConnV2::WireRouteInput fwd;
+    fwd.startPos = {0.f, 0.f};
+    fwd.endPos = {200.f, 80.f};
+    fwd.mode = ECS::Comps::WireRouteMode::orthogonal;
+    ConnV2::computeWireRoute(fwd, pts);
+    ASSERT_EQ(pts.size(), 4u);
+    EXPECT_FLOAT_EQ(pts[1].x, 100.f);
+    EXPECT_FLOAT_EQ(pts[2].x, 100.f);
+    EXPECT_EQ(pts.front(), fwd.startPos);
+    EXPECT_EQ(pts.back(), fwd.endPos);
+
+    // Backward route must loop outside gate Y bounds.
+    ConnV2::WireRouteInput back;
+    back.startPos = {45.f, 0.f};
+    back.endPos = {-45.f, 0.f};
+    back.startParentPos = {0.f, 0.f};
+    back.startParentSize = {100.f, 60.f};
+    back.endParentPos = {0.f, 0.f};
+    back.endParentSize = {100.f, 60.f};
+    back.hasStartBounds = true;
+    back.hasEndBounds = true;
+    back.mode = ECS::Comps::WireRouteMode::orthogonal;
+    ConnV2::computeWireRoute(back, pts);
+    ASSERT_GE(pts.size(), 4u);
+    bool corridorOutside = false;
+    for (const auto &p : pts) {
+        if (std::abs(p.y) >= 30.f + 19.f) {
+            corridorOutside = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(corridorOutside);
+
+    // Bezier emits 4 control points.
+    ConnV2::WireRouteInput bez = fwd;
+    bez.mode = ECS::Comps::WireRouteMode::bezier;
+    ConnV2::computeWireRoute(bez, pts);
+    ASSERT_EQ(pts.size(), 4u);
+    EXPECT_EQ(pts.front(), fwd.startPos);
+    EXPECT_EQ(pts.back(), fwd.endPos);
 }

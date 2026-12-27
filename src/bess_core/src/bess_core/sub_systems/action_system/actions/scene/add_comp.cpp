@@ -217,21 +217,9 @@ namespace Bess::Core::ActionSystem::Actions {
                 initAddCompChange<Canvas::ECS::Comps::Port>(
                     changes, txnCtx, idEnt.id, ent);
 
-                auto &mouseEvts =
-                    reg.emplace<Canvas::ECS::Comps::MouseEvents>(ent);
-                initAddCompChange<Canvas::ECS::Comps::MouseEvents>(
+                reg.emplace<Canvas::ECS::Comps::PortConnections>(ent);
+                initAddCompChange<Canvas::ECS::Comps::PortConnections>(
                     changes, txnCtx, idEnt.id, ent);
-                mouseEvts.onMouseButton = [](const glm::vec2 &pos,
-                                             MouseButton button,
-                                             MouseButtonAction action,
-                                             const PickingId &info) -> bool {
-                    if (button == MouseButton::left) {
-                        if (action == MouseButtonAction::press) {
-                            BESS_TRACE("Slot {} Clicked", info.runtimeId);
-                        }
-                    }
-                    return true;
-                };
 
                 children.insert(idEnt.id);
             }
@@ -273,20 +261,8 @@ namespace Bess::Core::ActionSystem::Actions {
                 initAddCompChange<Canvas::ECS::Comps::Port>(
                     changes, txnCtx, idEnt.id, ent);
 
-                auto &mouseEvts =
-                    reg.emplace<Canvas::ECS::Comps::MouseEvents>(ent);
-                mouseEvts.onMouseButton = [](const glm::vec2 &pos,
-                                             MouseButton button,
-                                             MouseButtonAction action,
-                                             const PickingId &info) -> bool {
-                    if (button == MouseButton::left) {
-                        if (action == MouseButtonAction::press) {
-                            BESS_TRACE("Out Slot {} Clicked", info.runtimeId);
-                        }
-                    }
-                    return true;
-                };
-                initAddCompChange<Canvas::ECS::Comps::MouseEvents>(
+                reg.emplace<Canvas::ECS::Comps::PortConnections>(ent);
+                initAddCompChange<Canvas::ECS::Comps::PortConnections>(
                     changes, txnCtx, idEnt.id, ent);
 
                 children.insert(idEnt.id);

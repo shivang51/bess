@@ -1,6 +1,7 @@
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_transaction_v2.h"
+#include "bess_core/scene_v2/connection_ops.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "common/logger.h"
@@ -60,6 +61,15 @@ namespace Bess::Core::ActionSystem {
 
             if (toDelete.empty()) {
                 return;
+            }
+
+            // Cascade-delete any Connection entities attached to ports being
+            // deleted so no dangling wires remain.
+            const OrderedSet<UUID> attachedConns =
+                Canvas::ConnectionsV2::collectAttachedConnections(
+                    sceneState, reg, toDelete);
+            for (const UUID &connId : attachedConns) {
+                toDelete.insert(connId);
             }
 
             auto txnCtx = txn->begin(ctx.sceneCtx.sceneId);
@@ -192,6 +202,83 @@ namespace Bess::Core::ActionSystem {
                 }
             }
 
+            // Record standalone Connection deletions and detach deleted wires
+            // from any surviving Port's PortConnections adjacency list.
+            std::vector<
+                std::pair<::Bess::SimEngine::PortRef, ::Bess::SimEngine::PortRef>>
+                standaloneSimDisconnections;
+            for (const auto &entId : toDelete) {
+                const entt::entity ent = sceneState.findEntity(entId);
+                if (ent == entt::null || !reg.valid(ent)) {
+                    continue;
+                }
+                const auto *conn =
+                    reg.try_get<Canvas::ECS::Comps::Connection>(ent);
+                if (!conn) {
+                    continue;
+                }
+
+                const entt::entity startEnt =
+                    sceneState.findEntity(conn->startPortId);
+                const entt::entity endEnt =
+                    sceneState.findEntity(conn->endPortId);
+                const auto *srcPort =
+                    (startEnt != entt::null && reg.valid(startEnt))
+                        ? reg.try_get<Canvas::ECS::Comps::Port>(startEnt)
+                        : nullptr;
+                const auto *dstPort =
+                    (endEnt != entt::null && reg.valid(endEnt))
+                        ? reg.try_get<Canvas::ECS::Comps::Port>(endEnt)
+                        : nullptr;
+
+                if (srcPort && dstPort) {
+                    const EdgeKey key{srcPort->simId,
+                                      srcPort->idx,
+                                      dstPort->simId,
+                                      dstPort->idx};
+                    const auto srcRef =
+                        Canvas::ConnectionsV2::makePortRef(*srcPort);
+                    const auto dstRef =
+                        Canvas::ConnectionsV2::makePortRef(*dstPort);
+                    if (!hasRecordedEdge(key)) {
+                        recordedEdges.push_back(key);
+                        txnCtx.recordSimOp(SimTxnOp{
+                            .type = SimOpType::deleteConnection,
+                            .src = srcRef,
+                            .dst = dstRef,
+                        });
+                    }
+                    if (!deletedSimIds.contains(srcPort->simId) &&
+                        !deletedSimIds.contains(dstPort->simId)) {
+                        standaloneSimDisconnections.emplace_back(srcRef,
+                                                                 dstRef);
+                    }
+                }
+
+                auto detachFromPort = [&](entt::entity portEnt,
+                                          const UUID &portId) {
+                    if (portEnt == entt::null || !reg.valid(portEnt) ||
+                        toDelete.contains(portId)) {
+                        return;
+                    }
+                    auto *pc =
+                        reg.try_get<Canvas::ECS::Comps::PortConnections>(
+                            portEnt);
+                    if (!pc || !pc->connections.contains(entId)) {
+                        return;
+                    }
+                    auto change =
+                        txnCtx.initChange<Canvas::ECS::Comps::PortConnections>(
+                            portId, ChangeType::update);
+                    pc->connections.erase(entId);
+                    change.valPtr = pc;
+                    txnCtx.submitChange(change);
+                };
+
+                detachFromPort(startEnt, conn->startPortId);
+                detachFromPort(endEnt, conn->endPortId);
+            }
+
             // Detach any deleted entity from surviving parents' Children sets.
             for (const auto &entId : toDelete) {
                 const entt::entity ent = sceneState.findEntity(entId);
@@ -247,6 +334,10 @@ namespace Bess::Core::ActionSystem {
                 if (reg.orphan(ent)) {
                     reg.destroy(ent);
                 }
+            }
+
+            for (const auto &[srcRef, dstRef] : standaloneSimDisconnections) {
+                sim.deleteConnection(srcRef, dstRef);
             }
 
             for (const auto &simId : deletedSimIds) {
@@ -310,6 +401,38 @@ namespace Bess::Core::ActionSystem {
         };
 
         registerAction(delSelAction);
+
+        ActionDesc connectPortsAction{
+            .name = "scene.connect_ports",
+            .description = "Connects two ports in SimulationEngine and Scene V2",
+            .trigger = ActionTrigger::manual().withScope(ActionScope::scene),
+            .executeCB =
+                [](ActionExecCtx ctx) {
+                    if (!ctx.userData) {
+                        return;
+                    }
+                    auto *data =
+                        static_cast<Canvas::ConnectionsV2::ConnectPortsUserData *>(
+                            ctx.userData);
+                    auto sess = ctx.projCtx.projSession;
+                    if (!sess) {
+                        sess = GAppContext::getInstance()
+                                   .getSubSystem<ProjectSession>();
+                    }
+                    if (!sess) {
+                        return;
+                    }
+                    data->createdConnectionId =
+                        Canvas::ConnectionsV2::connectPortEntities(
+                            *sess,
+                            ctx.sceneCtx.sceneId,
+                            data->portAId,
+                            data->portBId,
+                            data->routeMode);
+                },
+        };
+
+        registerAction(connectPortsAction);
 
         registerAction(Actions::AddCompAction());
     }

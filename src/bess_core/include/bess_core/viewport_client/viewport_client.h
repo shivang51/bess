@@ -37,9 +37,14 @@ namespace Bess::Core {
         void handelMouseMove(const ViewportUpdateContext &ctx);
         void handelMouseWheel(const ViewportUpdateContext &ctx);
 
-        void handelLeftMouseAction(const MouseButtonAction &action);
-        void handelRightMouseAction(const MouseButtonAction &action);
+        void handelLeftMouseAction(const MouseButtonAction &action,
+                                   const ViewportUpdateContext &ctx);
+        void handelRightMouseAction(const MouseButtonAction &action,
+                                    const ViewportUpdateContext &ctx);
         void handelMiddleMouseAction(const MouseButtonAction &action);
+
+        void updateConnectionPreview(const ViewportUpdateContext &ctx);
+        void cancelConnectionPreview(const ViewportUpdateContext &ctx);
 
       private:
         std::shared_ptr<Canvas::ISceneBase> m_attachedScene = nullptr;
@@ -97,6 +102,22 @@ namespace Bess::Core {
                 shouldInitReadback = false;
             }
         } m_selBoxState = {};
+
+        struct ConnDragState {
+            bool isActive = false;
+            bool draggedAway = false;
+            UUID startPortId = UUID::null;
+            bool isStartOutput = true;
+            glm::vec2 startScreenPos{0.f};
+
+            void reset() {
+                isActive = false;
+                draggedAway = false;
+                startPortId = UUID::null;
+                isStartOutput = true;
+                startScreenPos = {0.f, 0.f};
+            }
+        } m_connDragState = {};
 
         FrameState m_frameState = {};
 

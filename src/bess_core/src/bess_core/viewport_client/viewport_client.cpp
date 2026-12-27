@@ -1,4 +1,5 @@
 #include "bess_core/viewport_client/viewport_client.h"
+#include "bess_core/scene_v2/connection_ops.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
@@ -22,6 +23,7 @@ namespace Bess::Core {
         m_prevFrameState = {};
         m_entDragState.reset();
         m_selBoxState.reset();
+        m_connDragState.reset();
     }
 
     void ViewportClient::destroy() {
@@ -40,6 +42,7 @@ namespace Bess::Core {
 
         m_entDragState.reset();
         m_selBoxState.reset();
+        m_connDragState.reset();
         m_attachedScene = scene;
         m_animSystem.attachToScene(scene);
     }
@@ -82,6 +85,13 @@ namespace Bess::Core {
         updateHoverState(ctx);
 
         handelInput(ctx);
+
+        if (m_connDragState.isActive) {
+            updateConnectionPreview(ctx);
+        } else if (ctx.viewportCtx && ctx.viewportCtx->connDrawCtx.isActive) {
+            ctx.viewportCtx->connDrawCtx.reset();
+            ctx.viewportCtx->drawMode = Viewport::ViewportDrawMode::none;
+        }
 
         m_prevFrameState = m_frameState;
         m_frameState = {};
@@ -249,9 +259,9 @@ namespace Bess::Core {
 
             if (!handled) {
                 if (mouseBtn == MouseButton::left) {
-                    handelLeftMouseAction(mouseAction);
+                    handelLeftMouseAction(mouseAction, ctx);
                 } else if (mouseBtn == MouseButton::right) {
-                    handelRightMouseAction(mouseAction);
+                    handelRightMouseAction(mouseAction, ctx);
                 } else if (mouseBtn == MouseButton::middle) {
                     handelMiddleMouseAction(mouseAction);
                 }
@@ -320,11 +330,25 @@ namespace Bess::Core {
             isValidEntt && reg.all_of<Canvas::ECS::Comps::Dragable>(entity);
 
         if (inputSubSystem->isMouseBtnPressed(MouseButton::middle)) {
-            const auto &frameInputState = inputSubSystem->getFrameInpState();
-
             const auto &mouseMove = inputSubSystem->getMouseMoveState();
             ctx.camera->incrementPos(-mouseMove.delta);
-        } else if ((!isValidEntt || m_selBoxState.isDragActive) &&
+            if (m_connDragState.isActive) {
+                updateConnectionPreview(ctx);
+            }
+            return;
+        }
+
+        if (m_connDragState.isActive) {
+            const glm::vec2 mouseScreen = ctx.viewportCtx->inputCtx.mousePos;
+            if (glm::length(mouseScreen - m_connDragState.startScreenPos) >
+                6.f) {
+                m_connDragState.draggedAway = true;
+            }
+            updateConnectionPreview(ctx);
+            return;
+        }
+
+        if ((!isValidEntt || m_selBoxState.isDragActive) &&
                    inputSubSystem->isMouseBtnPressed(
                        MouseButton::left)) { // Handle selection box drag
 
@@ -415,22 +439,92 @@ namespace Bess::Core {
         }
     }
 
-    void
-    ViewportClient::handelLeftMouseAction(const MouseButtonAction &action) {
+    void ViewportClient::handelLeftMouseAction(
+        const MouseButtonAction &action, const ViewportUpdateContext &ctx) {
         const auto &inputSubSystem =
             GAppContext::getInstance().getSubSystem<InputSubSystem>();
-        const auto &frameInputState = inputSubSystem->getFrameInpState();
 
         const bool isCtrlPressed = inputSubSystem->isCtrlPressed();
         const auto &pickingId = m_frameState.pickingId;
 
         const auto entity = (entt::entity)pickingId.runtimeId;
 
-        auto &reg = m_attachedScene->getSceneState()->getRegistry();
+        auto *sceneState = m_attachedScene->getSceneState().get();
+        auto &reg = sceneState->getRegistry();
 
         const bool isEntValid = pickingId.isValid() && reg.valid(entity);
+        const bool isPortEnt =
+            isEntValid && reg.all_of<Canvas::ECS::Comps::Port>(entity) &&
+            reg.all_of<Canvas::ECS::Comps::Id>(entity);
 
         m_frameState.leftMousePressed = action == MouseButtonAction::press;
+
+        auto tryConnectTo = [&](const UUID &targetPortId) {
+            auto actionSubSystem =
+                GAppContext::getInstance()
+                    .getSubSystem<ActionSystem::ActionSubSystem>();
+            if (!actionSubSystem) {
+                return;
+            }
+
+            Canvas::ConnectionsV2::ConnectPortsUserData userData;
+            userData.portAId = m_connDragState.startPortId;
+            userData.portBId = targetPortId;
+
+            ActionSystem::ActionExecCtx actionCtx;
+            actionCtx.projCtx.projSession =
+                GAppContext::getInstance().getSubSystem<ProjectSession>();
+            actionCtx.sceneCtx.state = sceneState;
+            actionCtx.sceneCtx.sceneId = m_attachedScene->getSceneId();
+            actionCtx.userData = &userData;
+
+            actionSubSystem->executeAction("scene.connect_ports", actionCtx);
+        };
+
+        if (action == MouseButtonAction::press) {
+            if (m_connDragState.isActive) {
+                if (isPortEnt) {
+                    const UUID clickedPortId =
+                        reg.get<Canvas::ECS::Comps::Id>(entity).id;
+                    if (clickedPortId != m_connDragState.startPortId) {
+                        tryConnectTo(clickedPortId);
+                    }
+                    cancelConnectionPreview(ctx);
+                    return;
+                }
+                cancelConnectionPreview(ctx);
+                // Fall through so clicking empty canvas clears selection.
+            } else if (isPortEnt) {
+                const UUID clickedPortId =
+                    reg.get<Canvas::ECS::Comps::Id>(entity).id;
+                const auto &port = reg.get<Canvas::ECS::Comps::Port>(entity);
+                m_connDragState.reset();
+                m_connDragState.isActive = true;
+                m_connDragState.startPortId = clickedPortId;
+                m_connDragState.isStartOutput =
+                    port.dir == ::Bess::SimEngine::PortDirection::output;
+                m_connDragState.startScreenPos =
+                    ctx.viewportCtx->inputCtx.mousePos;
+                updateConnectionPreview(ctx);
+                return;
+            }
+        } else if (action == MouseButtonAction::release) {
+            if (m_connDragState.isActive) {
+                if (isPortEnt) {
+                    const UUID releasedPortId =
+                        reg.get<Canvas::ECS::Comps::Id>(entity).id;
+                    if (releasedPortId != m_connDragState.startPortId) {
+                        tryConnectTo(releasedPortId);
+                        cancelConnectionPreview(ctx);
+                    }
+                    // Released on same port without dragging to another: stay
+                    // active for click-to-connect UX.
+                } else if (m_connDragState.draggedAway) {
+                    cancelConnectionPreview(ctx);
+                }
+                return;
+            }
+        }
 
         const size_t selCount = reg.view<Canvas::ECS::Comps::Selected>().size();
 
@@ -510,8 +604,13 @@ namespace Bess::Core {
         }
     }
 
-    void
-    ViewportClient::handelRightMouseAction(const MouseButtonAction &action) {
+    void ViewportClient::handelRightMouseAction(
+        const MouseButtonAction &action, const ViewportUpdateContext &ctx) {
+        if (action == MouseButtonAction::press && m_connDragState.isActive) {
+            cancelConnectionPreview(ctx);
+            return;
+        }
+
         const auto actionSubSystem =
             GAppContext::getInstance()
                 .getSubSystem<ActionSystem::ActionSubSystem>();
@@ -520,30 +619,103 @@ namespace Bess::Core {
         }
 
         if (action == MouseButtonAction::press) {
-            // constexpr auto actionName =
-            // ActionSystem::Actions::AddCompAction::Name;
-            // const auto *action = actionSubSystem->getAction(actionName);
-            // if (action) {
-            //     ActionSystem::ActionExecCtx ctx;
-            //     ctx.sceneCtx.state = m_attachedScene->getSceneState().get();
-            //     ctx.sceneCtx.sceneId = m_attachedScene->getSceneId();
-            //
-            //     ActionSystem::Actions::AddCompAction::UserData data{};
-            //     data.compDef =
-            //     ::Bess::SimEngine::ComponentCatalog::instance()
-            //                        .getComponentDefinition("AND Gate")
-            //                        ->clone();
-            //
-            //     ctx.userData = &data;
-            //
-            //     actionSubSystem->executeAction(actionName, ctx);
-            // }
+            // Context menu / right-click actions will be wired here.
         }
     }
 
     void
     ViewportClient::handelMiddleMouseAction(const MouseButtonAction &action) {
         m_frameState.middleMousePressed = action == MouseButtonAction::press;
+    }
+
+    void
+    ViewportClient::updateConnectionPreview(const ViewportUpdateContext &ctx) {
+        if (!m_attachedScene || !m_attachedScene->getSceneState() ||
+            !ctx.viewportCtx || !ctx.camera) {
+            return;
+        }
+
+        auto *sceneState = m_attachedScene->getSceneState().get();
+        auto &reg = sceneState->getRegistry();
+        const entt::entity startEnt =
+            sceneState->findEntity(m_connDragState.startPortId);
+        if (startEnt == entt::null || !reg.valid(startEnt) ||
+            !reg.all_of<Canvas::ECS::Comps::Port>(startEnt)) {
+            cancelConnectionPreview(ctx);
+            return;
+        }
+
+        auto &connCtx = ctx.viewportCtx->connDrawCtx;
+        connCtx.isActive = true;
+        connCtx.startCompId = m_connDragState.startPortId;
+        connCtx.isStartOutput = m_connDragState.isStartOutput;
+        ctx.viewportCtx->drawMode = Viewport::ViewportDrawMode::connection;
+
+        const glm::vec3 startWorld3 =
+            Canvas::ConnectionsV2::getEntityWorldPos(
+                *sceneState, reg, startEnt);
+        connCtx.startWorldPos = {startWorld3.x, startWorld3.y};
+        connCtx.startParentPos = {0.f, 0.f};
+        connCtx.startParentSize = {0.f, 0.f};
+        Canvas::ConnectionsV2::getPortParentBounds(*sceneState,
+                                                   reg,
+                                                   startEnt,
+                                                   connCtx.startParentPos,
+                                                   connCtx.startParentSize);
+
+        connCtx.hasHoverTarget = false;
+        connCtx.canConnectTarget = false;
+        connCtx.endParentPos = {0.f, 0.f};
+        connCtx.endParentSize = {0.f, 0.f};
+
+        const entt::entity hoverEnt =
+            (entt::entity)m_frameState.pickingId.runtimeId;
+        if (m_frameState.pickingId.isValid() && reg.valid(hoverEnt) &&
+            reg.all_of<Canvas::ECS::Comps::Port>(hoverEnt) &&
+            reg.all_of<Canvas::ECS::Comps::Id>(hoverEnt)) {
+            const UUID targetId =
+                reg.get<Canvas::ECS::Comps::Id>(hoverEnt).id;
+            if (targetId != m_connDragState.startPortId) {
+                const glm::vec3 targetWorld3 =
+                    Canvas::ConnectionsV2::getEntityWorldPos(
+                        *sceneState, reg, hoverEnt);
+                connCtx.endWorldPos = {targetWorld3.x, targetWorld3.y};
+                Canvas::ConnectionsV2::getPortParentBounds(
+                    *sceneState,
+                    reg,
+                    hoverEnt,
+                    connCtx.endParentPos,
+                    connCtx.endParentSize);
+                connCtx.hasHoverTarget = true;
+
+                if (auto sess = GAppContext::getInstance()
+                                    .getSubSystem<ProjectSession>()) {
+                    const auto [ok, _] =
+                        Canvas::ConnectionsV2::canConnectPortEntities(
+                            *sceneState,
+                            sess->sim(),
+                            m_connDragState.startPortId,
+                            targetId);
+                    connCtx.canConnectTarget = ok;
+                }
+                return;
+            }
+        }
+
+        connCtx.endWorldPos =
+            ctx.camera->toWorldPos(ctx.viewportCtx->inputCtx.mousePos);
+    }
+
+    void
+    ViewportClient::cancelConnectionPreview(const ViewportUpdateContext &ctx) {
+        m_connDragState.reset();
+        if (ctx.viewportCtx) {
+            ctx.viewportCtx->connDrawCtx.reset();
+            if (ctx.viewportCtx->drawMode ==
+                Viewport::ViewportDrawMode::connection) {
+                ctx.viewportCtx->drawMode = Viewport::ViewportDrawMode::none;
+            }
+        }
     }
 
 } // namespace Bess::Core

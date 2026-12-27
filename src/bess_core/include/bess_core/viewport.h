@@ -22,9 +22,29 @@ namespace Bess::Core::Viewport {
 
     struct BESS_API ViewportConnDrawContext {
         UUID startCompId = UUID::null;
+        bool isActive = false;
+        bool isStartOutput = true;
+        bool hasHoverTarget = false;
+        bool canConnectTarget = false;
+        glm::vec2 startWorldPos{0.f};
+        glm::vec2 endWorldPos{0.f};
+        glm::vec2 startParentPos{0.f};
+        glm::vec2 startParentSize{0.f};
+        glm::vec2 endParentPos{0.f};
+        glm::vec2 endParentSize{0.f};
 
         void reset() {
             startCompId = UUID::null;
+            isActive = false;
+            isStartOutput = true;
+            hasHoverTarget = false;
+            canConnectTarget = false;
+            startWorldPos = {0.f, 0.f};
+            endWorldPos = {0.f, 0.f};
+            startParentPos = {0.f, 0.f};
+            startParentSize = {0.f, 0.f};
+            endParentPos = {0.f, 0.f};
+            endParentSize = {0.f, 0.f};
         }
     };
 

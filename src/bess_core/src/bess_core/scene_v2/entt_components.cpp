@@ -42,6 +42,10 @@ namespace Bess::Core::Canvas::ECS::Comps {
         registerComponent<Children>("core.Children", true);
         registerComponent<Port>("core.Port", true);
         registerComponent<PortStateCache>("core.PortStateCache", false);
+        registerComponent<PortConnections>("core.PortConnections", true);
+        registerComponent<Connection>("core.Connection", true);
+        registerComponent<ConnectionRouteCache>("core.ConnectionRouteCache",
+                                                false);
         registerComponent<NodePins>("core.NodePins", true);
         registerComponent<ImageNode>("core.ImageNode", true);
         registerComponent<SimEngineHandle>("core.SimEngineHandle", true);

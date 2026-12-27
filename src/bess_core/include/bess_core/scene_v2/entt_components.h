@@ -170,6 +170,41 @@ namespace Bess::Core::Canvas::ECS::Comps {
         uint64_t revision = 0;
     };
 
+    // O(degree) adjacency list of Connection entity UUIDs attached to a Port.
+    struct PortConnections {
+        OrderedSet<UUID> connections;
+    };
+
+    enum class WireRouteMode : uint8_t {
+        orthogonal = 0,
+        bezier = 1,
+    };
+
+    // Visual + logical edge between two Port entities. Always normalized so
+    // startPortId is the output port and endPortId is the input port.
+    struct Connection {
+        UUID startPortId = UUID::null;
+        UUID endPortId = UUID::null;
+        WireRouteMode routeMode = WireRouteMode::orthogonal;
+        bool useCustomColor = false;
+        glm::vec4 customColor{1.f, 1.f, 1.f, 1.f};
+        std::vector<float> segmentOffsets;
+    };
+
+    // Runtime-only cached wire waypoints; recomputed only when endpoint or
+    // parent geometry changes.
+    struct ConnectionRouteCache {
+        glm::vec2 cachedStart{0.f};
+        glm::vec2 cachedEnd{0.f};
+        glm::vec2 cachedStartParentPos{0.f};
+        glm::vec2 cachedEndParentPos{0.f};
+        glm::vec2 cachedStartParentSize{0.f};
+        glm::vec2 cachedEndParentSize{0.f};
+        WireRouteMode cachedMode = WireRouteMode::orthogonal;
+        bool valid = false;
+        std::vector<glm::vec2> points;
+    };
+
     struct NodePins {
         std::vector<UUID> inputPins;
         std::vector<UUID> outputPins;
@@ -269,6 +304,18 @@ namespace Bess::Core::Canvas::ECS::Comps {
     REFLECT_BYTES(Port, dir, kind, simId, idx)
 
     REFLECT_BYTES_EMPTY(PortStateCache)
+
+    REFLECT_BYTES(PortConnections, connections)
+
+    REFLECT_BYTES(Connection,
+                  startPortId,
+                  endPortId,
+                  routeMode,
+                  useCustomColor,
+                  customColor,
+                  segmentOffsets)
+
+    REFLECT_BYTES_EMPTY(ConnectionRouteCache)
 
     REFLECT_BYTES(NodePins, inputPins, outputPins)
 

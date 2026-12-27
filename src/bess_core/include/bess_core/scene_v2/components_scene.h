@@ -19,6 +19,10 @@ namespace Bess::Core::Canvas {
       private:
         void drawReg(entt::registry &reg, View2D &view);
 
+        void drawConnections(entt::registry &reg, View2D &view);
+
+        void drawConnectionPreview(View2D &view);
+
         void drawEntity(entt::registry &reg,
                         entt::entity entity,
                         const ECS::Comps::Transform &transform,

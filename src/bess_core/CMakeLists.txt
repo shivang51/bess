@@ -92,6 +92,7 @@ set(Header_Files
 
 	"include/bess_core/scene_v2/scene_base.h"
 	"include/bess_core/scene_v2/components_scene.h"
+	"include/bess_core/scene_v2/connection_ops.h"
 	"include/bess_core/viewport_client/viewport_client.h"
 
 	"include/bess_core/asset_manager/asset_loader.h"
@@ -189,6 +190,7 @@ set(Source_Files
 	"src/bess_core/scene_v2/entt_components.cpp"
 	"src/bess_core/scene_v2/components_scene.cpp"
 	"src/bess_core/scene_v2/sim_sync_system.cpp"
+	"src/bess_core/scene_v2/connection_ops.cpp"
 	"src/bess_core/g_app_context.cpp"
 	
 	"src/bess_core/renderer/font.cpp"

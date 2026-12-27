@@ -1,5 +1,6 @@
 #include "bess_core/scene_v2/components_scene.h"
 #include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
+#include "bess_core/scene_v2/connection_ops.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/scene_base.h"
 #include "bess_core/settings/viewport_theme.h"
@@ -83,6 +84,10 @@ namespace Bess::Core::Canvas {
         view.beginFrame(ViewportTheme::colors.background);
 
         drawReg(m_sceneState->getRegistry(), view);
+        drawConnections(m_sceneState->getRegistry(), view);
+        if (view.viewportCtx && view.viewportCtx->connDrawCtx.isActive) {
+            drawConnectionPreview(view);
+        }
 
         view.renderer->drawCustomQuad(
             {.position = {0.f, 0.f},
@@ -147,6 +152,168 @@ namespace Bess::Core::Canvas {
         }
     }
 
+    void ComponentsScene::drawConnections(entt::registry &reg, View2D &view) {
+        if (!m_sceneState) {
+            return;
+        }
+
+        auto connView = reg.view<ECS::Comps::Id, ECS::Comps::Connection>();
+        for (const auto entity : connView) {
+            const auto &conn = connView.get<ECS::Comps::Connection>(entity);
+            const entt::entity startEnt =
+                m_sceneState->findEntity(conn.startPortId);
+            const entt::entity endEnt =
+                m_sceneState->findEntity(conn.endPortId);
+            if (startEnt == entt::null || endEnt == entt::null ||
+                !reg.valid(startEnt) || !reg.valid(endEnt)) {
+                continue;
+            }
+
+            const glm::vec3 startWorld3 =
+                ConnectionsV2::getEntityWorldPos(*m_sceneState, reg, startEnt);
+            const glm::vec3 endWorld3 =
+                ConnectionsV2::getEntityWorldPos(*m_sceneState, reg, endEnt);
+            const glm::vec2 startPos{startWorld3.x, startWorld3.y};
+            const glm::vec2 endPos{endWorld3.x, endWorld3.y};
+
+            glm::vec2 startParentPos{0.f}, startParentSize{0.f};
+            glm::vec2 endParentPos{0.f}, endParentSize{0.f};
+            const bool hasStartBounds = ConnectionsV2::getPortParentBounds(
+                *m_sceneState, reg, startEnt, startParentPos, startParentSize);
+            const bool hasEndBounds = ConnectionsV2::getPortParentBounds(
+                *m_sceneState, reg, endEnt, endParentPos, endParentSize);
+
+            auto &cache =
+                reg.get_or_emplace<ECS::Comps::ConnectionRouteCache>(entity);
+            constexpr float kDirtyEps = 0.01f;
+            const bool dirty =
+                !cache.valid || cache.cachedMode != conn.routeMode ||
+                glm::length(cache.cachedStart - startPos) > kDirtyEps ||
+                glm::length(cache.cachedEnd - endPos) > kDirtyEps ||
+                glm::length(cache.cachedStartParentPos - startParentPos) >
+                    kDirtyEps ||
+                glm::length(cache.cachedEndParentPos - endParentPos) >
+                    kDirtyEps ||
+                glm::length(cache.cachedStartParentSize - startParentSize) >
+                    kDirtyEps ||
+                glm::length(cache.cachedEndParentSize - endParentSize) >
+                    kDirtyEps;
+
+            if (dirty) {
+                ConnectionsV2::WireRouteInput routeIn;
+                routeIn.startPos = startPos;
+                routeIn.endPos = endPos;
+                routeIn.startParentPos = startParentPos;
+                routeIn.startParentSize = startParentSize;
+                routeIn.endParentPos = endParentPos;
+                routeIn.endParentSize = endParentSize;
+                routeIn.mode = conn.routeMode;
+                routeIn.hasStartBounds = hasStartBounds;
+                routeIn.hasEndBounds = hasEndBounds;
+                ConnectionsV2::computeWireRoute(routeIn, cache.points);
+
+                cache.cachedStart = startPos;
+                cache.cachedEnd = endPos;
+                cache.cachedStartParentPos = startParentPos;
+                cache.cachedEndParentPos = endParentPos;
+                cache.cachedStartParentSize = startParentSize;
+                cache.cachedEndParentSize = endParentSize;
+                cache.cachedMode = conn.routeMode;
+                cache.valid = true;
+            }
+
+            const bool isSelected = reg.all_of<ECS::Comps::Selected>(entity);
+            const bool isHovered =
+                reg.all_of<ECS::Comps::EntityHovered>(entity);
+
+            Renderer::Color color = ViewportTheme::colors.wire;
+            if (isSelected) {
+                color = ViewportTheme::colors.selectedWire;
+            } else if (conn.useCustomColor) {
+                color = Renderer::Color(conn.customColor);
+            } else if (const auto *stateCache =
+                           reg.try_get<ECS::Comps::PortStateCache>(startEnt)) {
+                color = resolvePortColor(stateCache);
+            }
+
+            const float thickness = (isSelected || isHovered) ? 3.6f : 2.4f;
+            const float zIndex = (isSelected || isHovered) ? 0.85f : 0.45f;
+            ConnectionsV2::drawWirePath(
+                view.renderer,
+                cache.points,
+                conn.routeMode,
+                color,
+                thickness,
+                zIndex,
+                PickingId{.runtimeId = static_cast<uint32_t>(entity)});
+        }
+    }
+
+    void ComponentsScene::drawConnectionPreview(View2D &view) {
+        if (!view.viewportCtx || !view.renderer) {
+            return;
+        }
+        const auto &connCtx = view.viewportCtx->connDrawCtx;
+        if (!connCtx.isActive) {
+            return;
+        }
+
+        ConnectionsV2::WireRouteInput routeIn;
+        if (connCtx.isStartOutput) {
+            routeIn.startPos = connCtx.startWorldPos;
+            routeIn.endPos = connCtx.endWorldPos;
+            routeIn.startParentPos = connCtx.startParentPos;
+            routeIn.startParentSize = connCtx.startParentSize;
+            routeIn.endParentPos = connCtx.endParentPos;
+            routeIn.endParentSize = connCtx.endParentSize;
+            routeIn.hasStartBounds =
+                glm::length(connCtx.startParentSize) > 0.f;
+            routeIn.hasEndBounds =
+                connCtx.hasHoverTarget &&
+                glm::length(connCtx.endParentSize) > 0.f;
+        } else {
+            // Flip so orthogonal stub exits right from source and enters left
+            // into the dragged input port.
+            routeIn.startPos = connCtx.endWorldPos;
+            routeIn.endPos = connCtx.startWorldPos;
+            routeIn.startParentPos = connCtx.endParentPos;
+            routeIn.startParentSize = connCtx.endParentSize;
+            routeIn.endParentPos = connCtx.startParentPos;
+            routeIn.endParentSize = connCtx.startParentSize;
+            routeIn.hasStartBounds =
+                connCtx.hasHoverTarget &&
+                glm::length(connCtx.endParentSize) > 0.f;
+            routeIn.hasEndBounds = glm::length(connCtx.startParentSize) > 0.f;
+        }
+        routeIn.mode = ECS::Comps::WireRouteMode::orthogonal;
+
+        std::vector<glm::vec2> previewPoints;
+        ConnectionsV2::computeWireRoute(routeIn, previewPoints);
+
+        Renderer::Color color = ViewportTheme::colors.ghostWire;
+        if (connCtx.hasHoverTarget) {
+            color = connCtx.canConnectTarget ? ViewportTheme::colors.stateHigh
+                                             : ViewportTheme::colors.error;
+        }
+
+        ConnectionsV2::drawWirePath(view.renderer,
+                                    previewPoints,
+                                    routeIn.mode,
+                                    color,
+                                    2.5f,
+                                    5.f,
+                                    PickingId::invalid());
+
+        Core::Renderer::CircleProps endDot;
+        endDot.position = connCtx.endWorldPos;
+        endDot.radius = 4.5f;
+        endDot.thickness = 0.f;
+        endDot.zIndex = 5.1f;
+        endDot.color = color;
+        endDot.id = PickingId::invalid();
+        view.renderer->drawCircle(endDot);
+    }
+
     void ComponentsScene::drawEntity(entt::registry &reg,
                                      entt::entity entity,
                                      const ECS::Comps::Transform &transform,
@@ -189,9 +356,12 @@ namespace Bess::Core::Canvas {
             const auto *stateCache =
                 reg.try_get<ECS::Comps::PortStateCache>(entity);
             const auto color = resolvePortColor(stateCache);
-            const auto isConnected = false;
+            const auto *portConns =
+                reg.try_get<ECS::Comps::PortConnections>(entity);
+            const bool isConnected =
+                portConns && !portConns->connections.empty();
             const auto isLeftSlot =
-                port->dir == SimEngine::PortDirection::input;
+                port->dir == ::Bess::SimEngine::PortDirection::input;
 
             auto *label = reg.try_get<ECS::Comps::Label>(entity);
 
