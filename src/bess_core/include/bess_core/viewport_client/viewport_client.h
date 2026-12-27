@@ -119,6 +119,58 @@ namespace Bess::Core {
             }
         } m_connDragState = {};
 
+        struct WireSegDragState {
+            bool isActive = false;
+            bool moved = false;
+            entt::entity connEnt = entt::null;
+            UUID connId = UUID::null;
+            uint32_t activeSegIdx = 0;
+            bool isVerticalSeg = false;
+            bool hasNextCompensate = false;
+            glm::vec2 startMouseWorld{0.f};
+            float initialPrevDelta = 0.f;
+            float initialNextDelta = 0.f;
+            TxnContext txnCtx = {};
+            TxnChange txnChange = {};
+            std::vector<std::pair<entt::entity, TxnChange>> jointTxnChanges;
+
+            void reset() {
+                isActive = false;
+                moved = false;
+                connEnt = entt::null;
+                connId = UUID::null;
+                activeSegIdx = 0;
+                isVerticalSeg = false;
+                hasNextCompensate = false;
+                startMouseWorld = {0.f, 0.f};
+                initialPrevDelta = 0.f;
+                initialNextDelta = 0.f;
+                txnCtx = {};
+                txnChange = {};
+                jointTxnChanges.clear();
+            }
+        } m_wireSegDragState = {};
+
+        struct JointDragState {
+            bool isPending = false;
+            bool isSliding = false;
+            entt::entity jointEnt = entt::null;
+            UUID jointId = UUID::null;
+            glm::vec2 startScreenPos{0.f};
+            TxnContext txnCtx = {};
+            TxnChange txnChange = {};
+
+            void reset() {
+                isPending = false;
+                isSliding = false;
+                jointEnt = entt::null;
+                jointId = UUID::null;
+                startScreenPos = {0.f, 0.f};
+                txnCtx = {};
+                txnChange = {};
+            }
+        } m_jointDragState = {};
+
         FrameState m_frameState = {};
 
         Canvas::ECS::Systems::AnimationSystem m_animSystem;

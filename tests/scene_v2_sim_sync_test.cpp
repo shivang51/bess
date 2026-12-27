@@ -616,3 +616,363 @@ TEST_F(SceneV2SimSyncTest, WireRouterForwardBackwardLoopAndBezier) {
     EXPECT_EQ(pts.front(), fwd.startPos);
     EXPECT_EQ(pts.back(), fwd.endPos);
 }
+
+TEST_F(SceneV2SimSyncTest, WireHeadInteriorTailSegmentDragAddsSegments) {
+    namespace ConnV2 = Bess::Core::Canvas::ConnectionsV2;
+    using Ori = ECS::Comps::WireSegOrientation;
+
+    auto assertOrthogonal = [](const std::vector<glm::vec2> &pts,
+                               const glm::vec2 &start,
+                               const glm::vec2 &end) {
+        ASSERT_GE(pts.size(), 2u);
+        EXPECT_NEAR(pts.front().x, start.x, 1e-3f);
+        EXPECT_NEAR(pts.front().y, start.y, 1e-3f);
+        EXPECT_NEAR(pts.back().x, end.x, 1e-3f);
+        EXPECT_NEAR(pts.back().y, end.y, 1e-3f);
+        for (size_t i = 0; i + 1 < pts.size(); ++i) {
+            const glm::vec2 d = pts[i + 1] - pts[i];
+            const bool axisAligned =
+                std::abs(d.x) < 1e-3f || std::abs(d.y) < 1e-3f;
+            EXPECT_TRUE(axisAligned)
+                << "Segment " << i << " not orthogonal: dx=" << d.x
+                << " dy=" << d.y;
+        }
+    };
+
+    const glm::vec2 start{0.f, 0.f};
+    const glm::vec2 end{200.f, 80.f};
+
+    // 1) Initial forward Z-route has 3 draggable orthogonal segments (0, 1, 2).
+    ConnV2::WireRouteInput baseIn;
+    baseIn.startPos = start;
+    baseIn.endPos = end;
+    baseIn.mode = ECS::Comps::WireRouteMode::orthogonal;
+    std::vector<glm::vec2> pts;
+    ConnV2::computeWireRoute(baseIn, pts);
+    ASSERT_EQ(pts.size(), 4u);
+
+    bool isVertical = false;
+    ASSERT_TRUE(
+        ConnV2::getWireSegmentOrientation(pts, baseIn.mode, 0, isVertical));
+    EXPECT_FALSE(isVertical);
+    ASSERT_TRUE(
+        ConnV2::getWireSegmentOrientation(pts, baseIn.mode, 1, isVertical));
+    EXPECT_TRUE(isVertical);
+    ASSERT_TRUE(
+        ConnV2::getWireSegmentOrientation(pts, baseIn.mode, 2, isVertical));
+    EXPECT_FALSE(isVertical);
+    EXPECT_FALSE(
+        ConnV2::getWireSegmentOrientation(
+            pts, ECS::Comps::WireRouteMode::bezier, 1, isVertical));
+
+    // 2) Dragging HEAD (segIdx = 0) adds 2 segments preserving a horizontal
+    // exit stub from the gate port.
+    ECS::Comps::Connection headConn;
+    const auto headPrep =
+        ConnV2::prepareWireSegmentDrag(headConn, pts, 0, false);
+    ASSERT_TRUE(headPrep.valid);
+    EXPECT_EQ(headPrep.insertedAtFront, 2u);
+    EXPECT_EQ(headPrep.activeSegIdx, 2u);
+    EXPECT_FALSE(headPrep.isVerticalSeg);
+    EXPECT_TRUE(headConn.hasCustomSegments);
+    ASSERT_EQ(headConn.segments.size(), 4u);
+
+    ConnV2::applyWireSegmentDragDelta(
+        headConn, headPrep.activeSegIdx, 30.f, 0.f, 0.f, false);
+    ConnV2::WireRouteInput customIn = baseIn;
+    customIn.hasCustomSegments = true;
+    customIn.segments = headConn.segments;
+    ConnV2::computeWireRoute(customIn, pts);
+    ASSERT_EQ(pts.size(), 6u);
+    assertOrthogonal(pts, start, end);
+    EXPECT_GT(pts[1].x, start.x + 15.f);
+    EXPECT_FLOAT_EQ(pts[1].y, start.y);
+    EXPECT_FLOAT_EQ(pts[2].y, 30.f);
+    EXPECT_FLOAT_EQ(pts[3].y, 30.f);
+
+    // 3) Dragging TAIL (segIdx = 2) adds 2 segments preserving a horizontal
+    // entry stub into the destination port.
+    ConnV2::computeWireRoute(baseIn, pts);
+    ECS::Comps::Connection tailConn;
+    const auto tailPrep =
+        ConnV2::prepareWireSegmentDrag(tailConn, pts, 2, false);
+    ASSERT_TRUE(tailPrep.valid);
+    EXPECT_EQ(tailPrep.insertedAtFront, 0u);
+    EXPECT_EQ(tailPrep.activeSegIdx, 2u);
+    EXPECT_FALSE(tailPrep.isVerticalSeg);
+    ASSERT_EQ(tailConn.segments.size(), 4u);
+
+    const float initTailPrev = tailConn.segments[tailPrep.activeSegIdx - 1].delta;
+    ConnV2::applyWireSegmentDragDelta(
+        tailConn, tailPrep.activeSegIdx, -25.f, initTailPrev, 0.f, false);
+    customIn.segments = tailConn.segments;
+    ConnV2::computeWireRoute(customIn, pts);
+    ASSERT_EQ(pts.size(), 6u);
+    assertOrthogonal(pts, start, end);
+    EXPECT_FLOAT_EQ(pts[2].y, 55.f);
+    EXPECT_FLOAT_EQ(pts[3].y, 55.f);
+    EXPECT_LT(pts[4].x, end.x - 15.f);
+    EXPECT_FLOAT_EQ(pts[4].y, end.y);
+
+    // 4) Dragging a straight 2-point horizontal wire materializes a clean
+    // U-detour keeping stubs on both ends.
+    ConnV2::WireRouteInput straightIn;
+    straightIn.startPos = {0.f, 50.f};
+    straightIn.endPos = {160.f, 50.f};
+    straightIn.mode = ECS::Comps::WireRouteMode::orthogonal;
+    ConnV2::computeWireRoute(straightIn, pts);
+    ASSERT_EQ(pts.size(), 2u);
+
+    ECS::Comps::Connection straightConn;
+    const auto straightPrep =
+        ConnV2::prepareWireSegmentDrag(straightConn, pts, 0, false);
+    ASSERT_TRUE(straightPrep.valid);
+    EXPECT_EQ(straightPrep.activeSegIdx, 2u);
+    EXPECT_FALSE(straightPrep.isVerticalSeg);
+    ConnV2::applyWireSegmentDragDelta(
+        straightConn, straightPrep.activeSegIdx, -30.f, 0.f, 0.f, false);
+    straightIn.hasCustomSegments = true;
+    straightIn.segments = straightConn.segments;
+    ConnV2::computeWireRoute(straightIn, pts);
+    ASSERT_EQ(pts.size(), 6u);
+    assertOrthogonal(pts, straightIn.startPos, straightIn.endPos);
+    EXPECT_FLOAT_EQ(pts[2].y, 20.f);
+    EXPECT_FLOAT_EQ(pts[3].y, 20.f);
+    EXPECT_EQ(straightConn.segments[0].orientation, Ori::horizontal);
+}
+
+TEST_F(SceneV2SimSyncTest, ToggleWireRouteActionUndoRedo) {
+    namespace ConnV2 = Bess::Core::Canvas::ConnectionsV2;
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto &sim = session->sim();
+
+    const auto gateA =
+        createTestGate(state, sim, "ToggleSrc", {0.f, 0.f, 0.f});
+    const auto gateB =
+        createTestGate(state, sim, "ToggleDst", {220.f, 0.f, 0.f});
+    const UUID connId = ConnV2::connectPortEntities(
+        *session, scene->getSceneId(), gateA.outPortId, gateB.inPortId);
+    ASSERT_NE(connId, UUID::null);
+
+    const entt::entity connEnt = state.findEntity(connId);
+    ASSERT_NE(connEnt, entt::entity{entt::null});
+    reg.emplace_or_replace<ECS::Comps::Selected>(connEnt);
+    auto &connComp = reg.get<ECS::Comps::Connection>(connEnt);
+    connComp.hasCustomSegments = true;
+    connComp.segments = {
+        {ECS::Comps::WireSegOrientation::horizontal, 90.f},
+        {ECS::Comps::WireSegOrientation::vertical, 20.f},
+    };
+
+    Bess::Core::ActionSystem::ActionSubSystem actions;
+    actions.onInit();
+    Bess::Core::ActionSystem::ActionExecCtx execCtx;
+    execCtx.projCtx.projSession = session;
+    execCtx.sceneCtx.state = &state;
+    execCtx.sceneCtx.sceneId = scene->getSceneId();
+
+    ASSERT_TRUE(actions.executeAction("scene.toggle_wire_route", execCtx));
+    EXPECT_EQ(reg.get<ECS::Comps::Connection>(connEnt).routeMode,
+              ECS::Comps::WireRouteMode::bezier);
+    EXPECT_FALSE(reg.get<ECS::Comps::Connection>(connEnt).hasCustomSegments);
+    EXPECT_TRUE(reg.get<ECS::Comps::Connection>(connEnt).segments.empty());
+
+    txn->undo();
+    EXPECT_EQ(reg.get<ECS::Comps::Connection>(connEnt).routeMode,
+              ECS::Comps::WireRouteMode::orthogonal);
+    EXPECT_TRUE(reg.get<ECS::Comps::Connection>(connEnt).hasCustomSegments);
+    ASSERT_EQ(reg.get<ECS::Comps::Connection>(connEnt).segments.size(), 2u);
+    EXPECT_FLOAT_EQ(reg.get<ECS::Comps::Connection>(connEnt).segments[0].delta,
+                    90.f);
+
+    txn->redo();
+    EXPECT_EQ(reg.get<ECS::Comps::Connection>(connEnt).routeMode,
+              ECS::Comps::WireRouteMode::bezier);
+    EXPECT_FALSE(reg.get<ECS::Comps::Connection>(connEnt).hasCustomSegments);
+    EXPECT_TRUE(reg.get<ECS::Comps::Connection>(connEnt).segments.empty());
+}
+
+TEST_F(SceneV2SimSyncTest, ConnectionJointCreateBranchNestedAndUndoRedo) {
+    namespace ConnV2 = Bess::Core::Canvas::ConnectionsV2;
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto &sim = session->sim();
+
+    const auto gateA = createTestGate(state, sim, "SrcA", {0.f, 0.f, 0.f});
+    const auto gateB = createTestGate(state, sim, "DstB", {240.f, 0.f, 0.f});
+    const auto gateC =
+        createTestGate(state, sim, "DstC", {240.f, 120.f, 0.f});
+    const auto gateD =
+        createTestGate(state, sim, "DstD", {240.f, 240.f, 0.f});
+
+    // Base Wire 1: gateA -> gateB.
+    const UUID wire1Id = ConnV2::connectPortEntities(
+        *session, scene->getSceneId(), gateA.outPortId, gateB.inPortId);
+    ASSERT_NE(wire1Id, UUID::null);
+    const entt::entity wire1Ent = state.findEntity(wire1Id);
+    ASSERT_TRUE(ConnV2::ensureConnectionRoute(state, reg, wire1Ent));
+
+    // Only input ports can tap off a wire.
+    EXPECT_FALSE(ConnV2::canConnectPortToConnection(
+                     state, sim, gateA.outPortId, wire1Id)
+                     .first);
+    EXPECT_TRUE(ConnV2::canConnectPortToConnection(
+                    state, sim, gateC.inPortId, wire1Id)
+                    .first);
+
+    // 1) Create Joint 1 + branch Wire 2 (gateC) atomically.
+    const auto [joint1Id, wire2Id] = ConnV2::createJointAndConnect(
+        *session, scene->getSceneId(), wire1Id, 0, 0.5f, gateC.inPortId);
+    ASSERT_NE(joint1Id, UUID::null);
+    ASSERT_NE(wire2Id, UUID::null);
+
+    const entt::entity joint1Ent = state.findEntity(joint1Id);
+    const entt::entity wire2Ent = state.findEntity(wire2Id);
+    ASSERT_NE(joint1Ent, entt::entity{entt::null});
+    ASSERT_NE(wire2Ent, entt::entity{entt::null});
+    EXPECT_TRUE(
+        reg.get<ECS::Comps::Connection>(wire1Ent).joints.contains(joint1Id));
+    EXPECT_TRUE(reg.get<ECS::Comps::ConnectionJoint>(joint1Ent)
+                    .branchConnections.contains(wire2Id));
+    EXPECT_EQ(reg.get<ECS::Comps::Connection>(wire2Ent).sourcePortId,
+              gateA.outPortId);
+    ASSERT_EQ(sim.getConnections(gateA.simId).outputs.at(0).size(), 2u);
+
+    // Duplicate logical connection to gateC (even via Joint 1) is rejected.
+    EXPECT_FALSE(ConnV2::canConnectEndpoints(
+                     state, sim, joint1Id, gateC.inPortId)
+                     .first);
+
+    // 2) Nested Joint 2 on branch Wire 2 -> branch Wire 3 (gateD).
+    ASSERT_TRUE(ConnV2::ensureConnectionRoute(state, reg, wire2Ent));
+    const auto [joint2Id, wire3Id] = ConnV2::createJointAndConnect(
+        *session, scene->getSceneId(), wire2Id, 0, 0.5f, gateD.inPortId);
+    ASSERT_NE(joint2Id, UUID::null);
+    ASSERT_NE(wire3Id, UUID::null);
+    ASSERT_EQ(sim.getConnections(gateA.simId).outputs.at(0).size(), 3u);
+
+    // Nested joint world position evaluates cleanly without cycle/crash.
+    const entt::entity joint2Ent = state.findEntity(joint2Id);
+    const glm::vec3 j2Pos = ConnV2::getJointWorldPos(state, reg, joint2Ent);
+    EXPECT_TRUE(std::isfinite(j2Pos.x) && std::isfinite(j2Pos.y));
+
+    // 3) Deleting Joint 1 cascades to Wire 2, Joint 2, and Wire 3, while
+    // keeping Wire 1 intact and detaching Joint 1 from Wire 1.
+    Bess::Core::ActionSystem::ActionSubSystem actions;
+    actions.onInit();
+    Bess::Core::ActionSystem::ActionExecCtx execCtx;
+    execCtx.projCtx.projSession = session;
+    execCtx.sceneCtx.state = &state;
+    execCtx.sceneCtx.sceneId = scene->getSceneId();
+
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace_or_replace<ECS::Comps::Selected>(joint1Ent);
+    ASSERT_TRUE(actions.executeAction("scene.del_sel", execCtx));
+
+    EXPECT_NE(state.findEntity(wire1Id), entt::entity{entt::null});
+    EXPECT_TRUE(reg.get<ECS::Comps::Connection>(wire1Ent).joints.empty());
+    EXPECT_EQ(state.findEntity(joint1Id), entt::entity{entt::null});
+    EXPECT_EQ(state.findEntity(wire2Id), entt::entity{entt::null});
+    EXPECT_EQ(state.findEntity(joint2Id), entt::entity{entt::null});
+    EXPECT_EQ(state.findEntity(wire3Id), entt::entity{entt::null});
+    ASSERT_EQ(sim.getConnections(gateA.simId).outputs.at(0).size(), 1u);
+
+    // 4) Undo restores Joint 1, Wire 2, Joint 2, Wire 3, and all 3 sim edges.
+    txn->undo();
+    EXPECT_NE(state.findEntity(joint1Id), entt::entity{entt::null});
+    EXPECT_NE(state.findEntity(wire2Id), entt::entity{entt::null});
+    EXPECT_NE(state.findEntity(joint2Id), entt::entity{entt::null});
+    EXPECT_NE(state.findEntity(wire3Id), entt::entity{entt::null});
+    EXPECT_TRUE(
+        reg.get<ECS::Comps::Connection>(wire1Ent).joints.contains(joint1Id));
+    ASSERT_EQ(sim.getConnections(gateA.simId).outputs.at(0).size(), 3u);
+
+    // 5) Redo removes them again cleanly.
+    txn->redo();
+    EXPECT_EQ(state.findEntity(joint1Id), entt::entity{entt::null});
+    EXPECT_EQ(state.findEntity(wire2Id), entt::entity{entt::null});
+    EXPECT_EQ(state.findEntity(joint2Id), entt::entity{entt::null});
+    EXPECT_EQ(state.findEntity(wire3Id), entt::entity{entt::null});
+    ASSERT_EQ(sim.getConnections(gateA.simId).outputs.at(0).size(), 1u);
+}
+
+TEST_F(SceneV2SimSyncTest, FindPortAtWorldPosSnapExcludeAndPreference) {
+    namespace ConnV2 = Bess::Core::Canvas::ConnectionsV2;
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto &sim = session->sim();
+
+    const auto gateA = createTestGate(state, sim, "HitA", {0.f, 0.f, 0.f});
+    const auto gateB = createTestGate(state, sim, "HitB", {200.f, 0.f, 0.f});
+
+    const entt::entity outAEnt = state.findEntity(gateA.outPortId);
+    const entt::entity inBEnt = state.findEntity(gateB.inPortId);
+    ASSERT_NE(outAEnt, entt::entity{entt::null});
+    ASSERT_NE(inBEnt, entt::entity{entt::null});
+
+    const glm::vec3 outAPos3 = ConnV2::getEntityWorldPos(state, reg, outAEnt);
+    const glm::vec2 outAPos{outAPos3.x, outAPos3.y};
+    const glm::vec3 inBPos3 = ConnV2::getEntityWorldPos(state, reg, inBEnt);
+    const glm::vec2 inBPos{inBPos3.x, inBPos3.y};
+
+    // 1) Exact hit returns the port entity.
+    EXPECT_EQ(
+        ConnV2::findPortAtWorldPos(state, reg, outAPos, UUID::null, 5.f),
+        outAEnt);
+
+    // 2) Within snap radius returns closest port; outside radius returns null.
+    EXPECT_EQ(ConnV2::findPortAtWorldPos(
+                  state, reg, outAPos + glm::vec2(6.f, 0.f), UUID::null, 8.f),
+              outAEnt);
+    EXPECT_EQ(ConnV2::findPortAtWorldPos(
+                  state, reg, outAPos + glm::vec2(12.f, 0.f), UUID::null, 8.f),
+              entt::entity{entt::null});
+
+    // 3) Excluding a port skips it even at distance 0.
+    EXPECT_EQ(
+        ConnV2::findPortAtWorldPos(state, reg, outAPos, gateA.outPortId, 8.f),
+        entt::entity{entt::null});
+
+    // 4) Non-port entities (gate body center, connection entity) are ignored.
+    const UUID connId = ConnV2::connectPortEntities(
+        *session, scene->getSceneId(), gateA.outPortId, gateB.inPortId);
+    ASSERT_NE(connId, UUID::null);
+    EXPECT_EQ(ConnV2::findPortAtWorldPos(
+                  state, reg, glm::vec2(0.f, 0.f), UUID::null, 5.f),
+              entt::entity{entt::null});
+
+    // 5) Overlapping opposite-direction ports: preferredDir selects the
+    // matching direction even if the non-preferred port is slightly closer.
+    const auto gateOverlap = createTestGate(
+        state, sim, "HitOverlap", {outAPos.x - (inBPos.x - 200.f) + 2.f, 0.f, 0.f});
+    const entt::entity overlapInEnt = state.findEntity(gateOverlap.inPortId);
+    ASSERT_NE(overlapInEnt, entt::entity{entt::null});
+    const glm::vec3 overlapInPos3 =
+        ConnV2::getEntityWorldPos(state, reg, overlapInEnt);
+    const glm::vec2 overlapInPos{overlapInPos3.x, overlapInPos3.y};
+    ASSERT_LE(glm::length(overlapInPos - outAPos), 5.f);
+
+    // Query right on top of outA (output): without preference -> outA.
+    EXPECT_EQ(
+        ConnV2::findPortAtWorldPos(state, reg, outAPos, UUID::null, 8.f),
+        outAEnt);
+    // With preference for input -> overlapInEnt wins inside hitRadius.
+    EXPECT_EQ(
+        ConnV2::findPortAtWorldPos(state,
+                                   reg,
+                                   outAPos,
+                                   UUID::null,
+                                   8.f,
+                                   ::Bess::SimEngine::PortDirection::input),
+        overlapInEnt);
+    // With preference for output -> outAEnt wins.
+    EXPECT_EQ(
+        ConnV2::findPortAtWorldPos(state,
+                                   reg,
+                                   overlapInPos,
+                                   UUID::null,
+                                   8.f,
+                                   ::Bess::SimEngine::PortDirection::output),
+        outAEnt);
+}

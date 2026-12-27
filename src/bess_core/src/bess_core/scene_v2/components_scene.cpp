@@ -85,6 +85,7 @@ namespace Bess::Core::Canvas {
 
         drawReg(m_sceneState->getRegistry(), view);
         drawConnections(m_sceneState->getRegistry(), view);
+        drawJoints(m_sceneState->getRegistry(), view);
         if (view.viewportCtx && view.viewportCtx->connDrawCtx.isActive) {
             drawConnectionPreview(view);
         }
@@ -136,6 +137,7 @@ namespace Bess::Core::Canvas {
             quadProps.borderColor = ViewportTheme::colors.selectionBoxBorder;
             quadProps.thickness = glm::vec4(1.f, 1.f, 1.f, 1.f);
             quadProps.id = PickingId::invalid();
+            quadProps.writePicking = false;
             view.renderer->drawQuad(quadProps);
         }
 
@@ -159,85 +161,63 @@ namespace Bess::Core::Canvas {
 
         auto connView = reg.view<ECS::Comps::Id, ECS::Comps::Connection>();
         for (const auto entity : connView) {
+            if (!ConnectionsV2::ensureConnectionRoute(
+                    *m_sceneState, reg, entity)) {
+                continue;
+            }
+
             const auto &conn = connView.get<ECS::Comps::Connection>(entity);
+            const auto &cache =
+                reg.get<ECS::Comps::ConnectionRouteCache>(entity);
+
+            const UUID sourcePortId = conn.sourcePortId != UUID::null
+                                          ? conn.sourcePortId
+                                          : conn.startPortId;
+            const entt::entity sourceEnt =
+                m_sceneState->findEntity(sourcePortId);
             const entt::entity startEnt =
                 m_sceneState->findEntity(conn.startPortId);
             const entt::entity endEnt =
                 m_sceneState->findEntity(conn.endPortId);
-            if (startEnt == entt::null || endEnt == entt::null ||
-                !reg.valid(startEnt) || !reg.valid(endEnt)) {
-                continue;
-            }
-
-            const glm::vec3 startWorld3 =
-                ConnectionsV2::getEntityWorldPos(*m_sceneState, reg, startEnt);
-            const glm::vec3 endWorld3 =
-                ConnectionsV2::getEntityWorldPos(*m_sceneState, reg, endEnt);
-            const glm::vec2 startPos{startWorld3.x, startWorld3.y};
-            const glm::vec2 endPos{endWorld3.x, endWorld3.y};
-
-            glm::vec2 startParentPos{0.f}, startParentSize{0.f};
-            glm::vec2 endParentPos{0.f}, endParentSize{0.f};
-            const bool hasStartBounds = ConnectionsV2::getPortParentBounds(
-                *m_sceneState, reg, startEnt, startParentPos, startParentSize);
-            const bool hasEndBounds = ConnectionsV2::getPortParentBounds(
-                *m_sceneState, reg, endEnt, endParentPos, endParentSize);
-
-            auto &cache =
-                reg.get_or_emplace<ECS::Comps::ConnectionRouteCache>(entity);
-            constexpr float kDirtyEps = 0.01f;
-            const bool dirty =
-                !cache.valid || cache.cachedMode != conn.routeMode ||
-                glm::length(cache.cachedStart - startPos) > kDirtyEps ||
-                glm::length(cache.cachedEnd - endPos) > kDirtyEps ||
-                glm::length(cache.cachedStartParentPos - startParentPos) >
-                    kDirtyEps ||
-                glm::length(cache.cachedEndParentPos - endParentPos) >
-                    kDirtyEps ||
-                glm::length(cache.cachedStartParentSize - startParentSize) >
-                    kDirtyEps ||
-                glm::length(cache.cachedEndParentSize - endParentSize) >
-                    kDirtyEps;
-
-            if (dirty) {
-                ConnectionsV2::WireRouteInput routeIn;
-                routeIn.startPos = startPos;
-                routeIn.endPos = endPos;
-                routeIn.startParentPos = startParentPos;
-                routeIn.startParentSize = startParentSize;
-                routeIn.endParentPos = endParentPos;
-                routeIn.endParentSize = endParentSize;
-                routeIn.mode = conn.routeMode;
-                routeIn.hasStartBounds = hasStartBounds;
-                routeIn.hasEndBounds = hasEndBounds;
-                ConnectionsV2::computeWireRoute(routeIn, cache.points);
-
-                cache.cachedStart = startPos;
-                cache.cachedEnd = endPos;
-                cache.cachedStartParentPos = startParentPos;
-                cache.cachedEndParentPos = endParentPos;
-                cache.cachedStartParentSize = startParentSize;
-                cache.cachedEndParentSize = endParentSize;
-                cache.cachedMode = conn.routeMode;
-                cache.valid = true;
-            }
 
             const bool isSelected = reg.all_of<ECS::Comps::Selected>(entity);
-            const bool isHovered =
-                reg.all_of<ECS::Comps::EntityHovered>(entity);
+            const auto *hoveredComp =
+                reg.try_get<ECS::Comps::EntityHovered>(entity);
+            const bool isHovered = hoveredComp != nullptr;
+            const int32_t hoveredSegIdx =
+                isHovered ? static_cast<int32_t>(hoveredComp->pickingInfo) : -1;
 
             Renderer::Color color = ViewportTheme::colors.wire;
             if (isSelected) {
                 color = ViewportTheme::colors.selectedWire;
             } else if (conn.useCustomColor) {
                 color = Renderer::Color(conn.customColor);
-            } else if (const auto *stateCache =
-                           reg.try_get<ECS::Comps::PortStateCache>(startEnt)) {
-                color = resolvePortColor(stateCache);
+            } else if (sourceEnt != entt::null && reg.valid(sourceEnt)) {
+                if (const auto *stateCache =
+                        reg.try_get<ECS::Comps::PortStateCache>(sourceEnt)) {
+                    color = resolvePortColor(stateCache);
+                }
             }
 
-            const float thickness = (isSelected || isHovered) ? 3.6f : 2.4f;
-            const float zIndex = (isSelected || isHovered) ? 0.85f : 0.45f;
+            const float startZ =
+                (startEnt != entt::null && reg.valid(startEnt))
+                    ? ConnectionsV2::getEndpointWorldPos(
+                          *m_sceneState, reg, startEnt)
+                          .z
+                    : 0.f;
+            const float endZ =
+                (endEnt != entt::null && reg.valid(endEnt))
+                    ? ConnectionsV2::getEndpointWorldPos(
+                          *m_sceneState, reg, endEnt)
+                          .z
+                    : 0.f;
+            const float wireBaseZ = std::min(0.f, std::min(startZ, endZ));
+
+            const float thickness = isSelected ? 3.2f : 2.4f;
+            // Always render connections below components (0.0f) and ports
+            // (+0.50f), and above the grid (-100.0f) and ghost preview (-0.60f).
+            const float zIndex =
+                wireBaseZ + ((isSelected || isHovered) ? -0.44f : -0.50f);
             ConnectionsV2::drawWirePath(
                 view.renderer,
                 cache.points,
@@ -245,7 +225,80 @@ namespace Bess::Core::Canvas {
                 color,
                 thickness,
                 zIndex,
-                PickingId{.runtimeId = static_cast<uint32_t>(entity)});
+                PickingId{.runtimeId = static_cast<uint32_t>(entity)},
+                hoveredSegIdx,
+                isSelected || isHovered);
+        }
+    }
+
+    void ComponentsScene::drawJoints(entt::registry &reg, View2D &view) {
+        if (!m_sceneState || !view.renderer) {
+            return;
+        }
+
+        constexpr float kJointDiamondRotRad = 0.7853981633974483f; // 45 deg
+        auto jointView =
+            reg.view<ECS::Comps::Id, ECS::Comps::ConnectionJoint>();
+        for (const auto entity : jointView) {
+            const auto &joint =
+                jointView.get<ECS::Comps::ConnectionJoint>(entity);
+            const glm::vec3 worldPos3 =
+                ConnectionsV2::getJointWorldPos(*m_sceneState, reg, entity);
+
+            const bool isSelected = reg.all_of<ECS::Comps::Selected>(entity);
+            const bool isHovered =
+                reg.all_of<ECS::Comps::EntityHovered>(entity);
+
+            Renderer::Color fillColor = ViewportTheme::colors.stateLow;
+            if (joint.sourcePortId != UUID::null) {
+                const entt::entity srcEnt =
+                    m_sceneState->findEntity(joint.sourcePortId);
+                if (srcEnt != entt::null && reg.valid(srcEnt)) {
+                    if (const auto *stateCache =
+                            reg.try_get<ECS::Comps::PortStateCache>(srcEnt)) {
+                        fillColor = resolvePortColor(stateCache);
+                    }
+                }
+            }
+
+            const Renderer::Color borderColor =
+                (isSelected || isHovered) ? ViewportTheme::colors.selectedComp
+                                          : ViewportTheme::colors.text;
+
+            const float side = (isHovered || isSelected) ? 9.f : 7.f;
+            // Render joints crisp above wires (-0.50..-0.44f) and below
+            // components (0.0f).
+            const float jointZ = (isHovered || isSelected) ? -0.34f : -0.40f;
+
+            if (isHovered || isSelected) {
+                Core::Renderer::QuadProps haloProps;
+                haloProps.position = {worldPos3.x, worldPos3.y};
+                haloProps.size = {side + 5.f, side + 5.f};
+                haloProps.rotation = kJointDiamondRotRad;
+                haloProps.zIndex = jointZ - 0.01f;
+                haloProps.color =
+                    (isSelected ? ViewportTheme::colors.selectedComp : fillColor)
+                        .withAlpha(0.24f);
+                haloProps.radius = glm::vec4(2.f);
+                haloProps.renderPass =
+                    Core::Renderer::QuadRenderPass::Transparent;
+                haloProps.id = PickingId::invalid();
+                haloProps.writePicking = false;
+                view.renderer->drawQuad(haloProps);
+            }
+
+            Core::Renderer::QuadProps diamondProps;
+            diamondProps.position = {worldPos3.x, worldPos3.y};
+            diamondProps.size = {side, side};
+            diamondProps.rotation = kJointDiamondRotRad;
+            diamondProps.zIndex = jointZ;
+            diamondProps.color = fillColor;
+            diamondProps.borderColor = borderColor;
+            diamondProps.thickness = glm::vec4(1.2f);
+            diamondProps.radius = glm::vec4(1.5f);
+            diamondProps.id =
+                PickingId{.runtimeId = static_cast<uint32_t>(entity)};
+            view.renderer->drawQuad(diamondProps);
         }
     }
 
@@ -292,26 +345,42 @@ namespace Bess::Core::Canvas {
 
         Renderer::Color color = ViewportTheme::colors.ghostWire;
         if (connCtx.hasHoverTarget) {
-            color = connCtx.canConnectTarget ? ViewportTheme::colors.stateHigh
-                                             : ViewportTheme::colors.error;
+            color = connCtx.canConnectTarget
+                        ? ViewportTheme::colors.stateHigh.withAlpha(0.85f)
+                        : ViewportTheme::colors.error.withAlpha(0.85f);
         }
 
+        // Keep ghost preview translucent and below connected wires (-0.50f),
+        // joints (-0.40f), components (0.0f), and ports (+0.50f) so GPU
+        // picking always reads the target port, joint, or wire segment under
+        // the cursor.
+        constexpr float kPreviewZ = -0.60f;
         ConnectionsV2::drawWirePath(view.renderer,
                                     previewPoints,
                                     routeIn.mode,
                                     color,
                                     2.5f,
-                                    5.f,
+                                    kPreviewZ,
                                     PickingId::invalid());
 
-        Core::Renderer::CircleProps endDot;
-        endDot.position = connCtx.endWorldPos;
-        endDot.radius = 4.5f;
-        endDot.thickness = 0.f;
-        endDot.zIndex = 5.1f;
-        endDot.color = color;
-        endDot.id = PickingId::invalid();
-        view.renderer->drawCircle(endDot);
+        if (connCtx.isHoveringWireForJoint) {
+            constexpr float kJointDiamondRotRad = 0.7853981633974483f;
+            Core::Renderer::QuadProps previewJoint;
+            previewJoint.position = connCtx.endWorldPos;
+            previewJoint.size = {8.5f, 8.5f};
+            previewJoint.rotation = kJointDiamondRotRad;
+            previewJoint.zIndex = -0.32f;
+            previewJoint.color = color;
+            previewJoint.borderColor =
+                ViewportTheme::colors.text.withAlpha(0.9f);
+            previewJoint.thickness = glm::vec4(1.2f);
+            previewJoint.radius = glm::vec4(1.5f);
+            previewJoint.renderPass =
+                Core::Renderer::QuadRenderPass::Transparent;
+            previewJoint.id = PickingId::invalid();
+            previewJoint.writePicking = false;
+            view.renderer->drawQuad(previewJoint);
+        }
     }
 
     void ComponentsScene::drawEntity(entt::registry &reg,
@@ -448,6 +517,21 @@ namespace Bess::Core::Canvas {
             ::Bess::Canvas::Styles::simCompStyles.slotBorderSize;
         const float slotRadius =
             ::Bess::Canvas::Styles::simCompStyles.slotRadius;
+        // Render ports above gate backgrounds (0.0f), ghost preview (+0.15f),
+        // and connected wires (+0.20f..+0.28f) so ports always remain directly
+        // pickable.
+        const float slotZ = pos.z + 0.50f;
+
+        // Invisible interior picking hit disc so clicking/hovering the hollow
+        // center of a slot writes the slot's PickingId without altering visuals.
+        Core::Renderer::CircleProps hitProps;
+        hitProps.position = pos;
+        hitProps.radius = slotRadius;
+        hitProps.thickness = 0.f;
+        hitProps.color = color.withAlpha(0.f);
+        hitProps.id = pickingId;
+        hitProps.zIndex = slotZ;
+        view.renderer->drawCircle(hitProps);
 
         Core::Renderer::CircleProps circleProps;
         circleProps.position = pos;
@@ -455,7 +539,7 @@ namespace Bess::Core::Canvas {
         circleProps.thickness = slotBorderSize / 2.f;
         circleProps.color = color;
         circleProps.id = pickingId;
-        circleProps.zIndex = pos.z;
+        circleProps.zIndex = slotZ;
         view.renderer->drawCircle(circleProps);
 
         if (isConnected) {
@@ -485,7 +569,7 @@ namespace Bess::Core::Canvas {
                     .position = {pos.x + textOffsetX, pos.y + textOffsetY},
                     .fontSize = fontSize,
                     .color = ViewportTheme::colors.text,
-                    .zIndex = pos.z,
+                    .zIndex = slotZ,
                     .id = pickingId,
                 });
         }

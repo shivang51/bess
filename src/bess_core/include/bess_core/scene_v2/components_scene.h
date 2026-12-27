@@ -21,6 +21,8 @@ namespace Bess::Core::Canvas {
 
         void drawConnections(entt::registry &reg, View2D &view);
 
+        void drawJoints(entt::registry &reg, View2D &view);
+
         void drawConnectionPreview(View2D &view);
 
         void drawEntity(entt::registry &reg,

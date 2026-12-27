@@ -25,6 +25,7 @@ namespace Bess::Wgpu {
         float zIndex = 0.f;
         uint64_t submitOrder = 0;
         Core::Renderer::RendererScissorState scissor{};
+        bool writePicking = true;
     };
 
     struct BESS_API BakedPath {
@@ -108,6 +109,7 @@ namespace Bess::Wgpu {
         float zIndex = 0.f;
         uint64_t submitOrder = 0;
         Core::Renderer::RendererScissorState scissor{};
+        bool writePicking = true;
     };
 
     class BESS_API PathStrokeBatch {

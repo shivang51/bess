@@ -1744,16 +1744,22 @@ namespace Bess::Wgpu {
 
         enum class RenderPipelineKind : uint8_t {
             PrimitiveOpaque,
+            PrimitiveOpaqueNoPicking,
             PrimitiveTransparent,
+            PrimitiveTransparentNoPicking,
             CustomQuadOpaque,
             CustomQuadTransparent,
             Shadow,
             PathStencilNonZero,
             PathStencilEvenOdd,
             PathCoverOpaque,
+            PathCoverOpaqueNoPicking,
             PathCoverTransparent,
+            PathCoverTransparentNoPicking,
             PathStrokeOpaque,
+            PathStrokeOpaqueNoPicking,
             PathStrokeTransparent,
+            PathStrokeTransparentNoPicking,
             Text,
             BitmapText,
         };
@@ -1849,14 +1855,10 @@ namespace Bess::Wgpu {
         RenderPassStateCache passState;
 
         auto renderBatch = [&](PrimitiveBatch &batch,
-                               uint32_t instanceOffset,
-                               const wgpu::RenderPipeline &pipeline,
-                               RenderPipelineKey pipelineKey) {
+                               uint32_t instanceOffset) {
             if (batch.empty()) {
                 return;
             }
-
-            passState.setPipeline(renderPass, pipelineKey, pipeline);
 
             const uint32_t runCount = batch.drawRunsCount();
             const DrawRun *runs = batch.drawRunsData();
@@ -1866,6 +1868,14 @@ namespace Bess::Wgpu {
                         renderPass, run.scissor, m_impl->extent)) {
                     continue;
                 }
+                passState.setPipeline(
+                    renderPass,
+                    {run.writePicking
+                         ? RenderPipelineKind::PrimitiveOpaque
+                         : RenderPipelineKind::PrimitiveOpaqueNoPicking,
+                     0},
+                    m_impl->primitivePipeline->getOpaquePipeline(
+                        run.writePicking));
                 const auto &texture = m_impl->getTexture(run.texture);
                 passState.setBindGroup(
                     renderPass,
@@ -1880,9 +1890,7 @@ namespace Bess::Wgpu {
         };
 
         auto renderPrimitiveRun = [&](const DrawRun &run,
-                                      uint32_t instanceOffset,
-                                      const wgpu::RenderPipeline &pipeline,
-                                      RenderPipelineKey pipelineKey) {
+                                      uint32_t instanceOffset) {
             if (run.instanceCount == 0) {
                 return;
             }
@@ -1891,7 +1899,14 @@ namespace Bess::Wgpu {
                 return;
             }
 
-            passState.setPipeline(renderPass, pipelineKey, pipeline);
+            passState.setPipeline(
+                renderPass,
+                {run.writePicking
+                     ? RenderPipelineKind::PrimitiveTransparent
+                     : RenderPipelineKind::PrimitiveTransparentNoPicking,
+                 0},
+                m_impl->primitivePipeline->getTransparentPipeline(
+                    run.writePicking));
             const auto &texture = m_impl->getTexture(run.texture);
             passState.setBindGroup(
                 renderPass,
@@ -2002,12 +2017,18 @@ namespace Bess::Wgpu {
                 sizeof(PathInstance));
             renderPass.Draw(range.stencilVertexCount, 1, 0, 0);
 
+            const RenderPipelineKind coverKind =
+                range.writePicking
+                    ? (transparent ? RenderPipelineKind::PathCoverTransparent
+                                   : RenderPipelineKind::PathCoverOpaque)
+                    : (transparent
+                           ? RenderPipelineKind::PathCoverTransparentNoPicking
+                           : RenderPipelineKind::PathCoverOpaqueNoPicking);
             passState.setPipeline(
                 renderPass,
-                {transparent ? RenderPipelineKind::PathCoverTransparent
-                             : RenderPipelineKind::PathCoverOpaque,
-                 0},
-                m_impl->pathPipeline->getCoverPipeline(transparent));
+                {coverKind, 0},
+                m_impl->pathPipeline->getCoverPipeline(transparent,
+                                                       range.writePicking));
             renderPass.SetVertexBuffer(
                 0,
                 m_impl->pathPipeline->getCoverVertexBuffer(),
@@ -2061,12 +2082,18 @@ namespace Bess::Wgpu {
             passState.setBindGroup(renderPass,
                                    {RenderBindGroupKind::Path, 0},
                                    m_impl->pathPipeline->getBindGroup());
+            const RenderPipelineKind strokeKind =
+                range.writePicking
+                    ? (transparent ? RenderPipelineKind::PathStrokeTransparent
+                                   : RenderPipelineKind::PathStrokeOpaque)
+                    : (transparent
+                           ? RenderPipelineKind::PathStrokeTransparentNoPicking
+                           : RenderPipelineKind::PathStrokeOpaqueNoPicking);
             passState.setPipeline(
                 renderPass,
-                {transparent ? RenderPipelineKind::PathStrokeTransparent
-                             : RenderPipelineKind::PathStrokeOpaque,
-                 0},
-                m_impl->pathPipeline->getStrokePipeline(transparent));
+                {strokeKind, 0},
+                m_impl->pathPipeline->getStrokePipeline(transparent,
+                                                        range.writePicking));
             renderPass.SetVertexBuffer(
                 0,
                 m_impl->pathPipeline->getStrokeVertexBuffer(),
@@ -2140,10 +2167,7 @@ namespace Bess::Wgpu {
             m_impl->stats.drawCallCount++;
         };
 
-        renderBatch(m_impl->opaquePrimitiveBatch,
-                    opaqueInstanceOffset,
-                    m_impl->primitivePipeline->getOpaquePipeline(),
-                    {RenderPipelineKind::PrimitiveOpaque, 0});
+        renderBatch(m_impl->opaquePrimitiveBatch, opaqueInstanceOffset);
         renderCustomQuadBatch(
             m_impl->opaqueCustomQuadBatch, opaqueCustomInstanceOffset, false);
         renderPathBatch(m_impl->opaquePathBatch,
@@ -2263,11 +2287,8 @@ namespace Bess::Wgpu {
                 renderShadowRun(shadowRuns[item.index]);
                 break;
             case TransparentDrawKind::Primitive:
-                renderPrimitiveRun(
-                    transparentPrimitiveRuns[item.index],
-                    transparentInstanceOffset,
-                    m_impl->primitivePipeline->getTransparentPipeline(),
-                    {RenderPipelineKind::PrimitiveTransparent, 0});
+                renderPrimitiveRun(transparentPrimitiveRuns[item.index],
+                                   transparentInstanceOffset);
                 break;
             case TransparentDrawKind::CustomQuad:
                 renderCustomQuadRun(transparentCustomQuadRuns[item.index],
@@ -2530,12 +2551,12 @@ namespace Bess::Wgpu {
         if (isTransparent(props)) {
             makePrimitiveInstanceInPlace(
                 m_impl->transparentPrimitiveBatch.push(
-                    props.texture, submitOrder, scissor),
+                    props.texture, submitOrder, scissor, props.writePicking),
                 props);
         } else {
             makePrimitiveInstanceInPlace(
                 m_impl->opaquePrimitiveBatch.push(
-                    props.texture, submitOrder, scissor),
+                    props.texture, submitOrder, scissor, props.writePicking),
                 props);
         }
         m_impl->stats.quadCount = m_impl->quadStatsCount();
@@ -2622,18 +2643,19 @@ namespace Bess::Wgpu {
 
         if (props.color.a < 1.0f) {
             makeCircleInstanceInPlace(
-                m_impl->transparentPrimitiveBatch.push(0, submitOrder, scissor),
+                m_impl->transparentPrimitiveBatch.push(
+                    0, submitOrder, scissor, props.writePicking),
                 props);
         } else {
             // Solid fill writes depth. The antialiased fringe is a second
             // draw so it blends with whatever is already behind it.
-            auto &interior =
-                m_impl->opaquePrimitiveBatch.push(0, submitOrder, scissor);
+            auto &interior = m_impl->opaquePrimitiveBatch.push(
+                0, submitOrder, scissor, props.writePicking);
             makeCircleInstanceInPlace(interior, props);
             interior.primitiveData[2] = 1.f;
 
-            auto &fringe =
-                m_impl->transparentPrimitiveBatch.push(0, submitOrder, scissor);
+            auto &fringe = m_impl->transparentPrimitiveBatch.push(
+                0, submitOrder, scissor, props.writePicking);
             makeCircleInstanceInPlace(fringe, props);
             fringe.primitiveData[2] = 2.f;
         }
@@ -2657,11 +2679,13 @@ namespace Bess::Wgpu {
 
         if (props.color.a < 1.0f) {
             makeLineInstanceInPlace(
-                m_impl->transparentPrimitiveBatch.push(0, submitOrder, scissor),
+                m_impl->transparentPrimitiveBatch.push(
+                    0, submitOrder, scissor, props.writePicking),
                 props);
         } else {
             makeLineInstanceInPlace(
-                m_impl->opaquePrimitiveBatch.push(0, submitOrder, scissor),
+                m_impl->opaquePrimitiveBatch.push(
+                    0, submitOrder, scissor, props.writePicking),
                 props);
         }
         m_impl->stats.quadCount = m_impl->quadStatsCount();

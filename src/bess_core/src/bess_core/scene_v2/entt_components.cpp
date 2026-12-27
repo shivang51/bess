@@ -44,6 +44,7 @@ namespace Bess::Core::Canvas::ECS::Comps {
         registerComponent<PortStateCache>("core.PortStateCache", false);
         registerComponent<PortConnections>("core.PortConnections", true);
         registerComponent<Connection>("core.Connection", true);
+        registerComponent<ConnectionJoint>("core.ConnectionJoint", true);
         registerComponent<ConnectionRouteCache>("core.ConnectionRouteCache",
                                                 false);
         registerComponent<NodePins>("core.NodePins", true);

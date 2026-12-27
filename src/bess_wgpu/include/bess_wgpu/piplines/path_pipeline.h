@@ -74,9 +74,9 @@ namespace Bess::Wgpu::Piplines {
         [[nodiscard]] const wgpu::RenderPipeline &
         getStencilPipeline(bool evenOddFill) const;
         [[nodiscard]] const wgpu::RenderPipeline &
-        getCoverPipeline(bool transparent) const;
+        getCoverPipeline(bool transparent, bool writePicking = true) const;
         [[nodiscard]] const wgpu::RenderPipeline &
-        getStrokePipeline(bool transparent) const;
+        getStrokePipeline(bool transparent, bool writePicking = true) const;
         [[nodiscard]] const wgpu::Buffer &getStencilVertexBuffer() const;
         [[nodiscard]] const wgpu::Buffer &getCoverVertexBuffer() const;
         [[nodiscard]] const wgpu::Buffer &getStrokeVertexBuffer() const;
@@ -112,6 +112,10 @@ namespace Bess::Wgpu::Piplines {
         wgpu::RenderPipeline m_transparentCoverPipeline;
         wgpu::RenderPipeline m_opaqueStrokePipeline;
         wgpu::RenderPipeline m_transparentStrokePipeline;
+        wgpu::RenderPipeline m_opaqueCoverNoPickingPipeline;
+        wgpu::RenderPipeline m_transparentCoverNoPickingPipeline;
+        wgpu::RenderPipeline m_opaqueStrokeNoPickingPipeline;
+        wgpu::RenderPipeline m_transparentStrokeNoPickingPipeline;
         wgpu::BindGroupLayout m_bindGroupLayout;
         wgpu::BindGroup m_bindGroup;
         wgpu::Buffer m_frameBuffer;

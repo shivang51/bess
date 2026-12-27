@@ -180,15 +180,41 @@ namespace Bess::Core::Canvas::ECS::Comps {
         bezier = 1,
     };
 
-    // Visual + logical edge between two Port entities. Always normalized so
-    // startPortId is the output port and endPortId is the input port.
+    enum class WireSegOrientation : uint8_t {
+        horizontal = 0,
+        vertical = 1,
+    };
+
+    struct WireSegment {
+        WireSegOrientation orientation = WireSegOrientation::horizontal;
+        float delta = 0.f;
+
+        bool operator==(const WireSegment &other) const = default;
+    };
+
+    // Visual + logical edge between two endpoints. Always normalized so
+    // startPortId is the output Port or ConnectionJoint UUID, endPortId is
+    // the input Port UUID, and sourcePortId is the real driving output Port.
     struct Connection {
         UUID startPortId = UUID::null;
         UUID endPortId = UUID::null;
+        UUID sourcePortId = UUID::null;
         WireRouteMode routeMode = WireRouteMode::orthogonal;
         bool useCustomColor = false;
         glm::vec4 customColor{1.f, 1.f, 1.f, 1.f};
-        std::vector<float> segmentOffsets;
+        bool hasCustomSegments = false;
+        std::vector<WireSegment> segments;
+        OrderedSet<UUID> joints;
+    };
+
+    // First-class junction riding on a host Connection segment so branch wires
+    // can tap off an existing wire (including arbitrarily nested joints).
+    struct ConnectionJoint {
+        UUID hostConnectionId = UUID::null;
+        UUID sourcePortId = UUID::null;
+        uint32_t segIdx = 0;
+        float t = 0.5f;
+        OrderedSet<UUID> branchConnections;
     };
 
     // Runtime-only cached wire waypoints; recomputed only when endpoint or
@@ -201,6 +227,8 @@ namespace Bess::Core::Canvas::ECS::Comps {
         glm::vec2 cachedStartParentSize{0.f};
         glm::vec2 cachedEndParentSize{0.f};
         WireRouteMode cachedMode = WireRouteMode::orthogonal;
+        bool cachedHasCustomSegments = false;
+        std::vector<WireSegment> cachedSegments;
         bool valid = false;
         std::vector<glm::vec2> points;
     };
@@ -223,6 +251,7 @@ namespace Bess::Core::Canvas::ECS::Comps {
 
     struct EntityHovered {
         UUID sceneId = UUID::null;
+        uint32_t pickingInfo = 0;
     };
 
     struct ParentHovered {
@@ -307,13 +336,25 @@ namespace Bess::Core::Canvas::ECS::Comps {
 
     REFLECT_BYTES(PortConnections, connections)
 
+    REFLECT_BYTES(WireSegment, orientation, delta)
+
     REFLECT_BYTES(Connection,
                   startPortId,
                   endPortId,
+                  sourcePortId,
                   routeMode,
                   useCustomColor,
                   customColor,
-                  segmentOffsets)
+                  hasCustomSegments,
+                  segments,
+                  joints)
+
+    REFLECT_BYTES(ConnectionJoint,
+                  hostConnectionId,
+                  sourcePortId,
+                  segIdx,
+                  t,
+                  branchConnections)
 
     REFLECT_BYTES_EMPTY(ConnectionRouteCache)
 

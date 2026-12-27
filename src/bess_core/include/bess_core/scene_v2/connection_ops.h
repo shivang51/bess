@@ -9,6 +9,8 @@
 #include "common/bess_uuid.h"
 #include "simulation_engine.h"
 
+#include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,6 +26,8 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
         ECS::Comps::WireRouteMode mode = ECS::Comps::WireRouteMode::orthogonal;
         bool hasStartBounds = false;
         bool hasEndBounds = false;
+        bool hasCustomSegments = false;
+        std::span<const ECS::Comps::WireSegment> segments{};
     };
 
     struct BESS_API ConnectPortsUserData {
@@ -32,6 +36,22 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
         ECS::Comps::WireRouteMode routeMode =
             ECS::Comps::WireRouteMode::orthogonal;
         UUID createdConnectionId = UUID::null;
+    };
+
+    struct BESS_API CreateJointUserData {
+        UUID hostConnId = UUID::null;
+        uint32_t segIdx = 0;
+        float t = 0.5f;
+        UUID inputPortId = UUID::null;
+        UUID createdJointId = UUID::null;
+        UUID createdConnectionId = UUID::null;
+    };
+
+    struct BESS_API WireSegmentDragPrep {
+        uint32_t activeSegIdx = 0;
+        bool isVerticalSeg = false;
+        uint32_t insertedAtFront = 0;
+        bool valid = false;
     };
 
     // Walks Parent links via ISceneState::findEntity to compute world position.
@@ -46,12 +66,83 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
                                       glm::vec2 &outCenter,
                                       glm::vec2 &outSize);
 
+    // Resolves the driving output Port entity UUID behind an output Port or
+    // ConnectionJoint endpoint.
+    BESS_API UUID resolveSourcePortId(const ISceneState &state,
+                                      entt::registry &reg,
+                                      const UUID &endpointId);
+
+    // Evaluates a 2D point on a routed wire (orthogonal segment or cubic
+    // bezier curve) for normalized parameter `t` in [0, 1].
+    BESS_API glm::vec2 evalRoutePoint(const std::vector<glm::vec2> &points,
+                                      ECS::Comps::WireRouteMode mode,
+                                      uint32_t segIdx,
+                                      float t);
+
+    // Projects `worldPos` onto the closest point along an orthogonal polyline
+    // or cubic bezier curve.
+    BESS_API bool projectPointOntoRoute(const std::vector<glm::vec2> &points,
+                                        ECS::Comps::WireRouteMode mode,
+                                        const glm::vec2 &worldPos,
+                                        uint32_t &outSegIdx,
+                                        float &outT,
+                                        glm::vec2 &outClosestPt);
+
+    // Recursively ensures a Connection's ConnectionRouteCache (and any host
+    // Connection caches for joint-rooted wires) are up to date.
+    BESS_API bool ensureConnectionRoute(const ISceneState &state,
+                                        entt::registry &reg,
+                                        entt::entity connEnt,
+                                        int depth = 0);
+
+    // Evaluates live world position of a ConnectionJoint along its host wire.
+    BESS_API glm::vec3 getJointWorldPos(const ISceneState &state,
+                                        entt::registry &reg,
+                                        entt::entity jointEnt,
+                                        int depth = 0);
+
+    // Resolves live world position for either a Port or ConnectionJoint.
+    BESS_API glm::vec3 getEndpointWorldPos(const ISceneState &state,
+                                           entt::registry &reg,
+                                           entt::entity endpointEnt,
+                                           int depth = 0);
+
+    // Finds the closest Port entity within `hitRadius` of `worldPos`, skipping
+    // `excludePortId` if non-null. When `preferredDir` is specified and
+    // multiple ports lie inside `hitRadius`, ports matching `*preferredDir`
+    // take precedence over non-matching ports.
+    BESS_API entt::entity findPortAtWorldPos(
+        const ISceneState &state,
+        entt::registry &reg,
+        const glm::vec2 &worldPos,
+        const UUID &excludePortId,
+        float hitRadius,
+        std::optional<::Bess::SimEngine::PortDirection> preferredDir =
+            std::nullopt);
+
+    // Finds the closest ConnectionJoint entity within `hitRadius` of `worldPos`,
+    // skipping `excludeJointId` if non-null.
+    BESS_API entt::entity findJointAtWorldPos(const ISceneState &state,
+                                              entt::registry &reg,
+                                              const glm::vec2 &worldPos,
+                                              const UUID &excludeJointId,
+                                              float hitRadius);
+
     BESS_API ::Bess::SimEngine::PortRef
     makePortRef(const ECS::Comps::Port &port);
 
-    // Normalizes two port entities into {outputPortId, inputPortId} and
-    // validates both scene constraints (distinct, no duplicate) and
-    // SimulationEngine::canConnectPorts.
+    // Validates and normalizes two connection endpoints (Port <-> Port OR
+    // ConnectionJoint <-> InputPort in either order).
+    BESS_API std::pair<bool, std::string>
+    canConnectEndpoints(ISceneState &state,
+                        const ::Bess::SimEngine::SimulationEngine &sim,
+                        const UUID &endpointAId,
+                        const UUID &endpointBId,
+                        UUID *outStartEndpointId = nullptr,
+                        UUID *outEndPortId = nullptr,
+                        UUID *outSourcePortId = nullptr);
+
+    // Compatibility wrapper around canConnectEndpoints.
     BESS_API std::pair<bool, std::string>
     canConnectPortEntities(ISceneState &state,
                            const ::Bess::SimEngine::SimulationEngine &sim,
@@ -60,9 +151,17 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
                            UUID *outStartPortId = nullptr,
                            UUID *outEndPortId = nullptr);
 
-    // Connects two port entities in SimulationEngine + Scene V2 inside a single
-    // ProjectTxV2 transaction. Returns the created Connection entity UUID, or
-    // UUID::null if validation fails.
+    // Checks whether an input Port can branch off an existing Connection wire
+    // via a new ConnectionJoint.
+    BESS_API std::pair<bool, std::string>
+    canConnectPortToConnection(ISceneState &state,
+                               const ::Bess::SimEngine::SimulationEngine &sim,
+                               const UUID &portId,
+                               const UUID &hostConnId);
+
+    // Connects two endpoints (Port <-> Port or Joint <-> InputPort) in
+    // SimulationEngine + Scene V2 inside a single ProjectTxV2 transaction.
+    // Returns the created Connection entity UUID, or UUID::null if rejected.
     BESS_API UUID connectPortEntities(
         ProjectSession &session,
         const UUID &sceneId,
@@ -70,16 +169,72 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
         const UUID &portBId,
         ECS::Comps::WireRouteMode mode = ECS::Comps::WireRouteMode::orthogonal);
 
-    // Collects all Connection entity UUIDs attached to any Port in `entityIds`.
+    // Creates a standalone ConnectionJoint on `hostConnId` at `(segIdx, t)` in
+    // a single ProjectTxV2 transaction.
+    BESS_API UUID createJointOnConnection(ProjectSession &session,
+                                          const UUID &sceneId,
+                                          const UUID &hostConnId,
+                                          uint32_t segIdx,
+                                          float t);
+
+    // Atomically creates a ConnectionJoint on `hostConnId` at `(segIdx, t)` and
+    // connects a new branch Connection to `inputPortId` in one ProjectTxV2
+    // transaction. Returns `{jointId, connectionId}` or `{null, null}`.
+    BESS_API std::pair<UUID, UUID> createJointAndConnect(
+        ProjectSession &session,
+        const UUID &sceneId,
+        const UUID &hostConnId,
+        uint32_t segIdx,
+        float t,
+        const UUID &inputPortId,
+        ECS::Comps::WireRouteMode mode = ECS::Comps::WireRouteMode::orthogonal);
+
+    // Transitively collects all Connection and ConnectionJoint entity UUIDs
+    // depending on any Port, Connection, or ConnectionJoint in `entityIds`.
     BESS_API OrderedSet<UUID>
     collectAttachedConnections(const ISceneState &state,
                                entt::registry &reg,
                                const OrderedSet<UUID> &entityIds);
 
-    // Computes wire waypoints (orthogonal Manhattan with gate loop-around, or
-    // cubic bezier [p0, c1, c2, p1]).
+    // Computes wire waypoints (custom orthogonal segments, auto orthogonal
+    // Manhattan with gate loop-around, or cubic bezier [p0, c1, c2, p1]).
     BESS_API void computeWireRoute(const WireRouteInput &input,
                                    std::vector<glm::vec2> &outPoints);
+
+    // Queries whether segment `segIdx` of an orthogonal wire is vertical or
+    // horizontal. Returns true for ALL orthogonal segments (head, interior, and
+    // tail) and false for bezier or out-of-range indices.
+    BESS_API bool
+    getWireSegmentOrientation(const std::vector<glm::vec2> &points,
+                              ECS::Comps::WireRouteMode mode,
+                              uint32_t segIdx,
+                              bool &outIsVertical);
+
+    // Materializes `conn.segments` if needed and splits head (`segIdx == 0`) or
+    // tail (`segIdx == K`) cleanly to add new orthogonal segments when dragged.
+    BESS_API WireSegmentDragPrep
+    prepareWireSegmentDrag(ECS::Comps::Connection &conn,
+                           const std::vector<glm::vec2> &currentPoints,
+                           uint32_t segIdx,
+                           bool startIsJoint);
+
+    // Applies perpendicular drag delta to `activeSegIdx` with straight-line
+    // magnetic snap and downstream segment compensation.
+    BESS_API void applyWireSegmentDragDelta(ECS::Comps::Connection &conn,
+                                            uint32_t activeSegIdx,
+                                            float axisDelta,
+                                            float initialPrevDelta,
+                                            float initialNextDelta,
+                                            bool hasNextCompensate);
+
+    // Re-projects joints attached to `connEnt` onto its recomputed route after
+    // a reset or route-mode toggle, optionally recording updates in `txnCtx`.
+    BESS_API void reprojectConnectionJoints(
+        ISceneState &state,
+        entt::registry &reg,
+        entt::entity connEnt,
+        const std::vector<std::pair<UUID, glm::vec2>> &prevJointPositions,
+        TxnContext *txnCtx = nullptr);
 
     // Draws a routed wire using Renderer2D path primitives. Emits per-segment
     // PickingId{runtimeId, segmentIndex} when pickingId.isValid().
@@ -89,5 +244,7 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
                                const Renderer::Color &color,
                                float thickness,
                                float zIndex,
-                               PickingId pickingId);
+                               PickingId pickingId,
+                               int32_t hoveredSegIdx = -1,
+                               bool drawGlow = false);
 } // namespace Bess::Core::Canvas::ConnectionsV2

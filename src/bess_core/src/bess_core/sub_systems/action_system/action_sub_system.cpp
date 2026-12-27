@@ -203,7 +203,7 @@ namespace Bess::Core::ActionSystem {
             }
 
             // Record standalone Connection deletions and detach deleted wires
-            // from any surviving Port's PortConnections adjacency list.
+            // from any surviving Port or ConnectionJoint adjacency list.
             std::vector<
                 std::pair<::Bess::SimEngine::PortRef, ::Bess::SimEngine::PortRef>>
                 standaloneSimDisconnections;
@@ -218,13 +218,18 @@ namespace Bess::Core::ActionSystem {
                     continue;
                 }
 
+                const UUID sourcePortId = conn->sourcePortId != UUID::null
+                                              ? conn->sourcePortId
+                                              : conn->startPortId;
+                const entt::entity sourceEnt =
+                    sceneState.findEntity(sourcePortId);
                 const entt::entity startEnt =
                     sceneState.findEntity(conn->startPortId);
                 const entt::entity endEnt =
                     sceneState.findEntity(conn->endPortId);
                 const auto *srcPort =
-                    (startEnt != entt::null && reg.valid(startEnt))
-                        ? reg.try_get<Canvas::ECS::Comps::Port>(startEnt)
+                    (sourceEnt != entt::null && reg.valid(sourceEnt))
+                        ? reg.try_get<Canvas::ECS::Comps::Port>(sourceEnt)
                         : nullptr;
                 const auto *dstPort =
                     (endEnt != entt::null && reg.valid(endEnt))
@@ -275,8 +280,54 @@ namespace Bess::Core::ActionSystem {
                     txnCtx.submitChange(change);
                 };
 
-                detachFromPort(startEnt, conn->startPortId);
+                if (startEnt != entt::null && reg.valid(startEnt) &&
+                    !toDelete.contains(conn->startPortId)) {
+                    if (auto *joint =
+                            reg.try_get<Canvas::ECS::Comps::ConnectionJoint>(
+                                startEnt)) {
+                        if (joint->branchConnections.contains(entId)) {
+                            auto change = txnCtx.initChange<
+                                Canvas::ECS::Comps::ConnectionJoint>(
+                                conn->startPortId, ChangeType::update);
+                            joint->branchConnections.erase(entId);
+                            change.valPtr = joint;
+                            txnCtx.submitChange(change);
+                        }
+                    } else {
+                        detachFromPort(startEnt, conn->startPortId);
+                    }
+                }
                 detachFromPort(endEnt, conn->endPortId);
+            }
+
+            // Detach any deleted ConnectionJoint from its surviving host
+            // Connection::joints set.
+            for (const auto &entId : toDelete) {
+                const entt::entity ent = sceneState.findEntity(entId);
+                if (ent == entt::null || !reg.valid(ent)) {
+                    continue;
+                }
+                const auto *joint =
+                    reg.try_get<Canvas::ECS::Comps::ConnectionJoint>(ent);
+                if (!joint || joint->hostConnectionId == UUID::null ||
+                    toDelete.contains(joint->hostConnectionId)) {
+                    continue;
+                }
+                const entt::entity hostEnt =
+                    sceneState.findEntity(joint->hostConnectionId);
+                if (hostEnt == entt::null || !reg.valid(hostEnt)) {
+                    continue;
+                }
+                auto *hostConn =
+                    reg.try_get<Canvas::ECS::Comps::Connection>(hostEnt);
+                if (hostConn && hostConn->joints.contains(entId)) {
+                    auto change =
+                        txnCtx.initChange<Canvas::ECS::Comps::Connection>(
+                            joint->hostConnectionId, ChangeType::update);
+                    hostConn->joints.erase(entId);
+                    change.valPtr = hostConn;
+                    txnCtx.submitChange(change);
+                }
             }
 
             // Detach any deleted entity from surviving parents' Children sets.
@@ -433,6 +484,154 @@ namespace Bess::Core::ActionSystem {
         };
 
         registerAction(connectPortsAction);
+
+        ActionDesc toggleWireRouteAction{
+            .name = "scene.toggle_wire_route",
+            .description =
+                "Toggles routing mode (orthogonal/bezier) for selected "
+                "connections",
+            .trigger = ActionTrigger::manual().withScope(ActionScope::scene),
+            .executeCB =
+                [](ActionExecCtx ctx) {
+                    if (!ctx.sceneCtx.state) {
+                        return;
+                    }
+                    auto sess = ctx.projCtx.projSession;
+                    if (!sess) {
+                        sess = GAppContext::getInstance()
+                                   .getSubSystem<ProjectSession>();
+                    }
+                    if (!sess) {
+                        return;
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return;
+                    }
+
+                    auto &reg = ctx.sceneCtx.state->getRegistry();
+                    auto selView =
+                        reg.view<Canvas::ECS::Comps::Selected,
+                                 Canvas::ECS::Comps::Id,
+                                 Canvas::ECS::Comps::Connection>();
+
+                    TxnContext txnCtx = txn->begin(ctx.sceneCtx.sceneId);
+                    selView.each(
+                        [&](entt::entity connEnt,
+                            const Canvas::ECS::Comps::Selected &,
+                            const Canvas::ECS::Comps::Id &id,
+                            Canvas::ECS::Comps::Connection &conn) {
+                            std::vector<std::pair<UUID, glm::vec2>> prevJoints;
+                            prevJoints.reserve(conn.joints.size());
+                            for (const UUID &jointId : conn.joints) {
+                                const entt::entity jointEnt =
+                                    ctx.sceneCtx.state->findEntity(jointId);
+                                if (jointEnt != entt::null &&
+                                    reg.valid(jointEnt)) {
+                                    const glm::vec3 p =
+                                        Canvas::ConnectionsV2::getJointWorldPos(
+                                            *ctx.sceneCtx.state, reg, jointEnt);
+                                    prevJoints.emplace_back(
+                                        jointId, glm::vec2(p.x, p.y));
+                                }
+                            }
+
+                            auto change = txnCtx.initChange<
+                                Canvas::ECS::Comps::Connection>(
+                                id.id, ChangeType::update);
+                            conn.routeMode =
+                                conn.routeMode ==
+                                        Canvas::ECS::Comps::WireRouteMode::
+                                            orthogonal
+                                    ? Canvas::ECS::Comps::WireRouteMode::bezier
+                                    : Canvas::ECS::Comps::WireRouteMode::
+                                          orthogonal;
+                            conn.hasCustomSegments = false;
+                            conn.segments.clear();
+                            change.valPtr = &conn;
+                            txnCtx.submitChange(change);
+
+                            Canvas::ConnectionsV2::reprojectConnectionJoints(
+                                *ctx.sceneCtx.state,
+                                reg,
+                                connEnt,
+                                prevJoints,
+                                &txnCtx);
+                        });
+
+                    txn->end(txnCtx);
+                },
+        };
+
+        registerAction(toggleWireRouteAction);
+
+        ActionDesc createJointAction{
+            .name = "scene.create_joint",
+            .description = "Creates a connection joint on a wire segment",
+            .trigger = ActionTrigger::manual().withScope(ActionScope::scene),
+            .executeCB =
+                [](ActionExecCtx ctx) {
+                    auto *data =
+                        static_cast<Canvas::ConnectionsV2::CreateJointUserData *>(
+                            ctx.userData);
+                    if (!data) {
+                        return;
+                    }
+                    auto sess = ctx.projCtx.projSession;
+                    if (!sess) {
+                        sess = GAppContext::getInstance()
+                                   .getSubSystem<ProjectSession>();
+                    }
+                    if (!sess) {
+                        return;
+                    }
+                    data->createdJointId =
+                        Canvas::ConnectionsV2::createJointOnConnection(
+                            *sess,
+                            ctx.sceneCtx.sceneId,
+                            data->hostConnId,
+                            data->segIdx,
+                            data->t);
+                },
+        };
+
+        registerAction(createJointAction);
+
+        ActionDesc createJointAndConnectAction{
+            .name = "scene.create_joint_and_connect",
+            .description =
+                "Creates a connection joint on a wire and branches to an input port",
+            .trigger = ActionTrigger::manual().withScope(ActionScope::scene),
+            .executeCB =
+                [](ActionExecCtx ctx) {
+                    auto *data =
+                        static_cast<Canvas::ConnectionsV2::CreateJointUserData *>(
+                            ctx.userData);
+                    if (!data) {
+                        return;
+                    }
+                    auto sess = ctx.projCtx.projSession;
+                    if (!sess) {
+                        sess = GAppContext::getInstance()
+                                   .getSubSystem<ProjectSession>();
+                    }
+                    if (!sess) {
+                        return;
+                    }
+                    const auto [jointId, connId] =
+                        Canvas::ConnectionsV2::createJointAndConnect(
+                            *sess,
+                            ctx.sceneCtx.sceneId,
+                            data->hostConnId,
+                            data->segIdx,
+                            data->t,
+                            data->inputPortId);
+                    data->createdJointId = jointId;
+                    data->createdConnectionId = connId;
+                },
+        };
+
+        registerAction(createJointAndConnectAction);
 
         registerAction(Actions::AddCompAction());
     }

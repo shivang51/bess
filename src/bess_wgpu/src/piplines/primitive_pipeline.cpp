@@ -33,6 +33,8 @@ namespace Bess::Wgpu::Piplines {
         m_frameBufferSize = 0;
         m_opaquePipeline = nullptr;
         m_transparentPipeline = nullptr;
+        m_opaqueNoPickingPipeline = nullptr;
+        m_transparentNoPickingPipeline = nullptr;
         m_textureSampler = nullptr;
         m_bindGroupLayout = nullptr;
         m_shader = nullptr;
@@ -100,13 +102,15 @@ namespace Bess::Wgpu::Piplines {
         return m_device.CreateBindGroup(&descriptor);
     }
 
-    const wgpu::RenderPipeline &PrimitivePipeline::getOpaquePipeline() const {
-        return m_opaquePipeline;
+    const wgpu::RenderPipeline &
+    PrimitivePipeline::getOpaquePipeline(bool writePicking) const {
+        return writePicking ? m_opaquePipeline : m_opaqueNoPickingPipeline;
     }
 
     const wgpu::RenderPipeline &
-    PrimitivePipeline::getTransparentPipeline() const {
-        return m_transparentPipeline;
+    PrimitivePipeline::getTransparentPipeline(bool writePicking) const {
+        return writePicking ? m_transparentPipeline
+                            : m_transparentNoPickingPipeline;
     }
 
     void PrimitivePipeline::createShader() {
@@ -204,6 +208,24 @@ namespace Bess::Wgpu::Piplines {
         transparentDescriptor.depthStencil = &depthStencil;
         m_transparentPipeline =
             m_device.CreateRenderPipeline(&transparentDescriptor);
+
+        if (m_pickingFormat != wgpu::TextureFormat::Undefined) {
+            colorTargets[1].writeMask = wgpu::ColorWriteMask::None;
+            fragment.entryPoint = "fs_main";
+
+            depthStencil.depthWriteEnabled = true;
+            opaqueDescriptor.depthStencil = &depthStencil;
+            m_opaqueNoPickingPipeline =
+                m_device.CreateRenderPipeline(&opaqueDescriptor);
+
+            depthStencil.depthWriteEnabled = false;
+            transparentDescriptor.depthStencil = &depthStencil;
+            m_transparentNoPickingPipeline =
+                m_device.CreateRenderPipeline(&transparentDescriptor);
+        } else {
+            m_opaqueNoPickingPipeline = m_opaquePipeline;
+            m_transparentNoPickingPipeline = m_transparentPipeline;
+        }
     }
 
     void PrimitivePipeline::createTextureSampler() {

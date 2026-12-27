@@ -2257,6 +2257,7 @@ namespace Bess::Wgpu {
         range.zIndex = props.zIndex;
         range.submitOrder = submitOrder;
         range.scissor = scissor;
+        range.writePicking = props.writePicking;
 
         m_stencilVertices.insert(m_stencilVertices.end(),
                                  path.stencilVertices.begin(),
@@ -2363,6 +2364,7 @@ namespace Bess::Wgpu {
         range.zIndex = props.zIndex;
         range.submitOrder = submitOrder;
         range.scissor = scissor;
+        range.writePicking = props.writePicking;
         m_vertices.insert(m_vertices.end(), vertices.begin(), vertices.end());
         m_instances.push_back(makePathInstance(props));
         m_drawRanges.push_back(range);

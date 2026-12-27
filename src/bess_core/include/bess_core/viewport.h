@@ -26,6 +26,7 @@ namespace Bess::Core::Viewport {
         bool isStartOutput = true;
         bool hasHoverTarget = false;
         bool canConnectTarget = false;
+        bool isHoveringWireForJoint = false;
         glm::vec2 startWorldPos{0.f};
         glm::vec2 endWorldPos{0.f};
         glm::vec2 startParentPos{0.f};
@@ -39,6 +40,7 @@ namespace Bess::Core::Viewport {
             isStartOutput = true;
             hasHoverTarget = false;
             canConnectTarget = false;
+            isHoveringWireForJoint = false;
             startWorldPos = {0.f, 0.f};
             endWorldPos = {0.f, 0.f};
             startParentPos = {0.f, 0.f};
