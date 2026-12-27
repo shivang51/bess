@@ -5,8 +5,10 @@
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/entt_systems.h"
 #include "bess_core/scene_v2/scene_base.h"
+#include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/input_sub_system_types.h"
 #include "entt/entity/fwd.hpp"
+#include <any>
 #include <memory>
 #include <string>
 #include <variant>
@@ -47,7 +49,9 @@ namespace Bess::Core {
 
         void updateConnectionPreview(const ViewportUpdateContext &ctx);
         void cancelConnectionPreview(const ViewportUpdateContext &ctx);
-        void executeSceneAction(const std::string &actionName, void *userData);
+        ActionSystem::ActionResult
+        executeSceneAction(const std::string &actionName,
+                           std::any payload = {});
 
       private:
         std::shared_ptr<Canvas::ISceneBase> m_attachedScene = nullptr;

@@ -88,11 +88,19 @@ namespace Bess {
         }
     } // namespace
 
+    std::vector<TxnChange> &TxnContext::changesTarget() {
+        return m_targetEntry ? m_targetEntry->changes : currentChanges;
+    }
+
+    std::vector<SimTxnOp> &TxnContext::simOpsTarget() {
+        return m_targetEntry ? m_targetEntry->simOps : currentSimOps;
+    }
+
     void TxnContext::recordSimOp(SimTxnOp op) {
         if (op.type == SimOpType::none) {
             return;
         }
-        currentSimOps.push_back(std::move(op));
+        simOpsTarget().push_back(std::move(op));
     }
 
     bool TxnContext::captureRemoveByTId(uint32_t tid,
@@ -111,7 +119,7 @@ namespace Bess {
         change.entityId = entityId;
         Core::Canvas::ECS::Comps::writeBytesByTid(
             tid, change.before.buffer, compPtr);
-        currentChanges.push_back(std::move(change));
+        changesTarget().push_back(std::move(change));
         return true;
     }
 
@@ -140,7 +148,7 @@ namespace Bess {
             return;
         }
 
-        currentChanges.push_back(std::move(change));
+        changesTarget().push_back(std::move(change));
     }
 
     entt::registry *TxnContext::getRegistry(ProjectSession *session,
@@ -171,10 +179,155 @@ namespace Bess {
         throw std::runtime_error("Entity not found");
     }
 
+    ProjectTxV2::ScopedTxn::ScopedTxn(ProjectTxV2 *txn, const UUID &sceneId)
+        : m_txn(txn),
+          m_uncaughtExceptions(std::uncaught_exceptions()) {
+        if (!m_txn) {
+            return;
+        }
+
+        if (m_txn->m_scopeDepth == 0) {
+            m_txn->m_activeEntry = TxnEntry{{}, {}, sceneId};
+            m_txn->m_scopeDepth = 1;
+            m_nestedInActive = true;
+            m_startChangeIdx = 0;
+            m_startSimOpIdx = 0;
+            m_ctx.start(sceneId);
+            m_ctx.m_targetEntry = &m_txn->m_activeEntry;
+            m_active = true;
+        } else if (m_txn->m_activeEntry.sceneId == sceneId) {
+            m_txn->m_scopeDepth++;
+            m_nestedInActive = true;
+            m_startChangeIdx = m_txn->m_activeEntry.changes.size();
+            m_startSimOpIdx = m_txn->m_activeEntry.simOps.size();
+            m_ctx.start(sceneId);
+            m_ctx.m_targetEntry = &m_txn->m_activeEntry;
+            m_active = true;
+        } else {
+            BESS_WARN("ProjectTxV2::ScopedTxn: Nested transaction for a "
+                      "different scene ({} != {}); using standalone context",
+                      sceneId,
+                      m_txn->m_activeEntry.sceneId);
+            m_ctx.start(sceneId);
+            m_nestedInActive = false;
+            m_active = true;
+        }
+    }
+
+    ProjectTxV2::ScopedTxn::~ScopedTxn() {
+        if (!m_active) {
+            return;
+        }
+        if (std::uncaught_exceptions() > m_uncaughtExceptions) {
+            cancel();
+        } else {
+            commit();
+        }
+    }
+
+    ProjectTxV2::ScopedTxn::ScopedTxn(ScopedTxn &&other) noexcept
+        : m_txn(other.m_txn),
+          m_ctx(std::move(other.m_ctx)),
+          m_active(other.m_active),
+          m_nestedInActive(other.m_nestedInActive),
+          m_startChangeIdx(other.m_startChangeIdx),
+          m_startSimOpIdx(other.m_startSimOpIdx),
+          m_uncaughtExceptions(other.m_uncaughtExceptions) {
+        other.m_txn = nullptr;
+        other.m_active = false;
+        other.m_nestedInActive = false;
+        other.m_startChangeIdx = 0;
+        other.m_startSimOpIdx = 0;
+    }
+
+    ProjectTxV2::ScopedTxn &
+    ProjectTxV2::ScopedTxn::operator=(ScopedTxn &&other) noexcept {
+        if (this == &other) {
+            return *this;
+        }
+        if (m_active) {
+            commit();
+        }
+        m_txn = other.m_txn;
+        m_ctx = std::move(other.m_ctx);
+        m_active = other.m_active;
+        m_nestedInActive = other.m_nestedInActive;
+        m_startChangeIdx = other.m_startChangeIdx;
+        m_startSimOpIdx = other.m_startSimOpIdx;
+        m_uncaughtExceptions = other.m_uncaughtExceptions;
+        other.m_txn = nullptr;
+        other.m_active = false;
+        other.m_nestedInActive = false;
+        other.m_startChangeIdx = 0;
+        other.m_startSimOpIdx = 0;
+        return *this;
+    }
+
+    void ProjectTxV2::ScopedTxn::commit() {
+        if (!m_active) {
+            return;
+        }
+        m_active = false;
+
+        if (!m_txn) {
+            m_ctx.end();
+            return;
+        }
+
+        if (m_nestedInActive) {
+            m_ctx.end();
+            if (m_txn->m_scopeDepth > 0) {
+                m_txn->m_scopeDepth--;
+            }
+            if (m_txn->m_scopeDepth == 0) {
+                if (!m_txn->m_activeEntry.changes.empty() ||
+                    !m_txn->m_activeEntry.simOps.empty()) {
+                    m_txn->clearRedo();
+                    m_txn->pushUndo(std::move(m_txn->m_activeEntry));
+                }
+                m_txn->m_activeEntry = TxnEntry{};
+            }
+        } else {
+            m_txn->end(m_ctx);
+        }
+    }
+
+    void ProjectTxV2::ScopedTxn::cancel() {
+        if (!m_active) {
+            return;
+        }
+        m_active = false;
+
+        if (!m_txn) {
+            m_ctx.end();
+            return;
+        }
+
+        if (m_nestedInActive) {
+            if (m_startChangeIdx <= m_txn->m_activeEntry.changes.size()) {
+                m_txn->m_activeEntry.changes.resize(m_startChangeIdx);
+            }
+            if (m_startSimOpIdx <= m_txn->m_activeEntry.simOps.size()) {
+                m_txn->m_activeEntry.simOps.resize(m_startSimOpIdx);
+            }
+            m_ctx.end();
+            if (m_txn->m_scopeDepth > 0) {
+                m_txn->m_scopeDepth--;
+            }
+            if (m_txn->m_scopeDepth == 0) {
+                m_txn->m_activeEntry = TxnEntry{};
+            }
+        } else {
+            m_ctx.end();
+        }
+    }
+
     void ProjectTxV2::onInit() {
     }
 
     void ProjectTxV2::onShutdown() {
+        m_scopeDepth = 0;
+        m_activeEntry = TxnEntry{};
         m_undoStack = std::stack<TxnEntry>();
         m_redoStack = std::stack<TxnEntry>();
     }
@@ -189,6 +342,27 @@ namespace Bess {
     }
 
     void ProjectTxV2::end(TxnContext &ctx) {
+        if (ctx.m_targetEntry != nullptr) {
+            BESS_WARN("ProjectTxV2::end called on a TxnContext owned by "
+                      "ScopedTxn; use ScopedTxn::commit() instead");
+            return;
+        }
+
+        if (m_scopeDepth > 0 && m_activeEntry.sceneId == ctx.sceneId) {
+            m_activeEntry.changes.reserve(m_activeEntry.changes.size() +
+                                          ctx.currentChanges.size());
+            for (auto &change : ctx.currentChanges) {
+                m_activeEntry.changes.push_back(std::move(change));
+            }
+            m_activeEntry.simOps.reserve(m_activeEntry.simOps.size() +
+                                         ctx.currentSimOps.size());
+            for (auto &op : ctx.currentSimOps) {
+                m_activeEntry.simOps.push_back(std::move(op));
+            }
+            ctx.end();
+            return;
+        }
+
         if (!ctx.currentChanges.empty() || !ctx.currentSimOps.empty()) {
             clearRedo();
             pushUndo({std::move(ctx.currentChanges),
@@ -196,6 +370,10 @@ namespace Bess {
                       ctx.sceneId});
         }
         ctx.end();
+    }
+
+    ProjectTxV2::ScopedTxn ProjectTxV2::beginScope(const UUID &scene) {
+        return ScopedTxn(this, scene);
     }
 
     void ProjectTxV2::applySnapshot(TxnEntry &snapshot, bool isUndo) {
@@ -331,6 +509,12 @@ namespace Bess {
     }
 
     void ProjectTxV2::undo() {
+        if (m_scopeDepth > 0) {
+            BESS_WARN("ProjectTxV2::undo refused while transaction scope is "
+                      "active (depth={})",
+                      m_scopeDepth);
+            return;
+        }
         if (m_undoStack.empty()) {
             return;
         }
@@ -357,6 +541,12 @@ namespace Bess {
     }
 
     void ProjectTxV2::redo() {
+        if (m_scopeDepth > 0) {
+            BESS_WARN("ProjectTxV2::redo refused while transaction scope is "
+                      "active (depth={})",
+                      m_scopeDepth);
+            return;
+        }
         if (m_redoStack.empty()) {
             return;
         }

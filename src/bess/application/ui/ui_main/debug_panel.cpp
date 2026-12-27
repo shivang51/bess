@@ -272,8 +272,10 @@ namespace Bess::UI {
 
                             ImGui::SameLine();
                             if (ImGui::Button("Add Component")) {
-                                ::Bess::Core::ActionSystem::Actions::
-                                    AddCompAction addCompAction;
+                                auto actionSys =
+                                    GAppContext::getInstance()
+                                        .getSubSystem<Core::ActionSystem::
+                                                          ActionSubSystem>();
                                 Core::ActionSystem::Actions::AddCompAction::
                                     UserData userData;
 
@@ -282,18 +284,19 @@ namespace Bess::UI {
                                         .getComponentDefinition("AND Gate");
                                 userData.pos = glm::vec3(0.f, 0.f, 0.f);
 
-                                addCompAction.executeCB(
-                                    Core::ActionSystem::ActionExecCtx{
-                                        .sceneCtx =
-                                            {
-                                                .state =
-                                                    scene->getSceneState()
-                                                        .get(),
-                                                .sceneId =
-                                                    driver->getActiveSceneId(),
-                                            },
-                                        .userData = &userData,
-                                    });
+                                if (actionSys) {
+                                    Core::ActionSystem::ActionExecCtx execCtx;
+                                    execCtx.projCtx.projSession = sess;
+                                    execCtx.sceneCtx.state =
+                                        scene->getSceneState().get();
+                                    execCtx.sceneCtx.sceneId =
+                                        driver->getActiveSceneId();
+                                    execCtx.withPayload(std::move(userData));
+                                    actionSys->executeAction(
+                                        Core::ActionSystem::Actions::
+                                            AddCompAction::Name,
+                                        std::move(execCtx));
+                                }
                             }
 
                             if (txn->canUndo() && ImGui::Button("Undo")) {

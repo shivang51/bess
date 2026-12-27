@@ -170,16 +170,18 @@ namespace Bess::Core {
         m_animSystem.attachToScene(scene);
     }
 
-    void ViewportClient::executeSceneAction(const std::string &actionName,
-                                            void *userData) {
+    ActionSystem::ActionResult
+    ViewportClient::executeSceneAction(const std::string &actionName,
+                                       std::any payload) {
         if (!m_attachedScene || !m_attachedScene->getSceneState()) {
-            return;
+            return ActionSystem::ActionResult::failure("No attached scene");
         }
         auto actionSubSystem =
             GAppContext::getInstance()
                 .getSubSystem<ActionSystem::ActionSubSystem>();
         if (!actionSubSystem) {
-            return;
+            return ActionSystem::ActionResult::failure(
+                "ActionSubSystem unavailable");
         }
 
         ActionSystem::ActionExecCtx actionCtx;
@@ -187,9 +189,9 @@ namespace Bess::Core {
             GAppContext::getInstance().getSubSystem<ProjectSession>();
         actionCtx.sceneCtx.state = m_attachedScene->getSceneState().get();
         actionCtx.sceneCtx.sceneId = m_attachedScene->getSceneId();
-        actionCtx.userData = userData;
+        actionCtx.payload = std::move(payload);
 
-        actionSubSystem->executeAction(actionName, actionCtx);
+        return actionSubSystem->executeAction(actionName, std::move(actionCtx));
     }
 
     void ViewportClient::update(TimeMs ts, const ViewportUpdateContext &ctx) {
@@ -368,8 +370,8 @@ namespace Bess::Core {
                     m_attachedScene->getSceneState().get();
                 actionCtx.sceneCtx.sceneId = m_attachedScene->getSceneId();
 
-                handeledByAction =
-                    actionSubSystem->executeAction(triggerHash, actionCtx);
+                handeledByAction = static_cast<bool>(
+                    actionSubSystem->executeAction(triggerHash, actionCtx));
             }
         }
 
@@ -833,7 +835,7 @@ namespace Bess::Core {
                     userData.portAId = startPortId;
                     userData.portBId =
                         reg.get<Canvas::ECS::Comps::Id>(targetPortEnt).id;
-                    executeSceneAction("scene.connect_ports", &userData);
+                    executeSceneAction("scene.connect_ports", userData);
                     return true;
                 }
 
@@ -850,7 +852,7 @@ namespace Bess::Core {
                         userData.portAId = startPortId;
                         userData.portBId =
                             reg.get<Canvas::ECS::Comps::Id>(targetJointEnt).id;
-                        executeSceneAction("scene.connect_ports", &userData);
+                        executeSceneAction("scene.connect_ports", userData);
                         return true;
                     }
 
@@ -881,7 +883,7 @@ namespace Bess::Core {
                             userData.t = std::clamp(projT, 0.06f, 0.94f);
                             userData.inputPortId = startPortId;
                             executeSceneAction("scene.create_joint_and_connect",
-                                               &userData);
+                                               userData);
                             return true;
                         }
                     }
@@ -1008,7 +1010,7 @@ namespace Bess::Core {
                         reg.get<Canvas::ECS::Comps::Id>(entity).id;
                     userData.segIdx = projSeg;
                     userData.t = std::clamp(projT, 0.06f, 0.94f);
-                    executeSceneAction("scene.create_joint", &userData);
+                    executeSceneAction("scene.create_joint", userData);
                     return;
                 }
             }

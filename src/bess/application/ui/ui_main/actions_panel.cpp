@@ -89,6 +89,8 @@ namespace Bess::UI {
 
         const char *scopeLabel(ActionScope scope) {
             switch (scope) {
+            case ActionScope::none:
+                break;
             case ActionScope::app:
                 return "App";
             case ActionScope::project:
@@ -101,6 +103,8 @@ namespace Bess::UI {
 
         ImU32 scopeTextColor(ActionScope scope) {
             switch (scope) {
+            case ActionScope::none:
+                break;
             case ActionScope::app:
                 return ImGui::GetColorU32(ImVec4(0.62f, 0.78f, 0.98f, 1.f));
             case ActionScope::project:
@@ -113,6 +117,8 @@ namespace Bess::UI {
 
         ImU32 scopeFillColor(ActionScope scope) {
             switch (scope) {
+            case ActionScope::none:
+                break;
             case ActionScope::app:
                 return ImGui::GetColorU32(ImVec4(0.45f, 0.65f, 0.95f, 0.22f));
             case ActionScope::project:
@@ -284,37 +290,10 @@ namespace Bess::UI {
             return normalize(haystack).find(needle) != std::string::npos;
         }
 
-        BindingView describeBinding(const ActionTrigger &trigger) {
+        BindingView describeSingleTrigger(const ActionTrigger &trigger) {
             BindingView view;
-            const auto finish = [&]() {
-                if (view.manual) {
-                    view.summary =
-                        std::format("Manual · {}", scopeLabel(trigger.scope));
-                    return;
-                }
-
-                std::string summary;
-                for (std::size_t i = 0; i < view.caps.size(); ++i) {
-                    if (i != 0) {
-                        summary += " + ";
-                    }
-                    summary += view.caps[i];
-                }
-                if (view.unbound) {
-                    summary = "Unbound";
-                }
-                if (!view.qualifier.empty()) {
-                    summary += ' ';
-                    summary += view.qualifier;
-                }
-                summary += " · ";
-                summary += scopeLabel(trigger.scope);
-                view.summary = std::move(summary);
-            };
-
             if (trigger.manualTrigger) {
                 view.manual = true;
-                finish();
                 return view;
             }
 
@@ -352,8 +331,57 @@ namespace Bess::UI {
             }
 
             view.unbound = view.caps.empty();
-            finish();
+
+            std::string summary;
+            for (std::size_t i = 0; i < view.caps.size(); ++i) {
+                if (i != 0) {
+                    summary += " + ";
+                }
+                summary += view.caps[i];
+            }
+            if (view.unbound) {
+                summary = "Unbound";
+            }
+            if (!view.qualifier.empty()) {
+                summary += ' ';
+                summary += view.qualifier;
+            }
+            view.summary = std::move(summary);
             return view;
+        }
+
+        BindingView describeBindings(const std::vector<ActionTrigger> &triggers,
+                                     ActionScope scope) {
+            if (triggers.empty()) {
+                BindingView view;
+                view.manual = true;
+                view.summary = std::format("Manual · {}", scopeLabel(scope));
+                return view;
+            }
+
+            BindingView primary = describeSingleTrigger(triggers.front());
+            std::string combined = primary.summary;
+            for (std::size_t i = 1; i < triggers.size(); ++i) {
+                const BindingView extra = describeSingleTrigger(triggers[i]);
+                if (!extra.summary.empty()) {
+                    combined += " / ";
+                    combined += extra.summary;
+                }
+            }
+            if (triggers.size() > 1) {
+                const std::string extraTag =
+                    std::format("+{}", triggers.size() - 1);
+                if (primary.qualifier.empty()) {
+                    primary.qualifier = extraTag;
+                } else {
+                    primary.qualifier += ' ';
+                    primary.qualifier += extraTag;
+                }
+            }
+            combined += " · ";
+            combined += scopeLabel(scope);
+            primary.summary = std::move(combined);
+            return primary;
         }
 
         std::string ellipsize(std::string_view text, float maxWidth) {
@@ -729,14 +757,14 @@ namespace Bess::UI {
             drawList->AddRectFilled(ImVec2(origin.x, origin.y + accentInset),
                                     ImVec2(origin.x + kAccentWidth,
                                            origin.y + rowHeight - accentInset),
-                                    scopeTextColor(action.trigger.scope),
+                                    scopeTextColor(action.scope),
                                     2.f);
             drawList->AddLine(ImVec2(origin.x, rowEnd.y - 1.f),
                               ImVec2(rowEnd.x, rowEnd.y - 1.f),
                               palette.separator);
 
             const float clusterWidth =
-                bindingWidth(row.binding, scopeLabel(action.trigger.scope));
+                bindingWidth(row.binding, scopeLabel(action.scope));
             const float clusterX = std::max(origin.x + kRowPadX,
                                             rowEnd.x - kRowPadX - clusterWidth);
             const float textX = origin.x + kRowPadX;
@@ -771,7 +799,7 @@ namespace Bess::UI {
                         clusterX,
                         clusterTextY,
                         row.binding,
-                        action.trigger.scope,
+                        action.scope,
                         palette);
             drawList->PopClipRect();
         }
@@ -787,19 +815,20 @@ namespace Bess::UI {
             for (const auto &entry : subsystem.getActions()) {
                 const ActionDesc &action = entry.second;
                 if (scopeFilter == static_cast<uint8_t>(ScopeFilter::app) &&
-                    action.trigger.scope != ActionScope::app) {
+                    action.scope != ActionScope::app) {
                     continue;
                 }
                 if (scopeFilter == static_cast<uint8_t>(ScopeFilter::project) &&
-                    action.trigger.scope != ActionScope::project) {
+                    action.scope != ActionScope::project) {
                     continue;
                 }
                 if (scopeFilter == static_cast<uint8_t>(ScopeFilter::scene) &&
-                    action.trigger.scope != ActionScope::scene) {
+                    action.scope != ActionScope::scene) {
                     continue;
                 }
 
-                BindingView binding = describeBinding(action.trigger);
+                BindingView binding = describeBindings(
+                    subsystem.getTriggers(action.name), action.scope);
                 if (!needle.empty() &&
                     !containsNormalized(action.name, needle) &&
                     !containsNormalized(action.description, needle) &&
@@ -813,10 +842,8 @@ namespace Bess::UI {
 
             std::ranges::sort(
                 rows, [](const ActionRow &lhs, const ActionRow &rhs) {
-                    const auto lhsScope =
-                        static_cast<uint8_t>(lhs.action->trigger.scope);
-                    const auto rhsScope =
-                        static_cast<uint8_t>(rhs.action->trigger.scope);
+                    const auto lhsScope = static_cast<uint8_t>(lhs.action->scope);
+                    const auto rhsScope = static_cast<uint8_t>(rhs.action->scope);
                     if (lhsScope != rhsScope) {
                         return lhsScope < rhsScope;
                     }
@@ -844,12 +871,12 @@ namespace Bess::UI {
                 ActionScope current = ActionScope::app;
                 for (const ActionRow &row : rows) {
                     if (grouped &&
-                        (!hasGroup || current != row.action->trigger.scope)) {
+                        (!hasGroup || current != row.action->scope)) {
                         if (hasGroup) {
                             ImGui::Dummy(ImVec2(1.f, 8.f));
                         }
-                        drawScopeHeader(row.action->trigger.scope);
-                        current = row.action->trigger.scope;
+                        drawScopeHeader(row.action->scope);
+                        current = row.action->scope;
                         hasGroup = true;
                     }
                     drawActionRow(row, palette);

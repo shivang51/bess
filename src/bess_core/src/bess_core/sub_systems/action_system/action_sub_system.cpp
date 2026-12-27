@@ -29,23 +29,19 @@ namespace Bess::Core::ActionSystem {
             }
         }
 
-        void deleteSelectedEntities(ActionExecCtx ctx) {
+        ActionResult deleteSelectedEntities(ActionExecCtx ctx) {
             if (!ctx.sceneCtx.state) {
-                return;
+                return ActionResult::failure("No active scene state");
             }
 
-            auto sess = ctx.projCtx.projSession;
+            auto sess = ctx.resolveSession();
             if (!sess) {
-                sess =
-                    GAppContext::getInstance().getSubSystem<ProjectSession>();
-            }
-            if (!sess) {
-                return;
+                return ActionResult::failure("No active project session");
             }
 
             auto txn = sess->getSubSystem<ProjectTxV2>();
             if (!txn) {
-                return;
+                return ActionResult::failure("ProjectTxV2 subsystem unavailable");
             }
 
             auto &sceneState = *ctx.sceneCtx.state;
@@ -60,7 +56,7 @@ namespace Bess::Core::ActionSystem {
                 });
 
             if (toDelete.empty()) {
-                return;
+                return ActionResult::failure("No entities selected");
             }
 
             // Cascade-delete any Connection entities attached to ports being
@@ -72,7 +68,8 @@ namespace Bess::Core::ActionSystem {
                 toDelete.insert(connId);
             }
 
-            auto txnCtx = txn->begin(ctx.sceneCtx.sceneId);
+            auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+            auto &txnCtx = txnScope.ctx();
             auto &sim = sess->sim();
 
             // Record and delete simulation connections/components for deleted
@@ -415,118 +412,172 @@ namespace Bess::Core::ActionSystem {
                 sim.deleteComponent(simId);
             }
 
-            txn->end(txnCtx);
+            txnScope.commit();
+            return ActionResult::success(toDelete.size());
         }
     } // namespace
+
+    std::shared_ptr<ProjectSession> ActionExecCtx::resolveSession() const {
+        if (projCtx.projSession) {
+            return projCtx.projSession;
+        }
+        return GAppContext::getInstance().getSubSystem<ProjectSession>();
+    }
 
     void ActionSubSystem::onInit() {
         clear();
 
-        ActionDesc action1{
+        ActionDesc selectAllAction{
             .name = "scene.sel_all",
-            .description = "Selects all the root entites in the active scene",
-            .trigger = ActionTrigger::newTrigger()
-                           .withMetaKey(MetaKey::ctrl)
-                           .withKey(KeyCode::a)
-                           .withScope(ActionScope::scene),
+            .description = "Selects all the root entities in the active scene",
+            .scope = ActionScope::scene,
+            .defaultTriggers =
+                {
+                    ActionTrigger::newTrigger()
+                        .withMetaKey(MetaKey::ctrl)
+                        .withKey(KeyCode::a)
+                        .withScope(ActionScope::scene),
+                },
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    return ctx.sceneCtx.state != nullptr;
+                },
             .executeCB =
-                [](ActionExecCtx ctx) {
+                [](ActionExecCtx ctx) -> ActionResult {
                     auto &reg = ctx.sceneCtx.state->getRegistry();
+                    size_t count = 0;
                     reg.view<Canvas::ECS::Comps::Id>(
                            entt::exclude<Canvas::ECS::Comps::Parent>)
-                        .each([&reg](entt::entity entity,
-                                     const Canvas::ECS::Comps::Id &id) {
+                        .each([&reg, &count](entt::entity entity,
+                                             const Canvas::ECS::Comps::Id &) {
                             reg.emplace_or_replace<
                                 Canvas::ECS::Comps::Selected>(entity);
+                            ++count;
                         });
+                    return ActionResult::success(count);
                 },
         };
 
-        registerAction(action1);
+        registerAction(std::move(selectAllAction));
 
         ActionDesc clearSelAction{
             .name = "scene.clear_sel",
             .description = "Clears selection in the active scene",
-            .trigger = ActionTrigger::manual().withScope(ActionScope::scene),
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    return ctx.sceneCtx.state != nullptr;
+                },
             .executeCB =
-                [](ActionExecCtx ctx) {
-                    if (!ctx.sceneCtx.state) {
-                        return;
-                    }
+                [](ActionExecCtx ctx) -> ActionResult {
                     auto &reg = ctx.sceneCtx.state->getRegistry();
                     reg.clear<Canvas::ECS::Comps::Selected>();
+                    return ActionResult::success();
                 },
         };
 
-        registerAction(clearSelAction);
+        registerAction(std::move(clearSelAction));
 
         ActionDesc delSelAction{
             .name = "scene.del_sel",
             .description =
                 "Deletes selected entities and their children from the active "
                 "scene",
-            .trigger = ActionTrigger::newTrigger()
-                           .withKey(KeyCode::del)
-                           .withScope(ActionScope::scene),
+            .scope = ActionScope::scene,
+            .defaultTriggers =
+                {
+                    ActionTrigger::newTrigger()
+                        .withKey(KeyCode::del)
+                        .withScope(ActionScope::scene),
+                    ActionTrigger::newTrigger()
+                        .withKey(KeyCode::backspace)
+                        .withScope(ActionScope::scene),
+                },
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    if (!ctx.sceneCtx.state) {
+                        return false;
+                    }
+                    auto &reg = ctx.sceneCtx.state->getRegistry();
+                    auto view = reg.view<Canvas::ECS::Comps::Selected,
+                                         Canvas::ECS::Comps::Id>();
+                    return view.begin() != view.end();
+                },
             .executeCB = deleteSelectedEntities,
         };
 
-        registerAction(delSelAction);
+        registerAction(std::move(delSelAction));
 
         ActionDesc connectPortsAction{
             .name = "scene.connect_ports",
             .description = "Connects two ports in SimulationEngine and Scene V2",
-            .trigger = ActionTrigger::manual().withScope(ActionScope::scene),
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    return ctx.getPayload<
+                               Canvas::ConnectionsV2::ConnectPortsUserData>() !=
+                               nullptr &&
+                           ctx.resolveSession() != nullptr;
+                },
             .executeCB =
-                [](ActionExecCtx ctx) {
-                    if (!ctx.userData) {
-                        return;
+                [](ActionExecCtx ctx) -> ActionResult {
+                    const auto *data = ctx.getPayload<
+                        Canvas::ConnectionsV2::ConnectPortsUserData>();
+                    auto sess = ctx.resolveSession();
+                    if (!data || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for scene.connect_ports");
                     }
-                    auto *data =
-                        static_cast<Canvas::ConnectionsV2::ConnectPortsUserData *>(
-                            ctx.userData);
-                    auto sess = ctx.projCtx.projSession;
-                    if (!sess) {
-                        sess = GAppContext::getInstance()
-                                   .getSubSystem<ProjectSession>();
-                    }
-                    if (!sess) {
-                        return;
-                    }
-                    data->createdConnectionId =
+                    const UUID connId =
                         Canvas::ConnectionsV2::connectPortEntities(
                             *sess,
                             ctx.sceneCtx.sceneId,
                             data->portAId,
                             data->portBId,
                             data->routeMode);
+                    if (connId == UUID::null) {
+                        return ActionResult::failure(
+                            "Failed to connect ports");
+                    }
+                    return ActionResult::success(connId);
                 },
         };
 
-        registerAction(connectPortsAction);
+        registerAction(std::move(connectPortsAction));
 
         ActionDesc toggleWireRouteAction{
             .name = "scene.toggle_wire_route",
             .description =
                 "Toggles routing mode (orthogonal/bezier) for selected "
                 "connections",
-            .trigger = ActionTrigger::manual().withScope(ActionScope::scene),
-            .executeCB =
-                [](ActionExecCtx ctx) {
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
                     if (!ctx.sceneCtx.state) {
-                        return;
+                        return false;
                     }
-                    auto sess = ctx.projCtx.projSession;
-                    if (!sess) {
-                        sess = GAppContext::getInstance()
-                                   .getSubSystem<ProjectSession>();
+                    auto &reg = ctx.sceneCtx.state->getRegistry();
+                    auto view = reg.view<Canvas::ECS::Comps::Selected,
+                                         Canvas::ECS::Comps::Id,
+                                         Canvas::ECS::Comps::Connection>();
+                    return view.begin() != view.end();
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    if (!ctx.sceneCtx.state) {
+                        return ActionResult::failure("No active scene state");
                     }
+                    auto sess = ctx.resolveSession();
                     if (!sess) {
-                        return;
+                        return ActionResult::failure("No active project session");
                     }
                     auto txn = sess->getSubSystem<ProjectTxV2>();
                     if (!txn) {
-                        return;
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
                     }
 
                     auto &reg = ctx.sceneCtx.state->getRegistry();
@@ -535,7 +586,9 @@ namespace Bess::Core::ActionSystem {
                                  Canvas::ECS::Comps::Id,
                                  Canvas::ECS::Comps::Connection>();
 
-                    TxnContext txnCtx = txn->begin(ctx.sceneCtx.sceneId);
+                    auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                    auto &txnCtx = txnScope.ctx();
+                    size_t toggledCount = 0;
                     selView.each(
                         [&](entt::entity connEnt,
                             const Canvas::ECS::Comps::Selected &,
@@ -577,66 +630,75 @@ namespace Bess::Core::ActionSystem {
                                 connEnt,
                                 prevJoints,
                                 &txnCtx);
+                            ++toggledCount;
                         });
 
-                    txn->end(txnCtx);
+                    txnScope.commit();
+                    return ActionResult::success(toggledCount);
                 },
         };
 
-        registerAction(toggleWireRouteAction);
+        registerAction(std::move(toggleWireRouteAction));
 
         ActionDesc createJointAction{
             .name = "scene.create_joint",
             .description = "Creates a connection joint on a wire segment",
-            .trigger = ActionTrigger::manual().withScope(ActionScope::scene),
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    return ctx.getPayload<
+                               Canvas::ConnectionsV2::CreateJointUserData>() !=
+                               nullptr &&
+                           ctx.resolveSession() != nullptr;
+                },
             .executeCB =
-                [](ActionExecCtx ctx) {
-                    auto *data =
-                        static_cast<Canvas::ConnectionsV2::CreateJointUserData *>(
-                            ctx.userData);
-                    if (!data) {
-                        return;
+                [](ActionExecCtx ctx) -> ActionResult {
+                    const auto *data = ctx.getPayload<
+                        Canvas::ConnectionsV2::CreateJointUserData>();
+                    auto sess = ctx.resolveSession();
+                    if (!data || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for scene.create_joint");
                     }
-                    auto sess = ctx.projCtx.projSession;
-                    if (!sess) {
-                        sess = GAppContext::getInstance()
-                                   .getSubSystem<ProjectSession>();
-                    }
-                    if (!sess) {
-                        return;
-                    }
-                    data->createdJointId =
+                    const UUID jointId =
                         Canvas::ConnectionsV2::createJointOnConnection(
                             *sess,
                             ctx.sceneCtx.sceneId,
                             data->hostConnId,
                             data->segIdx,
                             data->t);
+                    if (jointId == UUID::null) {
+                        return ActionResult::failure("Failed to create joint");
+                    }
+                    return ActionResult::success(jointId);
                 },
         };
 
-        registerAction(createJointAction);
+        registerAction(std::move(createJointAction));
 
         ActionDesc createJointAndConnectAction{
             .name = "scene.create_joint_and_connect",
             .description =
                 "Creates a connection joint on a wire and branches to an input port",
-            .trigger = ActionTrigger::manual().withScope(ActionScope::scene),
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    return ctx.getPayload<
+                               Canvas::ConnectionsV2::CreateJointUserData>() !=
+                               nullptr &&
+                           ctx.resolveSession() != nullptr;
+                },
             .executeCB =
-                [](ActionExecCtx ctx) {
-                    auto *data =
-                        static_cast<Canvas::ConnectionsV2::CreateJointUserData *>(
-                            ctx.userData);
-                    if (!data) {
-                        return;
-                    }
-                    auto sess = ctx.projCtx.projSession;
-                    if (!sess) {
-                        sess = GAppContext::getInstance()
-                                   .getSubSystem<ProjectSession>();
-                    }
-                    if (!sess) {
-                        return;
+                [](ActionExecCtx ctx) -> ActionResult {
+                    const auto *data = ctx.getPayload<
+                        Canvas::ConnectionsV2::CreateJointUserData>();
+                    auto sess = ctx.resolveSession();
+                    if (!data || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for "
+                            "scene.create_joint_and_connect");
                     }
                     const auto [jointId, connId] =
                         Canvas::ConnectionsV2::createJointAndConnect(
@@ -646,12 +708,19 @@ namespace Bess::Core::ActionSystem {
                             data->segIdx,
                             data->t,
                             data->inputPortId);
-                    data->createdJointId = jointId;
-                    data->createdConnectionId = connId;
+                    if (jointId == UUID::null || connId == UUID::null) {
+                        return ActionResult::failure(
+                            "Failed to create joint and branch connection");
+                    }
+                    return ActionResult::success(
+                        Canvas::ConnectionsV2::CreateJointAndConnectResult{
+                            .jointId = jointId,
+                            .connectionId = connId,
+                        });
                 },
         };
 
-        registerAction(createJointAndConnectAction);
+        registerAction(std::move(createJointAndConnectAction));
 
         registerAction(Actions::AddCompAction());
     }
@@ -660,7 +729,7 @@ namespace Bess::Core::ActionSystem {
         clear();
     }
 
-    bool ActionSubSystem::registerAction(const ActionDesc &action) {
+    bool ActionSubSystem::registerAction(ActionDesc action) {
         if (action.name.empty()) {
             BESS_ERROR("Action name cannot be empty");
             return false;
@@ -672,24 +741,52 @@ namespace Bess::Core::ActionSystem {
             return false;
         }
 
+        if (action.scope == ActionScope::none) {
+            BESS_ERROR("Action '{}' must declare a valid scope", action.name);
+            return false;
+        }
+
         if (m_actions.contains(action.name)) {
             BESS_ERROR("Action with name '{}' already exists", action.name);
             return false;
         }
 
-        const uint64_t triggerHash = action.trigger.toUint64();
-
-        if (m_actionMap.contains(triggerHash)) {
-            BESS_ERROR("Action with trigger '{}' already exists", triggerHash);
-            return false;
+        std::vector<ActionTrigger> normalizedTriggers;
+        normalizedTriggers.reserve(action.defaultTriggers.size());
+        HashSet<uint64_t> seenHashes;
+        for (ActionTrigger trigger : action.defaultTriggers) {
+            if (trigger.manualTrigger) {
+                continue;
+            }
+            if (trigger.scope == ActionScope::none) {
+                trigger.scope = action.scope;
+            }
+            const uint64_t hash = trigger.toUint64();
+            if (seenHashes.contains(hash)) {
+                BESS_ERROR("Action '{}' specifies duplicate trigger '{}'",
+                           action.name,
+                           hash);
+                return false;
+            }
+            if (m_triggerToActionNameMap.contains(hash)) {
+                BESS_ERROR("Action '{}' trigger '{}' conflicts with '{}'",
+                           action.name,
+                           hash,
+                           m_triggerToActionNameMap.at(hash));
+                return false;
+            }
+            seenHashes.insert(hash);
+            normalizedTriggers.push_back(trigger);
         }
 
-        m_actions[action.name] = action;
+        const std::string actionName = action.name;
+        action.defaultTriggers = normalizedTriggers;
+        m_actions.emplace(actionName, std::move(action));
 
-        if (!action.trigger.manualTrigger) {
-            m_actionMap[triggerHash] = action.executeCB;
-            m_triggerToActionNameMap[triggerHash] = action.name;
+        for (const auto &trigger : normalizedTriggers) {
+            m_triggerToActionNameMap[trigger.toUint64()] = actionName;
         }
+        m_actionToTriggersMap[actionName] = std::move(normalizedTriggers);
 
         return true;
     }
@@ -701,46 +798,210 @@ namespace Bess::Core::ActionSystem {
             return false;
         }
 
-        const uint64_t triggerHash = it->second.trigger.toUint64();
-        m_actionMap.erase(triggerHash);
+        unbindAllTriggers(actionName);
+        m_actionToTriggersMap.erase(actionName);
         m_actions.erase(it);
-        m_triggerToActionNameMap.erase(triggerHash);
 
         return true;
     }
 
-    bool ActionSubSystem::executeAction(const std::string &actionName,
-                                        ActionExecCtx ctx) {
+    bool ActionSubSystem::bindTrigger(const std::string &actionName,
+                                      ActionTrigger trigger,
+                                      bool replaceConflict) {
+        auto actionIt = m_actions.find(actionName);
+        if (actionIt == m_actions.end()) {
+            BESS_ERROR("Cannot bind trigger to unknown action '{}'", actionName);
+            return false;
+        }
+
+        if (trigger.manualTrigger) {
+            BESS_WARN("Cannot bind a manual trigger to action '{}'", actionName);
+            return false;
+        }
+
+        if (trigger.scope == ActionScope::none) {
+            trigger.scope = actionIt->second.scope;
+        }
+
+        const uint64_t hash = trigger.toUint64();
+        if (auto existing = m_triggerToActionNameMap.find(hash);
+            existing != m_triggerToActionNameMap.end()) {
+            if (existing->second == actionName) {
+                return true;
+            }
+            if (!replaceConflict) {
+                BESS_WARN("Trigger '{}' is already bound to action '{}'",
+                          hash,
+                          existing->second);
+                return false;
+            }
+            unbindTrigger(hash);
+        }
+
+        m_triggerToActionNameMap[hash] = actionName;
+        m_actionToTriggersMap[actionName].push_back(trigger);
+        return true;
+    }
+
+    bool ActionSubSystem::unbindTrigger(uint64_t triggerHash) {
+        auto mapIt = m_triggerToActionNameMap.find(triggerHash);
+        if (mapIt == m_triggerToActionNameMap.end()) {
+            return false;
+        }
+
+        const std::string actionName = mapIt->second;
+        m_triggerToActionNameMap.erase(mapIt);
+
+        if (auto listIt = m_actionToTriggersMap.find(actionName);
+            listIt != m_actionToTriggersMap.end()) {
+            std::erase_if(listIt->second, [triggerHash](const ActionTrigger &t) {
+                return t.toUint64() == triggerHash;
+            });
+        }
+        return true;
+    }
+
+    void ActionSubSystem::unbindAllTriggers(const std::string &actionName) {
+        auto listIt = m_actionToTriggersMap.find(actionName);
+        if (listIt == m_actionToTriggersMap.end()) {
+            return;
+        }
+
+        for (const auto &trigger : listIt->second) {
+            const uint64_t hash = trigger.toUint64();
+            if (auto mapIt = m_triggerToActionNameMap.find(hash);
+                mapIt != m_triggerToActionNameMap.end() &&
+                mapIt->second == actionName) {
+                m_triggerToActionNameMap.erase(mapIt);
+            }
+        }
+        listIt->second.clear();
+    }
+
+    bool ActionSubSystem::rebindAction(
+        const std::string &actionName,
+        const std::vector<ActionTrigger> &triggers,
+        bool replaceConflict) {
+        auto actionIt = m_actions.find(actionName);
+        if (actionIt == m_actions.end()) {
+            BESS_ERROR("Cannot rebind unknown action '{}'", actionName);
+            return false;
+        }
+
+        std::vector<ActionTrigger> normalized;
+        normalized.reserve(triggers.size());
+        HashSet<uint64_t> seenHashes;
+        for (ActionTrigger trigger : triggers) {
+            if (trigger.manualTrigger) {
+                continue;
+            }
+            if (trigger.scope == ActionScope::none) {
+                trigger.scope = actionIt->second.scope;
+            }
+            const uint64_t hash = trigger.toUint64();
+            if (seenHashes.contains(hash)) {
+                continue;
+            }
+            if (!replaceConflict) {
+                if (auto existing = m_triggerToActionNameMap.find(hash);
+                    existing != m_triggerToActionNameMap.end() &&
+                    existing->second != actionName) {
+                    BESS_WARN("Cannot rebind '{}': trigger '{}' is already "
+                              "bound to '{}'",
+                              actionName,
+                              hash,
+                              existing->second);
+                    return false;
+                }
+            }
+            seenHashes.insert(hash);
+            normalized.push_back(trigger);
+        }
+
+        unbindAllTriggers(actionName);
+        for (const auto &trigger : normalized) {
+            bindTrigger(actionName, trigger, replaceConflict);
+        }
+        return true;
+    }
+
+    const std::vector<ActionTrigger> &
+    ActionSubSystem::getTriggers(const std::string &actionName) const {
+        static const std::vector<ActionTrigger> kEmpty{};
+        auto it = m_actionToTriggersMap.find(actionName);
+        if (it == m_actionToTriggersMap.end()) {
+            return kEmpty;
+        }
+        return it->second;
+    }
+
+    const std::string *
+    ActionSubSystem::findActionByTrigger(uint64_t triggerHash) const {
+        auto it = m_triggerToActionNameMap.find(triggerHash);
+        if (it == m_triggerToActionNameMap.end()) {
+            return nullptr;
+        }
+        return &it->second;
+    }
+
+    bool ActionSubSystem::canExecute(const std::string &actionName,
+                                     const ActionExecCtx &ctx) const {
+        auto it = m_actions.find(actionName);
+        if (it == m_actions.end() || !it->second.executeCB) {
+            return false;
+        }
+        if (it->second.canExecuteCB) {
+            return it->second.canExecuteCB(ctx);
+        }
+        return true;
+    }
+
+    bool ActionSubSystem::canExecute(uint64_t triggerHash,
+                                     const ActionExecCtx &ctx) const {
+        const std::string *name = findActionByTrigger(triggerHash);
+        if (!name) {
+            return false;
+        }
+        return canExecute(*name, ctx);
+    }
+
+    ActionResult ActionSubSystem::executeAction(const std::string &actionName,
+                                                ActionExecCtx ctx) {
         auto it = m_actions.find(actionName);
         if (it == m_actions.end()) {
             BESS_ERROR("Action with name '{}' does not exist", actionName);
-            return false;
+            return ActionResult::failure("Action '" + actionName +
+                                         "' does not exist");
         }
 
         if (!it->second.executeCB) {
             BESS_ERROR("No callback found for action '{}'", actionName);
-            return false;
+            return ActionResult::failure("No callback found for action '" +
+                                         actionName + "'");
         }
 
-        it->second.executeCB(ctx); // Execute the callback
-        return true;
+        if (it->second.canExecuteCB && !it->second.canExecuteCB(ctx)) {
+            return ActionResult::failure("Action '" + actionName +
+                                         "' cannot execute in current context");
+        }
+
+        return it->second.executeCB(std::move(ctx));
     }
 
-    bool ActionSubSystem::executeAction(uint64_t triggerHash,
-                                        ActionExecCtx ctx) {
-        auto cbIt = m_actionMap.find(triggerHash);
-        if (cbIt == m_actionMap.end()) {
-            return false;
+    ActionResult ActionSubSystem::executeAction(uint64_t triggerHash,
+                                                ActionExecCtx ctx) {
+        const std::string *name = findActionByTrigger(triggerHash);
+        if (!name) {
+            return ActionResult::failure("No action bound to trigger");
         }
 
-        cbIt->second(ctx); // Execute the callback
-        return true;
+        return executeAction(*name, std::move(ctx));
     }
 
     bool ActionSubSystem::hasAction(const uint64_t &triggerHash) const {
-        return m_actionMap.contains(triggerHash) &&
-               m_triggerToActionNameMap.contains(triggerHash) &&
-               m_actions.contains(m_triggerToActionNameMap.at(triggerHash));
+        auto it = m_triggerToActionNameMap.find(triggerHash);
+        return it != m_triggerToActionNameMap.end() &&
+               m_actions.contains(it->second);
     }
 
     bool ActionSubSystem::hasAction(const std::string &actionName) const {
@@ -768,13 +1029,12 @@ namespace Bess::Core::ActionSystem {
             return false;
         }
 
-        const std::string &actionName = it->second;
-        auto actionIt = m_actions.find(actionName);
+        auto actionIt = m_actions.find(it->second);
         if (actionIt == m_actions.end()) {
             return false;
         }
 
-        return actionIt->second.trigger.scope == scope;
+        return actionIt->second.scope == scope;
     }
 
     ActionScope ActionSubSystem::getScope(uint64_t triggerHash) const {
@@ -782,18 +1042,14 @@ namespace Bess::Core::ActionSystem {
             throw std::runtime_error("Action with trigger hash does not exist");
         }
 
-        auto it = m_triggerToActionNameMap.find(triggerHash);
-
-        const std::string &actionName = it->second;
-        auto actionIt = m_actions.find(actionName);
-
-        return actionIt->second.trigger.scope;
+        const std::string &actionName = m_triggerToActionNameMap.at(triggerHash);
+        return m_actions.at(actionName).scope;
     }
 
     void ActionSubSystem::clear() {
         m_actions.clear();
-        m_actionMap.clear();
         m_triggerToActionNameMap.clear();
+        m_actionToTriggersMap.clear();
     }
 
 } // namespace Bess::Core::ActionSystem

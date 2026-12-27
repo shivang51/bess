@@ -35,7 +35,6 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
         UUID portBId = UUID::null;
         ECS::Comps::WireRouteMode routeMode =
             ECS::Comps::WireRouteMode::orthogonal;
-        UUID createdConnectionId = UUID::null;
     };
 
     struct BESS_API CreateJointUserData {
@@ -43,8 +42,11 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
         uint32_t segIdx = 0;
         float t = 0.5f;
         UUID inputPortId = UUID::null;
-        UUID createdJointId = UUID::null;
-        UUID createdConnectionId = UUID::null;
+    };
+
+    struct BESS_API CreateJointAndConnectResult {
+        UUID jointId = UUID::null;
+        UUID connectionId = UUID::null;
     };
 
     struct BESS_API WireSegmentDragPrep {

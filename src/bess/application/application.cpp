@@ -115,119 +115,147 @@ namespace Bess {
         appCtx.init();
 
         if (action_system) {
-            Core::ActionSystem::ActionDesc desc;
+            using Core::ActionSystem::ActionDesc;
+            using Core::ActionSystem::ActionExecCtx;
+            using Core::ActionSystem::ActionResult;
+            using Core::ActionSystem::ActionScope;
+            using Core::ActionSystem::ActionTrigger;
+            using Core::ActionSystem::MetaKey;
+
+            ActionDesc desc;
             desc.name = "app.show_comp_explorer";
             desc.description = "Opens the component explorer window";
-            desc.trigger = Core::ActionSystem::ActionTrigger::newTrigger()
-                               .withMetaKey(Core::ActionSystem::MetaKey::shift)
-                               .withKey(KeyCode::a)
-                               .withScope(Core::ActionSystem::ActionScope::app);
-
-            desc.executeCB = [](Core::ActionSystem::ActionExecCtx ctx) {
-                UI::UIMain::getPanel<UI::ComponentExplorer>()->show();
+            desc.scope = ActionScope::app;
+            desc.defaultTriggers = {
+                ActionTrigger::newTrigger()
+                    .withMetaKey(MetaKey::shift)
+                    .withKey(KeyCode::a)
+                    .withScope(ActionScope::app),
             };
-
-            action_system->registerAction(desc);
+            desc.executeCB = [](ActionExecCtx) -> ActionResult {
+                UI::UIMain::getPanel<UI::ComponentExplorer>()->show();
+                return ActionResult::success();
+            };
+            action_system->registerAction(std::move(desc));
 
             desc = {};
             desc.name = "app.hide_comp_explorer";
             desc.description = "Hides the component explorer window";
-            desc.trigger = Core::ActionSystem::ActionTrigger::newTrigger()
-                               .withKey(KeyCode::escape)
-                               .withScope(Core::ActionSystem::ActionScope::app);
-
-            desc.executeCB = [](Core::ActionSystem::ActionExecCtx ctx) {
-                UI::UIMain::getPanel<UI::ComponentExplorer>()->hide();
+            desc.scope = ActionScope::app;
+            desc.defaultTriggers = {
+                ActionTrigger::newTrigger()
+                    .withKey(KeyCode::escape)
+                    .withScope(ActionScope::app),
             };
-
-            action_system->registerAction(desc);
+            desc.executeCB = [](ActionExecCtx) -> ActionResult {
+                UI::UIMain::getPanel<UI::ComponentExplorer>()->hide();
+                return ActionResult::success();
+            };
+            action_system->registerAction(std::move(desc));
 
             desc = {};
             desc.name = "proj.save";
             desc.description = "Saves the current project";
-            desc.trigger =
-                Core::ActionSystem::ActionTrigger::newTrigger()
-                    .withMetaKey(Core::ActionSystem::MetaKey::ctrl)
+            desc.scope = ActionScope::project;
+            desc.defaultTriggers = {
+                ActionTrigger::newTrigger()
+                    .withMetaKey(MetaKey::ctrl)
                     .withKey(KeyCode::s)
-                    .withScope(Core::ActionSystem::ActionScope::project);
-
-            desc.executeCB = [](Core::ActionSystem::ActionExecCtx) {
+                    .withScope(ActionScope::project),
+            };
+            desc.executeCB = [](ActionExecCtx) -> ActionResult {
                 Pages::MainPage::getInstance()
                     ->getState()
                     .actionFlags.saveProject = true;
+                return ActionResult::success();
             };
-
-            action_system->registerAction(desc);
+            action_system->registerAction(std::move(desc));
 
             desc = {};
             desc.name = "proj.open";
             desc.description = "Opens an existing project";
-            desc.trigger =
-                Core::ActionSystem::ActionTrigger::newTrigger()
-                    .withMetaKey(Core::ActionSystem::MetaKey::ctrl)
+            desc.scope = ActionScope::project;
+            desc.defaultTriggers = {
+                ActionTrigger::newTrigger()
+                    .withMetaKey(MetaKey::ctrl)
                     .withKey(KeyCode::o)
-                    .withScope(Core::ActionSystem::ActionScope::project);
-
-            desc.executeCB = [](Core::ActionSystem::ActionExecCtx) {
+                    .withScope(ActionScope::project),
+            };
+            desc.executeCB = [](ActionExecCtx) -> ActionResult {
                 Pages::MainPage::getInstance()
                     ->getState()
                     .actionFlags.openProject = true;
+                return ActionResult::success();
             };
-
-            action_system->registerAction(desc);
+            action_system->registerAction(std::move(desc));
 
             desc = {};
             desc.name = "proj.undo";
             desc.description = "Undoes the last V2 project transaction";
-            desc.trigger =
-                Core::ActionSystem::ActionTrigger::newTrigger()
-                    .withMetaKey(Core::ActionSystem::MetaKey::ctrl)
+            desc.scope = ActionScope::project;
+            desc.defaultTriggers = {
+                ActionTrigger::newTrigger()
+                    .withMetaKey(MetaKey::ctrl)
                     .withKey(KeyCode::z)
-                    .withScope(Core::ActionSystem::ActionScope::project);
-
-            desc.executeCB = [](Core::ActionSystem::ActionExecCtx ctx) {
-                auto sess = ctx.projCtx.projSession;
+                    .withScope(ActionScope::project),
+            };
+            desc.canExecuteCB = [](const ActionExecCtx &ctx) {
+                auto sess = ctx.resolveSession();
                 if (!sess) {
-                    sess =
-                        GAppContext::getInstance().getSubSystem<ProjectSession>();
+                    return false;
                 }
+                auto txn = sess->getSubSystem<ProjectTxV2>();
+                return txn && !txn->inTransaction() && txn->canUndo();
+            };
+            desc.executeCB = [](ActionExecCtx ctx) -> ActionResult {
+                auto sess = ctx.resolveSession();
                 if (!sess) {
-                    return;
+                    return ActionResult::failure("No active project session");
                 }
                 if (auto txn = sess->getSubSystem<ProjectTxV2>();
-                    txn && txn->canUndo()) {
+                    txn && !txn->inTransaction() && txn->canUndo()) {
                     txn->undo();
+                    return ActionResult::success();
                 }
+                return ActionResult::failure("Nothing to undo");
             };
-
-            action_system->registerAction(desc);
+            action_system->registerAction(std::move(desc));
 
             desc = {};
             desc.name = "proj.redo";
             desc.description = "Redoes the last undone V2 project transaction";
-            desc.trigger =
-                Core::ActionSystem::ActionTrigger::newTrigger()
-                    .withMetaKey(Core::ActionSystem::MetaKey::ctrl |
-                                 Core::ActionSystem::MetaKey::shift)
+            desc.scope = ActionScope::project;
+            desc.defaultTriggers = {
+                ActionTrigger::newTrigger()
+                    .withMetaKey(MetaKey::ctrl | MetaKey::shift)
                     .withKey(KeyCode::z)
-                    .withScope(Core::ActionSystem::ActionScope::project);
-
-            desc.executeCB = [](Core::ActionSystem::ActionExecCtx ctx) {
-                auto sess = ctx.projCtx.projSession;
+                    .withScope(ActionScope::project),
+                ActionTrigger::newTrigger()
+                    .withMetaKey(MetaKey::ctrl)
+                    .withKey(KeyCode::y)
+                    .withScope(ActionScope::project),
+            };
+            desc.canExecuteCB = [](const ActionExecCtx &ctx) {
+                auto sess = ctx.resolveSession();
                 if (!sess) {
-                    sess =
-                        GAppContext::getInstance().getSubSystem<ProjectSession>();
+                    return false;
                 }
+                auto txn = sess->getSubSystem<ProjectTxV2>();
+                return txn && !txn->inTransaction() && txn->canRedo();
+            };
+            desc.executeCB = [](ActionExecCtx ctx) -> ActionResult {
+                auto sess = ctx.resolveSession();
                 if (!sess) {
-                    return;
+                    return ActionResult::failure("No active project session");
                 }
                 if (auto txn = sess->getSubSystem<ProjectTxV2>();
-                    txn && txn->canRedo()) {
+                    txn && !txn->inTransaction() && txn->canRedo()) {
                     txn->redo();
+                    return ActionResult::success();
                 }
+                return ActionResult::failure("Nothing to redo");
             };
-
-            action_system->registerAction(desc);
+            action_system->registerAction(std::move(desc));
         }
 
         if (!path.empty()) {

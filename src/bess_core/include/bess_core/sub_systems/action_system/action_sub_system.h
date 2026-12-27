@@ -7,9 +7,12 @@
 #include "common/bess_uuid.h"
 #include "common/sub_system.h"
 
+#include <any>
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace Bess::Core::ActionSystem {
 
@@ -140,6 +143,54 @@ namespace Bess::Core::ActionSystem {
 
             return trigger;
         }
+        bool operator==(const ActionTrigger &other) const {
+            return manualTrigger == other.manualTrigger &&
+                   toUint64() == other.toUint64();
+        }
+    };
+
+    struct BESS_API ActionResult {
+        bool ok = true;
+        std::string message;
+        std::any value;
+
+        static ActionResult success() {
+            return ActionResult{.ok = true};
+        }
+
+        template <typename T> static ActionResult success(T &&val) {
+            return ActionResult{
+                .ok = true,
+                .message = {},
+                .value = std::any(std::forward<T>(val)),
+            };
+        }
+
+        static ActionResult failure(std::string msg = {}) {
+            return ActionResult{
+                .ok = false,
+                .message = std::move(msg),
+            };
+        }
+
+        explicit operator bool() const {
+            return ok;
+        }
+
+        bool hasValue() const {
+            return value.has_value();
+        }
+
+        template <typename T> const T *getValue() const {
+            return std::any_cast<T>(&value);
+        }
+
+        template <typename T> T valueOr(T fallback) const {
+            if (const auto *v = std::any_cast<T>(&value)) {
+                return *v;
+            }
+            return fallback;
+        }
     };
 
     struct BESS_API ActionExecCtx {
@@ -151,18 +202,35 @@ namespace Bess::Core::ActionSystem {
         } projCtx;
 
         struct SceneCtx {
-            Canvas::ISceneState *state;
-            UUID sceneId;
+            Canvas::ISceneState *state = nullptr;
+            UUID sceneId = UUID::null;
         } sceneCtx;
 
-        void *userData = nullptr;
+        std::any payload;
+
+        template <typename T> const T *getPayload() const {
+            return std::any_cast<T>(&payload);
+        }
+
+        template <typename T> T *getPayload() {
+            return std::any_cast<T>(&payload);
+        }
+
+        template <typename T> ActionExecCtx &withPayload(T &&val) {
+            payload = std::forward<T>(val);
+            return *this;
+        }
+
+        std::shared_ptr<ProjectSession> resolveSession() const;
     };
 
     struct BESS_API ActionDesc {
         std::string name;
         std::string description;
-        ActionTrigger trigger;
-        std::function<void(ActionExecCtx ctx)> executeCB;
+        ActionScope scope = ActionScope::none;
+        std::vector<ActionTrigger> defaultTriggers;
+        std::function<bool(const ActionExecCtx &ctx)> canExecuteCB = nullptr;
+        std::function<ActionResult(ActionExecCtx ctx)> executeCB = nullptr;
     };
 
     class BESS_API ActionSubSystem : public ISubSystem {
@@ -174,13 +242,44 @@ namespace Bess::Core::ActionSystem {
 
         void onDestroy() override;
 
-        bool registerAction(const ActionDesc &action);
+        bool registerAction(ActionDesc action);
 
         bool unregisterAction(const std::string &actionName);
 
-        bool executeAction(const std::string &actionName, ActionExecCtx ctx);
+        bool bindTrigger(const std::string &actionName,
+                         ActionTrigger trigger,
+                         bool replaceConflict = false);
 
-        bool executeAction(uint64_t triggerHash, ActionExecCtx ctx);
+        bool unbindTrigger(uint64_t triggerHash);
+
+        void unbindAllTriggers(const std::string &actionName);
+
+        bool rebindAction(const std::string &actionName,
+                          const std::vector<ActionTrigger> &triggers,
+                          bool replaceConflict = false);
+
+        const std::vector<ActionTrigger> &
+        getTriggers(const std::string &actionName) const;
+
+        const std::string *findActionByTrigger(uint64_t triggerHash) const;
+
+        bool canExecute(const std::string &actionName,
+                        const ActionExecCtx &ctx) const;
+
+        bool canExecute(uint64_t triggerHash, const ActionExecCtx &ctx) const;
+
+        ActionResult executeAction(const std::string &actionName,
+                                   ActionExecCtx ctx);
+
+        ActionResult executeAction(uint64_t triggerHash, ActionExecCtx ctx);
+
+        template <typename TPayload>
+        ActionResult executeAction(const std::string &actionName,
+                                   ActionExecCtx ctx,
+                                   TPayload &&payload) {
+            ctx.payload = std::forward<TPayload>(payload);
+            return executeAction(actionName, std::move(ctx));
+        }
 
         bool hasAction(const uint64_t &triggerHash) const;
 
@@ -197,9 +296,9 @@ namespace Bess::Core::ActionSystem {
         void clear();
 
       private:
-        HashMap<uint64_t, std::function<void(ActionExecCtx)>> m_actionMap;
         HashMap<std::string, ActionDesc> m_actions;
         HashMap<uint64_t, std::string> m_triggerToActionNameMap;
+        HashMap<std::string, std::vector<ActionTrigger>> m_actionToTriggersMap;
     };
 
 } // namespace Bess::Core::ActionSystem

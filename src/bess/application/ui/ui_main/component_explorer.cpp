@@ -197,12 +197,13 @@ namespace Bess::UI {
         data.compDef = def->clone();
         data.pos = glm::vec3(pos.x, pos.y, 0.f);
 
-        ctx.userData = &data;
+        ctx.withPayload(std::move(data));
 
-        actionSubSystem->executeAction(
-            Bess::Core::ActionSystem::Actions::AddCompAction::Name, ctx);
+        const auto res = actionSubSystem->executeAction(
+            Bess::Core::ActionSystem::Actions::AddCompAction::Name,
+            std::move(ctx));
 
-        return UUID::null;
+        return res.valueOr(UUID::null);
     }
 
     UUID ComponentExplorer::createComponent(std::type_index tIdx,

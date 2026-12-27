@@ -53,22 +53,33 @@ namespace Bess::Core::ActionSystem::Actions {
             changes.clear();
         }
 
-        void constructSimComp(
+        UUID constructSimComp(
             entt::registry &reg,
+            const std::shared_ptr<ProjectSession> &sess,
             const glm::vec3 &pos,
             const UUID &sceneId,
             const UUID &simEngineId,
-            const std::shared_ptr<Bess::SimEngine::Drivers::CompDef> &compDef) {
+            const std::shared_ptr<::Bess::SimEngine::Drivers::CompDef>
+                &compDef) {
 
             if (compDef == nullptr) {
                 BESS_WARN("No comp def provided");
-                return; // Skip adding ports
+                return UUID::null; // Skip adding ports
             }
 
-            auto sess =
-                GAppContext::getInstance().getSubSystem<ProjectSession>();
+            if (!sess) {
+                BESS_WARN("No project session provided");
+                return UUID::null;
+            }
+
             auto txn = sess->getSubSystem<::Bess::ProjectTxV2>();
-            auto txnCtx = txn->begin(sceneId);
+            if (!txn) {
+                BESS_WARN("ProjectTxV2 subsystem unavailable");
+                return UUID::null;
+            }
+
+            auto txnScope = txn->beginScope(sceneId);
+            auto &txnCtx = txnScope.ctx();
             if (simEngineId != UUID::null) {
                 txnCtx.recordSimOp(SimTxnOp{
                     .type = SimOpType::addComp,
@@ -233,37 +244,52 @@ namespace Bess::Core::ActionSystem::Actions {
             }
 
             submitChanges(changes, reg, txnCtx);
-            txn->end(txnCtx);
+            txnScope.commit();
+            return ent1.id;
         }
     } // namespace
 
     AddCompAction::AddCompAction() {
         name = AddCompAction::Name;
         this->description = "Adds a new component to the active scene";
-        this->trigger = ActionTrigger::manual().withScope(ActionScope::scene);
-        this->executeCB = [](ActionExecCtx ctx) {
-            auto &reg = ctx.sceneCtx.state->getRegistry();
-            glm::vec3 pos(0.f, 0.f, 0.f);
-            const UUID sceneId = ctx.sceneCtx.sceneId;
-
-            auto *userData =
-                static_cast<AddCompAction::UserData *>(ctx.userData);
-
-            UUID simEngineId = UUID::null;
-            if (userData != nullptr) {
-                pos = userData->pos;
-                auto &simEngine = GAppContext::getInstance()
-                                      .getSubSystem<ProjectSession>()
-                                      ->sim();
-
-                simEngineId = simEngine.addComponent(userData->compDef);
+        this->scope = ActionScope::scene;
+        this->defaultTriggers = {};
+        this->canExecuteCB = [](const ActionExecCtx &ctx) {
+            const auto *userData = ctx.getPayload<AddCompAction::UserData>();
+            return ctx.sceneCtx.state != nullptr &&
+                   ctx.resolveSession() != nullptr && userData != nullptr &&
+                   userData->compDef != nullptr;
+        };
+        this->executeCB = [](ActionExecCtx ctx) -> ActionResult {
+            if (!ctx.sceneCtx.state) {
+                return ActionResult::failure("No active scene state");
+            }
+            const auto *userData = ctx.getPayload<AddCompAction::UserData>();
+            if (!userData || !userData->compDef) {
+                return ActionResult::failure(
+                    "Invalid payload or null CompDef for scene.add_comp");
+            }
+            auto sess = ctx.resolveSession();
+            if (!sess) {
+                return ActionResult::failure("No active project session");
             }
 
-            constructSimComp(reg,
-                             pos,
-                             sceneId,
-                             simEngineId,
-                             userData ? userData->compDef : nullptr);
+            auto &reg = ctx.sceneCtx.state->getRegistry();
+            const UUID sceneId = ctx.sceneCtx.sceneId;
+            const UUID simEngineId = sess->sim().addComponent(userData->compDef);
+            if (simEngineId == UUID::null) {
+                return ActionResult::failure(
+                    "Failed to create simulation component");
+            }
+
+            const UUID createdId = constructSimComp(
+                reg, sess, userData->pos, sceneId, simEngineId, userData->compDef);
+            if (createdId == UUID::null) {
+                sess->sim().deleteComponent(simEngineId);
+                return ActionResult::failure(
+                    "Failed to construct scene component");
+            }
+            return ActionResult::success(createdId);
         };
     }
 

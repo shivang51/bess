@@ -6,6 +6,7 @@
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/entt_systems.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
+#include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "dig_sim_driver.h"
 #include "event_dispatcher.h"
 #include "simulation_engine.h"
@@ -1075,4 +1076,404 @@ TEST_F(SceneV2SimSyncTest, HeadSplitReprojectsJointOnSegmentZero) {
     const glm::vec3 afterPos3 = ConnV2::getJointWorldPos(state, reg, jointEnt);
     EXPECT_NEAR(afterPos3.x, beforePos.x, 0.1f);
     EXPECT_NEAR(afterPos3.y, beforePos.y, 0.1f);
+}
+
+TEST_F(SceneV2SimSyncTest, ActionSubSystemTypedPayloadResultAndCanExecute) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace ConnV2 = Bess::Core::Canvas::ConnectionsV2;
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+
+    ActionSys::ActionExecCtx baseCtx;
+    baseCtx.projCtx.projSession = session;
+    baseCtx.sceneCtx.state = &state;
+    baseCtx.sceneCtx.sceneId = scene->getSceneId();
+
+    // Missing or wrong payload types should be rejected.
+    EXPECT_FALSE(actions.canExecute(ActionSys::Actions::AddCompAction::Name,
+                                    baseCtx));
+    EXPECT_FALSE(static_cast<bool>(actions.executeAction(
+        ActionSys::Actions::AddCompAction::Name, baseCtx)));
+
+    ActionSys::ActionExecCtx wrongPayloadCtx = baseCtx;
+    wrongPayloadCtx.withPayload(42);
+    EXPECT_FALSE(actions.canExecute(ActionSys::Actions::AddCompAction::Name,
+                                    wrongPayloadCtx));
+    EXPECT_FALSE(static_cast<bool>(actions.executeAction(
+        ActionSys::Actions::AddCompAction::Name, wrongPayloadCtx)));
+
+    ActionSys::Actions::AddCompAction::UserData addA{
+        .pos = glm::vec3(0.f, 0.f, 0.f),
+        .compDef = makeDigitalDef("ActGateA"),
+    };
+    ActionSys::ActionExecCtx addACtx = baseCtx;
+    addACtx.withPayload(addA);
+    EXPECT_TRUE(actions.canExecute(ActionSys::Actions::AddCompAction::Name,
+                                   addACtx));
+    const auto addARes = actions.executeAction(
+        ActionSys::Actions::AddCompAction::Name, std::move(addACtx));
+    ASSERT_TRUE(static_cast<bool>(addARes));
+    const UUID gateAId = addARes.valueOr(UUID::null);
+    ASSERT_NE(gateAId, UUID::null);
+    ASSERT_NE(state.findEntity(gateAId), entt::entity{entt::null});
+
+    const auto addBRes = actions.executeAction(
+        ActionSys::Actions::AddCompAction::Name,
+        baseCtx,
+        ActionSys::Actions::AddCompAction::UserData{
+            .pos = glm::vec3(260.f, 0.f, 0.f),
+            .compDef = makeDigitalDef("ActGateB"),
+        });
+    ASSERT_TRUE(static_cast<bool>(addBRes));
+    const UUID gateBId = addBRes.valueOr(UUID::null);
+    ASSERT_NE(gateBId, UUID::null);
+
+    const auto addCRes = actions.executeAction(
+        ActionSys::Actions::AddCompAction::Name,
+        baseCtx,
+        ActionSys::Actions::AddCompAction::UserData{
+            .pos = glm::vec3(260.f, 140.f, 0.f),
+            .compDef = makeDigitalDef("ActGateC"),
+        });
+    ASSERT_TRUE(static_cast<bool>(addCRes));
+    const UUID gateCId = addCRes.valueOr(UUID::null);
+    ASSERT_NE(gateCId, UUID::null);
+
+    auto findPortId = [&](const UUID &gateId, PortDirection dir) -> UUID {
+        const entt::entity gateEnt = state.findEntity(gateId);
+        if (gateEnt == entt::null) {
+            return UUID::null;
+        }
+        const auto *children = reg.try_get<ECS::Comps::Children>(gateEnt);
+        if (!children) {
+            return UUID::null;
+        }
+        for (const UUID &childId : children->children) {
+            const entt::entity childEnt = state.findEntity(childId);
+            if (childEnt == entt::null) {
+                continue;
+            }
+            if (const auto *port = reg.try_get<ECS::Comps::Port>(childEnt);
+                port && port->dir == dir) {
+                return childId;
+            }
+        }
+        return UUID::null;
+    };
+
+    const UUID outA = findPortId(gateAId, PortDirection::output);
+    const UUID inB = findPortId(gateBId, PortDirection::input);
+    const UUID inC = findPortId(gateCId, PortDirection::input);
+    ASSERT_NE(outA, UUID::null);
+    ASSERT_NE(inB, UUID::null);
+    ASSERT_NE(inC, UUID::null);
+
+    // Delete should only be enabled when something is selected.
+    EXPECT_FALSE(actions.canExecute("scene.del_sel", baseCtx));
+    reg.emplace_or_replace<ECS::Comps::Selected>(state.findEntity(gateAId));
+    EXPECT_TRUE(actions.canExecute("scene.del_sel", baseCtx));
+    reg.clear<ECS::Comps::Selected>();
+    EXPECT_FALSE(actions.canExecute("scene.del_sel", baseCtx));
+
+    const auto connRes = actions.executeAction(
+        "scene.connect_ports",
+        baseCtx,
+        ConnV2::ConnectPortsUserData{.portAId = outA, .portBId = inB});
+    ASSERT_TRUE(static_cast<bool>(connRes));
+    const UUID wireId = connRes.valueOr(UUID::null);
+    ASSERT_NE(wireId, UUID::null);
+    ASSERT_NE(state.findEntity(wireId), entt::entity{entt::null});
+
+    const auto jointRes =
+        actions.executeAction("scene.create_joint",
+                              baseCtx,
+                              ConnV2::CreateJointUserData{
+                                  .hostConnId = wireId,
+                                  .segIdx = 0,
+                                  .t = 0.25f,
+                              });
+    ASSERT_TRUE(static_cast<bool>(jointRes));
+    const UUID jointId = jointRes.valueOr(UUID::null);
+    ASSERT_NE(jointId, UUID::null);
+    ASSERT_NE(state.findEntity(jointId), entt::entity{entt::null});
+
+    const auto branchRes =
+        actions.executeAction("scene.create_joint_and_connect",
+                              baseCtx,
+                              ConnV2::CreateJointUserData{
+                                  .hostConnId = wireId,
+                                  .segIdx = 0,
+                                  .t = 0.75f,
+                                  .inputPortId = inC,
+                              });
+    ASSERT_TRUE(static_cast<bool>(branchRes));
+    const auto *branchVal =
+        branchRes.getValue<ConnV2::CreateJointAndConnectResult>();
+    ASSERT_NE(branchVal, nullptr);
+    EXPECT_NE(branchVal->jointId, UUID::null);
+    EXPECT_NE(branchVal->connectionId, UUID::null);
+    EXPECT_NE(state.findEntity(branchVal->jointId), entt::entity{entt::null});
+    EXPECT_NE(state.findEntity(branchVal->connectionId),
+              entt::entity{entt::null});
+}
+
+TEST_F(SceneV2SimSyncTest, ActionSubSystemKeymapMultiBindRebindAndConflict) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+
+    // Delete and Backspace are both bound by default.
+    const auto &delTriggers = actions.getTriggers("scene.del_sel");
+    ASSERT_EQ(delTriggers.size(), 2u);
+
+    const uint64_t delHash =
+        ActionSys::ActionTrigger::newTrigger()
+            .withKey(Bess::KeyCode::del)
+            .withScope(ActionSys::ActionScope::scene)
+            .toUint64();
+    const uint64_t bsHash =
+        ActionSys::ActionTrigger::newTrigger()
+            .withKey(Bess::KeyCode::backspace)
+            .withScope(ActionSys::ActionScope::scene)
+            .toUint64();
+    ASSERT_NE(actions.findActionByTrigger(delHash), nullptr);
+    EXPECT_EQ(*actions.findActionByTrigger(delHash), "scene.del_sel");
+    ASSERT_NE(actions.findActionByTrigger(bsHash), nullptr);
+    EXPECT_EQ(*actions.findActionByTrigger(bsHash), "scene.del_sel");
+
+    int countA = 0;
+    int countB = 0;
+    ASSERT_TRUE(actions.registerAction(ActionSys::ActionDesc{
+        .name = "scene.test_a",
+        .description = "Test A",
+        .scope = ActionSys::ActionScope::scene,
+        .defaultTriggers =
+            {
+                ActionSys::ActionTrigger::newTrigger().withKey(
+                    Bess::KeyCode::f1),
+            },
+        .executeCB =
+            [&](ActionSys::ActionExecCtx) {
+                ++countA;
+                return ActionSys::ActionResult::success();
+            },
+    }));
+    ASSERT_TRUE(actions.registerAction(ActionSys::ActionDesc{
+        .name = "scene.test_b",
+        .description = "Test B",
+        .scope = ActionSys::ActionScope::scene,
+        .defaultTriggers = {},
+        .executeCB =
+            [&](ActionSys::ActionExecCtx) {
+                ++countB;
+                return ActionSys::ActionResult::success();
+            },
+    }));
+
+    const auto f1 = ActionSys::ActionTrigger::newTrigger()
+                        .withKey(Bess::KeyCode::f1)
+                        .withScope(ActionSys::ActionScope::scene);
+    const auto f2 = ActionSys::ActionTrigger::newTrigger()
+                        .withKey(Bess::KeyCode::f2)
+                        .withScope(ActionSys::ActionScope::scene);
+    const auto f3 = ActionSys::ActionTrigger::newTrigger()
+                        .withKey(Bess::KeyCode::f3)
+                        .withScope(ActionSys::ActionScope::scene);
+
+    EXPECT_TRUE(actions.bindTrigger("scene.test_a", f2));
+    EXPECT_EQ(actions.getTriggers("scene.test_a").size(), 2u);
+
+    // Without replaceConflict, binding an already-owned key fails without
+    // touching the current owner.
+    EXPECT_FALSE(actions.bindTrigger("scene.test_b", f1, false));
+    EXPECT_EQ(*actions.findActionByTrigger(f1.toUint64()), "scene.test_a");
+
+    EXPECT_TRUE(actions.bindTrigger("scene.test_b", f1, true));
+    EXPECT_EQ(*actions.findActionByTrigger(f1.toUint64()), "scene.test_b");
+    EXPECT_EQ(actions.getTriggers("scene.test_a").size(), 1u);
+    EXPECT_EQ(actions.getTriggers("scene.test_b").size(), 1u);
+
+    EXPECT_TRUE(static_cast<bool>(
+        actions.executeAction(f1.toUint64(), ActionSys::ActionExecCtx{})));
+    EXPECT_TRUE(static_cast<bool>(
+        actions.executeAction(f2.toUint64(), ActionSys::ActionExecCtx{})));
+    EXPECT_EQ(countA, 1);
+    EXPECT_EQ(countB, 1);
+
+    // A failed rebind should keep existing bindings intact.
+    EXPECT_FALSE(actions.rebindAction("scene.test_a", {f3, f1}, false));
+    EXPECT_EQ(*actions.findActionByTrigger(f2.toUint64()), "scene.test_a");
+    EXPECT_EQ(actions.findActionByTrigger(f3.toUint64()), nullptr);
+
+    EXPECT_TRUE(actions.rebindAction("scene.test_a", {f3}, false));
+    EXPECT_EQ(actions.findActionByTrigger(f2.toUint64()), nullptr);
+    ASSERT_NE(actions.findActionByTrigger(f3.toUint64()), nullptr);
+    EXPECT_EQ(*actions.findActionByTrigger(f3.toUint64()), "scene.test_a");
+
+    EXPECT_TRUE(actions.unbindTrigger(f3.toUint64()));
+    EXPECT_FALSE(actions.hasAction(f3.toUint64()));
+    EXPECT_TRUE(actions.getTriggers("scene.test_a").empty());
+
+    EXPECT_TRUE(actions.unregisterAction("scene.test_b"));
+    EXPECT_FALSE(actions.hasAction("scene.test_b"));
+    EXPECT_FALSE(actions.hasAction(f1.toUint64()));
+    EXPECT_EQ(actions.findActionByTrigger(f1.toUint64()), nullptr);
+}
+
+TEST_F(SceneV2SimSyncTest, ProjectTxV2ScopedTxnComposesNestedActionsIntoSingleUndo) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace ConnV2 = Bess::Core::Canvas::ConnectionsV2;
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto &sim = session->sim();
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+
+    ActionSys::ActionExecCtx baseCtx;
+    baseCtx.projCtx.projSession = session;
+    baseCtx.sceneCtx.state = &state;
+    baseCtx.sceneCtx.sceneId = scene->getSceneId();
+
+    auto findPortId = [&](const UUID &gateId, PortDirection dir) -> UUID {
+        const entt::entity gateEnt = state.findEntity(gateId);
+        if (gateEnt == entt::null) {
+            return UUID::null;
+        }
+        const auto *children = reg.try_get<ECS::Comps::Children>(gateEnt);
+        if (!children) {
+            return UUID::null;
+        }
+        for (const UUID &childId : children->children) {
+            const entt::entity childEnt = state.findEntity(childId);
+            if (childEnt == entt::null) {
+                continue;
+            }
+            if (const auto *port = reg.try_get<ECS::Comps::Port>(childEnt);
+                port && port->dir == dir) {
+                return childId;
+            }
+        }
+        return UUID::null;
+    };
+
+    UUID gateAId = UUID::null;
+    UUID gateBId = UUID::null;
+    UUID simAId = UUID::null;
+    UUID simBId = UUID::null;
+    UUID wireId = UUID::null;
+    UUID jointId = UUID::null;
+
+    {
+        auto scope = txn->beginScope(scene->getSceneId());
+        EXPECT_TRUE(txn->inTransaction());
+        EXPECT_EQ(txn->scopeDepth(), 1u);
+
+        gateAId = actions
+                      .executeAction(
+                          ActionSys::Actions::AddCompAction::Name,
+                          baseCtx,
+                          ActionSys::Actions::AddCompAction::UserData{
+                              .pos = glm::vec3(0.f, 0.f, 0.f),
+                              .compDef = makeDigitalDef("CompSrc"),
+                          })
+                      .valueOr(UUID::null);
+        ASSERT_NE(gateAId, UUID::null);
+        simAId = reg.get<ECS::Comps::SimEngineHandle>(state.findEntity(gateAId))
+                     .simId;
+
+        gateBId = actions
+                      .executeAction(
+                          ActionSys::Actions::AddCompAction::Name,
+                          baseCtx,
+                          ActionSys::Actions::AddCompAction::UserData{
+                              .pos = glm::vec3(260.f, 40.f, 0.f),
+                              .compDef = makeDigitalDef("CompDst"),
+                          })
+                      .valueOr(UUID::null);
+        ASSERT_NE(gateBId, UUID::null);
+        simBId = reg.get<ECS::Comps::SimEngineHandle>(state.findEntity(gateBId))
+                     .simId;
+
+        const UUID outA = findPortId(gateAId, PortDirection::output);
+        const UUID inB = findPortId(gateBId, PortDirection::input);
+        ASSERT_NE(outA, UUID::null);
+        ASSERT_NE(inB, UUID::null);
+
+        wireId = actions
+                     .executeAction("scene.connect_ports",
+                                    baseCtx,
+                                    ConnV2::ConnectPortsUserData{
+                                        .portAId = outA,
+                                        .portBId = inB,
+                                    })
+                     .valueOr(UUID::null);
+        ASSERT_NE(wireId, UUID::null);
+
+        jointId = actions
+                      .executeAction("scene.create_joint",
+                                     baseCtx,
+                                     ConnV2::CreateJointUserData{
+                                         .hostConnId = wireId,
+                                         .segIdx = 0,
+                                         .t = 0.5f,
+                                     })
+                      .valueOr(UUID::null);
+        ASSERT_NE(jointId, UUID::null);
+
+        // Inner cancel should only drop its own recorded changes.
+        {
+            auto inner = txn->beginScope(scene->getSceneId());
+            EXPECT_EQ(txn->scopeDepth(), 2u);
+            auto &lbl =
+                reg.get<ECS::Comps::Label>(state.findEntity(gateAId));
+            auto ch = inner->initChange<ECS::Comps::Label>(
+                gateAId, Bess::ChangeType::update);
+            const std::string origLabel = lbl.text;
+            lbl.text = "CancelledLabel";
+            ch.valPtr = &lbl;
+            inner->submitChange(ch);
+            lbl.text = origLabel;
+            inner.cancel();
+            EXPECT_EQ(txn->scopeDepth(), 1u);
+        }
+
+        // Undo is ignored while a transaction scope is still open.
+        EXPECT_FALSE(txn->canUndo());
+        txn->undo();
+        EXPECT_NE(state.findEntity(jointId), entt::entity{entt::null});
+
+        scope.commit();
+        EXPECT_FALSE(txn->inTransaction());
+        EXPECT_EQ(txn->scopeDepth(), 0u);
+    }
+
+    ASSERT_TRUE(txn->canUndo());
+    EXPECT_NE(sim.getComponentDefinition(simAId), nullptr);
+    EXPECT_NE(sim.getComponentDefinition(simBId), nullptr);
+
+    // One undo/redo should cover the whole batch.
+    txn->undo();
+    EXPECT_FALSE(txn->canUndo());
+    EXPECT_TRUE(txn->canRedo());
+    EXPECT_EQ(state.findEntity(jointId), entt::entity{entt::null});
+    EXPECT_EQ(state.findEntity(wireId), entt::entity{entt::null});
+    EXPECT_EQ(state.findEntity(gateAId), entt::entity{entt::null});
+    EXPECT_EQ(state.findEntity(gateBId), entt::entity{entt::null});
+    EXPECT_EQ(sim.getComponentDefinition(simAId), nullptr);
+    EXPECT_EQ(sim.getComponentDefinition(simBId), nullptr);
+
+    txn->redo();
+    EXPECT_TRUE(txn->canUndo());
+    EXPECT_FALSE(txn->canRedo());
+    EXPECT_NE(sim.getComponentDefinition(simAId), nullptr);
+    EXPECT_NE(sim.getComponentDefinition(simBId), nullptr);
+    EXPECT_NE(state.findEntity(gateAId), entt::entity{entt::null});
+    EXPECT_NE(state.findEntity(gateBId), entt::entity{entt::null});
+    EXPECT_NE(state.findEntity(wireId), entt::entity{entt::null});
+    EXPECT_NE(state.findEntity(jointId), entt::entity{entt::null});
 }

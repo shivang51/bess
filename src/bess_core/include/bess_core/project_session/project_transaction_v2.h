@@ -11,7 +11,9 @@
 #include "common/sub_system.h"
 #include "entt/entity/fwd.hpp"
 #include "entt/entt.hpp"
+#include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <stack>
 #include <vector>
@@ -165,11 +167,15 @@ namespace Bess {
       private:
         friend class ProjectTxV2;
 
+        std::vector<TxnChange> &changesTarget();
+        std::vector<SimTxnOp> &simOpsTarget();
+
         void start(const UUID &scene) {
             started = true;
             sceneId = scene;
             currentChanges.clear();
             currentSimOps.clear();
+            m_targetEntry = nullptr;
         }
 
         void end() {
@@ -177,6 +183,7 @@ namespace Bess {
             sceneId = UUID::null;
             currentChanges.clear();
             currentSimOps.clear();
+            m_targetEntry = nullptr;
         }
 
         entt::registry *getRegistry(ProjectSession *session, const UUID &scene);
@@ -184,10 +191,50 @@ namespace Bess {
         entt::entity getEntity(ProjectSession *session,
                                const UUID &scene,
                                const UUID &entityId);
+
+        TxnEntry *m_targetEntry = nullptr;
     };
 
     class BESS_API ProjectTxV2 : public ISubSystem {
       public:
+        // Groups nested edits on the same scene into one undo entry until the
+        // outer scope exits.
+        class BESS_API ScopedTxn {
+          public:
+            ScopedTxn() = default;
+            ScopedTxn(ProjectTxV2 *txn, const UUID &sceneId);
+            ~ScopedTxn();
+
+            ScopedTxn(const ScopedTxn &) = delete;
+            ScopedTxn &operator=(const ScopedTxn &) = delete;
+            ScopedTxn(ScopedTxn &&other) noexcept;
+            ScopedTxn &operator=(ScopedTxn &&other) noexcept;
+
+            void commit();
+            void cancel();
+
+            TxnContext &ctx() {
+                return m_ctx;
+            }
+
+            TxnContext *operator->() {
+                return &m_ctx;
+            }
+
+            explicit operator bool() const {
+                return m_active;
+            }
+
+          private:
+            ProjectTxV2 *m_txn = nullptr;
+            TxnContext m_ctx = {};
+            bool m_active = false;
+            bool m_nestedInActive = false;
+            size_t m_startChangeIdx = 0;
+            size_t m_startSimOpIdx = 0;
+            int m_uncaughtExceptions = 0;
+        };
+
         void onInit() override;
 
         void onShutdown() override;
@@ -197,6 +244,16 @@ namespace Bess {
         TxnContext begin(const UUID &scene);
 
         void end(TxnContext &ctx);
+
+        ScopedTxn beginScope(const UUID &scene);
+
+        bool inTransaction() const {
+            return m_scopeDepth > 0;
+        }
+
+        uint32_t scopeDepth() const {
+            return m_scopeDepth;
+        }
 
         template <typename T> ComponentBytes captureComponent(const T *comp) {
             ComponentBytes bytes;
@@ -235,5 +292,7 @@ namespace Bess {
       private:
         std::stack<TxnEntry> m_undoStack;
         std::stack<TxnEntry> m_redoStack;
+        uint32_t m_scopeDepth = 0;
+        TxnEntry m_activeEntry = {};
     };
 } // namespace Bess
