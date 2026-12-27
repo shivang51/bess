@@ -56,6 +56,9 @@ namespace Bess::Core::Canvas::ECS::Comps {
         registerComponent<Selected>("core.Selected", true);
         registerComponent<MouseEvents>("core.MouseEvents", false);
         registerComponent<Dragable>("core.Dragable", true);
+        registerComponent<PortProbe>("core.PortProbe", true);
+        registerComponent<PortProbeHistory>("core.PortProbeHistory", false);
+        registerComponent<EntityUI>("core.EntityUI", false);
     }
 
     BESS_API const ComponentMeta *getMetaByTId(uint32_t tid) {

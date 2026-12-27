@@ -55,35 +55,354 @@ namespace Bess::Core::Canvas {
 
             return ViewportTheme::colors.stateLow;
         }
+
+        std::string
+        formatPortStateBadge(const ::Bess::SimEngine::PortState &portState) {
+            switch (portState.signalKind) {
+            case ::Bess::SimEngine::SignalKind::digital:
+                switch (portState.getLogicState()) {
+                case ::Bess::SimEngine::LogicState::high:
+                    return "1";
+                case ::Bess::SimEngine::LogicState::low:
+                    return "0";
+                case ::Bess::SimEngine::LogicState::high_z:
+                    return "Z";
+                case ::Bess::SimEngine::LogicState::unknown:
+                    return "X";
+                }
+                return "0";
+            case ::Bess::SimEngine::SignalKind::scalar:
+                return std::format("{:.3g}", portState.scalarValue);
+            case ::Bess::SimEngine::SignalKind::string:
+                if (portState.stringValue.size() > 8) {
+                    return portState.stringValue.substr(0, 6) + "..";
+                }
+                return portState.stringValue.empty() ? "\"\""
+                                                     : portState.stringValue;
+            case ::Bess::SimEngine::SignalKind::vector:
+                return std::format("[{}]", portState.vectorValue.size());
+            case ::Bess::SimEngine::SignalKind::none:
+                break;
+            }
+            return "--";
+        }
+
+        void drawOutputIndicators(entt::registry &reg,
+                                  const ISceneState &sceneState,
+                                  entt::entity entity,
+                                  const glm::vec3 &nodePos,
+                                  View2D &view) {
+            const auto *children = reg.try_get<ECS::Comps::Children>(entity);
+            if (!children || children->children.empty()) {
+                return;
+            }
+
+            const PickingId nodePickId{.runtimeId =
+                                           static_cast<uint32_t>(entity)};
+            const float indZ = nodePos.z + 0.50f;
+
+            for (const UUID &childId : children->children) {
+                const entt::entity childEnt = sceneState.findEntity(childId);
+                if (childEnt == entt::null || !reg.valid(childEnt)) {
+                    continue;
+                }
+
+                const auto *port = reg.try_get<ECS::Comps::Port>(childEnt);
+                const auto *childTf =
+                    reg.try_get<ECS::Comps::Transform>(childEnt);
+                if (!port || !childTf ||
+                    port->dir != ::Bess::SimEngine::PortDirection::input ||
+                    port->kind != ::Bess::SimEngine::SignalKind::digital) {
+                    continue;
+                }
+
+                const auto *stateCache =
+                    reg.try_get<ECS::Comps::PortStateCache>(childEnt);
+                const glm::vec2 indPos{nodePos.x + 12.f,
+                                       nodePos.y + childTf->position.y};
+
+                const Renderer::Color ledColor = resolvePortColor(stateCache);
+                const bool isHigh =
+                    stateCache &&
+                    stateCache->state.getLogicState() ==
+                        ::Bess::SimEngine::LogicState::high;
+                if (isHigh) {
+                    Core::Renderer::CircleProps glowProps;
+                    glowProps.position = indPos;
+                    glowProps.radius = 10.f;
+                    glowProps.thickness = 0.f;
+                    glowProps.zIndex = indZ - 0.01f;
+                    glowProps.color = ledColor.withAlpha(0.24f);
+                    glowProps.renderPass =
+                        Core::Renderer::QuadRenderPass::Transparent;
+                    glowProps.id = PickingId::invalid();
+                    glowProps.writePicking = false;
+                    view.renderer->drawCircle(glowProps);
+                }
+
+                Core::Renderer::CircleProps ledProps;
+                ledProps.position = indPos;
+                ledProps.radius = 6.5f;
+                ledProps.thickness = 0.f;
+                ledProps.zIndex = indZ;
+                ledProps.color = ledColor;
+                ledProps.renderPass =
+                    Core::Renderer::QuadRenderPass::Transparent;
+                ledProps.id = PickingId::invalid();
+                ledProps.writePicking = false;
+                view.renderer->drawCircle(ledProps);
+
+                Core::Renderer::CircleProps ringProps;
+                ringProps.position = indPos;
+                ringProps.radius = 7.2f;
+                ringProps.thickness = 1.f;
+                ringProps.zIndex = indZ + 0.005f;
+                ringProps.color = ViewportTheme::colors.componentBorder;
+                ringProps.renderPass =
+                    Core::Renderer::QuadRenderPass::Transparent;
+                ringProps.id = PickingId::invalid();
+                ringProps.writePicking = false;
+                view.renderer->drawCircle(ringProps);
+
+                const std::string badgeText =
+                    stateCache ? formatPortStateBadge(stateCache->state) : "0";
+                constexpr float kLedFontSize = 8.f;
+                const glm::vec2 txtSize = view.renderer->measureText(
+                    badgeText, {.fontSize = kLedFontSize});
+                const float txtOffY = view.renderer->textCenterOffsetY(
+                    badgeText, {.fontSize = kLedFontSize});
+                view.renderer->drawFont(
+                    badgeText,
+                    {
+                        .position = {indPos.x - (txtSize.x * 0.5f),
+                                     indPos.y + txtOffY},
+                        .fontSize = kLedFontSize,
+                        .color = isHigh ? ViewportTheme::colors.background
+                                        : ViewportTheme::colors.text,
+                        .zIndex = indZ + 0.01f,
+                        .id = nodePickId,
+                    });
+            }
+        }
+
+        void drawPortProbe(entt::registry &reg,
+                           const ISceneState &sceneState,
+                           entt::entity entity,
+                           const ECS::Comps::Transform &transform,
+                           bool isSelected,
+                           View2D &view) {
+            const auto &probe = reg.get<ECS::Comps::PortProbe>(entity);
+            const auto *label = reg.try_get<ECS::Comps::Label>(entity);
+            const std::string name =
+                (label && !label->text.empty()) ? label->text : "Probe";
+
+            entt::entity portEnt = entt::null;
+            if (probe.probedPortId != UUID::null) {
+                const entt::entity candidate =
+                    sceneState.findEntity(probe.probedPortId);
+                if (candidate != entt::null && reg.valid(candidate) &&
+                    reg.all_of<ECS::Comps::Port>(candidate)) {
+                    portEnt = candidate;
+                }
+            }
+
+            const bool isAttached = portEnt != entt::null;
+            const auto *stateCache =
+                isAttached ? reg.try_get<ECS::Comps::PortStateCache>(portEnt)
+                           : nullptr;
+            const std::string badgeText =
+                isAttached ? (stateCache
+                                  ? formatPortStateBadge(stateCache->state)
+                                  : "0")
+                           : "--";
+            const Renderer::Color accentColor =
+                isAttached ? resolvePortColor(stateCache)
+                           : ViewportTheme::colors.componentBorder;
+
+            constexpr float kNameFontSize = 9.f;
+            constexpr float kBadgeFontSize = 8.5f;
+            const glm::vec2 nameSize =
+                view.renderer->measureText(name, {.fontSize = kNameFontSize});
+            const glm::vec2 badgeSize = view.renderer->measureText(
+                badgeText, {.fontSize = kBadgeFontSize});
+
+            const float badgeWidth = std::max(18.f, badgeSize.x + 8.f);
+            const float pillHeight = 24.f;
+            const float pillWidth =
+                std::max(64.f, 14.f + nameSize.x + 8.f + badgeWidth + 8.f);
+
+            auto &mutableTf = reg.get<ECS::Comps::Transform>(entity);
+            mutableTf.scale = {pillWidth, pillHeight};
+
+            const glm::vec3 pos = transform.position;
+            const PickingId bodyPickId{
+                .runtimeId = static_cast<uint32_t>(entity),
+                .info = 0,
+            };
+            const PickingId anchorPickId{
+                .runtimeId = static_cast<uint32_t>(entity),
+                .info = ECS::PickingTags::kProbeAnchorInfo,
+            };
+
+            const auto *hoveredComp =
+                reg.try_get<ECS::Comps::EntityHovered>(entity);
+            const bool anchorHovered =
+                hoveredComp &&
+                hoveredComp->pickingInfo == ECS::PickingTags::kProbeAnchorInfo;
+
+            Core::Renderer::QuadProps cardProps;
+            cardProps.position = {pos.x, pos.y};
+            cardProps.size = {pillWidth, pillHeight};
+            cardProps.zIndex = pos.z;
+            cardProps.color = ViewportTheme::colors.componentBG;
+            cardProps.borderColor =
+                isSelected ? ViewportTheme::colors.selectedComp : accentColor;
+            cardProps.thickness = glm::vec4(isSelected ? 1.6f : 1.2f);
+            cardProps.radius = glm::vec4(5.f);
+            cardProps.renderPass = Core::Renderer::QuadRenderPass::Transparent;
+            cardProps.id = bodyPickId;
+            view.renderer->drawQuad(cardProps);
+
+            const float leftEdge = pos.x - (pillWidth * 0.5f);
+            const float rightEdge = pos.x + (pillWidth * 0.5f);
+
+            const float nameOffY = view.renderer->textCenterOffsetY(
+                name, {.fontSize = kNameFontSize});
+            view.renderer->drawFont(
+                name,
+                {
+                    .position = {leftEdge + 12.f, pos.y + nameOffY},
+                    .fontSize = kNameFontSize,
+                    .color = ViewportTheme::colors.text,
+                    .zIndex = pos.z + 0.01f,
+                    .id = bodyPickId,
+                });
+
+            const glm::vec2 badgeCenter{rightEdge - 6.f - (badgeWidth * 0.5f),
+                                        pos.y};
+            Core::Renderer::QuadProps badgeProps;
+            badgeProps.position = badgeCenter;
+            badgeProps.size = {badgeWidth, 16.f};
+            badgeProps.zIndex = pos.z + 0.01f;
+            badgeProps.color = isAttached ? accentColor.withAlpha(0.24f)
+                                          : ViewportTheme::colors.background;
+            badgeProps.borderColor = accentColor;
+            badgeProps.thickness = glm::vec4(1.f);
+            badgeProps.radius = glm::vec4(4.f);
+            badgeProps.renderPass = Core::Renderer::QuadRenderPass::Transparent;
+            badgeProps.id = PickingId::invalid();
+            badgeProps.writePicking = false;
+            view.renderer->drawQuad(badgeProps);
+
+            const float badgeOffY = view.renderer->textCenterOffsetY(
+                badgeText, {.fontSize = kBadgeFontSize});
+            view.renderer->drawFont(
+                badgeText,
+                {
+                    .position = {badgeCenter.x - (badgeSize.x * 0.5f),
+                                 badgeCenter.y + badgeOffY},
+                    .fontSize = kBadgeFontSize,
+                    .color = isAttached ? accentColor
+                                        : ViewportTheme::colors.text,
+                    .zIndex = pos.z + 0.02f,
+                    .id = bodyPickId,
+                });
+
+            // Left-edge attach anchor ring so users can drag directly from a
+            // probe to any port.
+            const glm::vec2 anchorPos{leftEdge, pos.y};
+            const float anchorZ = pos.z + 0.50f;
+            const float anchorRadius = anchorHovered ? 5.2f : 4.2f;
+
+            Core::Renderer::CircleProps hitProps;
+            hitProps.position = anchorPos;
+            hitProps.radius = anchorRadius + 1.5f;
+            hitProps.thickness = 0.f;
+            hitProps.color = accentColor.withAlpha(0.f);
+            hitProps.zIndex = anchorZ;
+            hitProps.id = anchorPickId;
+            view.renderer->drawCircle(hitProps);
+
+            Core::Renderer::CircleProps ringProps;
+            ringProps.position = anchorPos;
+            ringProps.radius = anchorRadius;
+            ringProps.thickness = 1.4f;
+            ringProps.color = anchorHovered ? ViewportTheme::colors.selectedComp
+                                            : accentColor;
+            ringProps.zIndex = anchorZ;
+            ringProps.id = anchorPickId;
+            view.renderer->drawCircle(ringProps);
+
+            if (isAttached) {
+                Core::Renderer::CircleProps dotProps;
+                dotProps.position = anchorPos;
+                dotProps.radius = 2.0f;
+                dotProps.thickness = 0.f;
+                dotProps.color = accentColor;
+                dotProps.zIndex = anchorZ + 0.005f;
+                dotProps.id = anchorPickId;
+                view.renderer->drawCircle(dotProps);
+
+                const glm::vec3 targetPos3 = ConnectionsV2::getEntityWorldPos(
+                    sceneState, reg, portEnt);
+                const glm::vec2 p1{targetPos3.x, targetPos3.y};
+                const glm::vec2 c1 =
+                    glm::mix(anchorPos, glm::vec2(p1.x, anchorPos.y), 0.35f);
+                const glm::vec2 c2 =
+                    glm::mix(glm::vec2(p1.x, anchorPos.y), p1, 0.65f);
+                const std::vector<glm::vec2> leaderPts{anchorPos, c1, c2, p1};
+                ConnectionsV2::drawWirePath(
+                    view.renderer,
+                    leaderPts,
+                    ECS::Comps::WireRouteMode::bezier,
+                    accentColor,
+                    1.6f,
+                    -0.46f,
+                    PickingId::invalid());
+            }
+        }
     } // namespace
 
     void ComponentsScene::init() {
-        static bool isFirstInit = true;
-
         if (!m_sceneState) {
             m_sceneState = std::make_shared<ISceneState>();
             m_sceneState->init();
         }
         m_simSyncSystem.reset();
+        m_uiSystem.init(m_sceneState);
     }
 
     void ComponentsScene::destroy() {
+        m_uiSystem.destroy();
         m_simSyncSystem.reset();
     }
 
     void ComponentsScene::update(TimeMs ts) {
+        m_uiSystem.update(ts);
     }
 
     void ComponentsScene::draw(View2D &view) {
         loadShaders(view.renderer);
 
         if (m_sceneState && view.simEngine) {
-            m_simSyncSystem.sync(m_sceneState->getRegistry(), *view.simEngine);
+            m_simSyncSystem.sync(m_sceneState->getRegistry(),
+                                 *view.simEngine,
+                                 m_sceneState.get());
+        }
+
+        if (m_sceneState && view.renderer) {
+            m_uiSystem.syncEntities(*m_sceneState,
+                                    m_uuid,
+                                    m_simSyncSystem.getLastSyncedRevision(),
+                                    view.renderer);
         }
 
         view.beginFrame(ViewportTheme::colors.background);
 
         drawReg(m_sceneState->getRegistry(), view);
+        if (m_sceneState) {
+            m_uiSystem.drawMounted(*m_sceneState, view);
+        }
         drawConnections(m_sceneState->getRegistry(), view);
         drawJoints(m_sceneState->getRegistry(), view);
         if (view.viewportCtx && view.viewportCtx->connDrawCtx.isActive) {
@@ -374,7 +693,8 @@ namespace Bess::Core::Canvas {
                                      const glm::vec3 &parentPos) {
         const bool isSelected = reg.all_of<ECS::Comps::Selected>(entity);
 
-        if (reg.all_of<ECS::Comps::SimEngineHandle>(entity)) {
+        if (const auto *handle =
+                reg.try_get<ECS::Comps::SimEngineHandle>(entity)) {
             const auto pickingId = PickingId{.runtimeId = (uint32_t)entity};
             const auto pos = transform.position + parentPos;
             paintNodeBg(pickingId, pos, transform.scale, view, isSelected);
@@ -402,6 +722,16 @@ namespace Bess::Core::Canvas {
                     .zIndex = labelPos.z,
                     .id = pickingId,
                 });
+
+            if (handle->def && m_sceneState &&
+                handle->def->getBehaviorType() ==
+                    ::Bess::SimEngine::ComponentBehaviorType::output) {
+                drawOutputIndicators(reg, *m_sceneState, entity, pos, view);
+            }
+
+        } else if (reg.all_of<ECS::Comps::PortProbe>(entity) && m_sceneState) {
+            drawPortProbe(
+                reg, *m_sceneState, entity, transform, isSelected, view);
 
         } else if (auto *port = reg.try_get<ECS::Comps::Port>(entity)) {
             const auto pickingId = PickingId{.runtimeId = (uint32_t)entity};

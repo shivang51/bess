@@ -151,7 +151,8 @@ namespace Bess::Core::Canvas::ECS::Systems {
 
         // Returns true if the registry cache was refreshed from SimulationEngine.
         bool sync(entt::registry &reg,
-                  const ::Bess::SimEngine::SimulationEngine &sim);
+                  const ::Bess::SimEngine::SimulationEngine &sim,
+                  const ISceneState *sceneState = nullptr);
 
         // Forces the next sync() call to pull fresh snapshots even if revision
         // has not changed (e.g., after switching or loading a scene).

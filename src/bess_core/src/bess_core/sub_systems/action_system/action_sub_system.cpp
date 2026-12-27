@@ -4,6 +4,7 @@
 #include "bess_core/scene_v2/connection_ops.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
+#include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/logger.h"
 
 namespace Bess::Core::ActionSystem {
@@ -354,6 +355,30 @@ namespace Bess::Core::ActionSystem {
                     txnCtx.submitChange(change);
                 }
             }
+
+            // Detach surviving probes whose target port is being deleted so
+            // undo re-attaches them cleanly.
+            reg.view<Canvas::ECS::Comps::Id, Canvas::ECS::Comps::PortProbe>()
+                .each([&](entt::entity probeEnt,
+                          const Canvas::ECS::Comps::Id &probeId,
+                          Canvas::ECS::Comps::PortProbe &probe) {
+                    if (toDelete.contains(probeId.id) ||
+                        probe.probedPortId == UUID::null ||
+                        !toDelete.contains(probe.probedPortId)) {
+                        return;
+                    }
+                    auto change =
+                        txnCtx.initChange<Canvas::ECS::Comps::PortProbe>(
+                            probeId.id, ChangeType::update);
+                    probe.probedPortId = UUID::null;
+                    change.valPtr = &probe;
+                    txnCtx.submitChange(change);
+                    if (auto *hist =
+                            reg.try_get<Canvas::ECS::Comps::PortProbeHistory>(
+                                probeEnt)) {
+                        hist->samples.clear();
+                    }
+                });
 
             // Capture and remove every registered component dynamically via
             // ECS::Comps metadata, skipping non-persistent transient components
@@ -721,6 +746,345 @@ namespace Bess::Core::ActionSystem {
         };
 
         registerAction(std::move(createJointAndConnectAction));
+
+        auto resolveInputHandle =
+            [](const ActionExecCtx &ctx,
+               const UUID &entityId,
+               int portIdx) -> const Canvas::ECS::Comps::SimEngineHandle * {
+            if (!ctx.sceneCtx.state || entityId == UUID::null || portIdx < 0) {
+                return nullptr;
+            }
+            const auto &reg = ctx.sceneCtx.state->getRegistry();
+            const entt::entity ent = ctx.sceneCtx.state->findEntity(entityId);
+            if (ent == entt::null || !reg.valid(ent)) {
+                return nullptr;
+            }
+            const auto *handle =
+                reg.try_get<Canvas::ECS::Comps::SimEngineHandle>(ent);
+            if (!handle || handle->simId == UUID::null || !handle->def) {
+                return nullptr;
+            }
+            if (handle->def->getBehaviorType() !=
+                ::Bess::SimEngine::ComponentBehaviorType::input) {
+                return nullptr;
+            }
+            if (portIdx >= handle->def->getOutputPortDescriptor().count) {
+                return nullptr;
+            }
+            return handle;
+        };
+
+        ActionDesc toggleInputAction{
+            .name = "sim.toggle_input",
+            .description = "Toggles an interactive input component's output port",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [resolveInputHandle](const ActionExecCtx &ctx) {
+                    const auto *data =
+                        ctx.getPayload<Actions::ToggleInputPayload>();
+                    if (!data || !ctx.resolveSession()) {
+                        return false;
+                    }
+                    return resolveInputHandle(ctx, data->entityId,
+                                              data->portIdx) != nullptr;
+                },
+            .executeCB =
+                [resolveInputHandle](ActionExecCtx ctx) -> ActionResult {
+                    const auto *data =
+                        ctx.getPayload<Actions::ToggleInputPayload>();
+                    auto sess = ctx.resolveSession();
+                    if (!data || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for sim.toggle_input");
+                    }
+                    const auto *handle = resolveInputHandle(
+                        ctx, data->entityId, data->portIdx);
+                    if (!handle) {
+                        return ActionResult::failure(
+                            "Target entity is not a toggleable input");
+                    }
+
+                    auto &sim = sess->sim();
+                    const auto kind =
+                        handle->def->getOutputPortDescriptor().signalKind;
+                    const ::Bess::SimEngine::PortRef ref{
+                        .componentId = handle->simId,
+                        .direction = ::Bess::SimEngine::PortDirection::output,
+                        .signalKind = kind,
+                        .index = data->portIdx,
+                    };
+                    const auto current = sim.getPortState(ref);
+
+                    if (kind == ::Bess::SimEngine::SignalKind::digital) {
+                        const auto nextLogic =
+                            current.getLogicState() ==
+                                    ::Bess::SimEngine::LogicState::high
+                                ? ::Bess::SimEngine::LogicState::low
+                                : ::Bess::SimEngine::LogicState::high;
+                        sim.setOutputPortState(
+                            handle->simId, data->portIdx, nextLogic);
+                        return ActionResult::success(
+                            ::Bess::SimEngine::PortState::digital(nextLogic));
+                    }
+
+                    if (kind == ::Bess::SimEngine::SignalKind::scalar) {
+                        const auto nextState =
+                            ::Bess::SimEngine::PortState::scalar(
+                                current.scalarValue == 0.0 ? 1.0 : 0.0);
+                        sim.setOutputPortState(
+                            handle->simId, data->portIdx, nextState);
+                        return ActionResult::success(nextState);
+                    }
+
+                    return ActionResult::failure(
+                        "Signal kind does not support toggle");
+                },
+        };
+
+        registerAction(std::move(toggleInputAction));
+
+        ActionDesc setInputStateAction{
+            .name = "sim.set_input_state",
+            .description = "Sets an input component's output port state",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [resolveInputHandle](const ActionExecCtx &ctx) {
+                    const auto *data =
+                        ctx.getPayload<Actions::SetInputStatePayload>();
+                    if (!data || !ctx.resolveSession()) {
+                        return false;
+                    }
+                    return resolveInputHandle(ctx, data->entityId,
+                                              data->portIdx) != nullptr;
+                },
+            .executeCB =
+                [resolveInputHandle](ActionExecCtx ctx) -> ActionResult {
+                    const auto *data =
+                        ctx.getPayload<Actions::SetInputStatePayload>();
+                    auto sess = ctx.resolveSession();
+                    if (!data || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for sim.set_input_state");
+                    }
+                    const auto *handle = resolveInputHandle(
+                        ctx, data->entityId, data->portIdx);
+                    if (!handle) {
+                        return ActionResult::failure(
+                            "Target entity is not an input component");
+                    }
+
+                    sess->sim().setOutputPortState(
+                        handle->simId, data->portIdx, data->state);
+                    return ActionResult::success(data->state);
+                },
+        };
+
+        registerAction(std::move(setInputStateAction));
+
+        ActionDesc addProbeAction{
+            .name = "scene.add_probe",
+            .description = "Adds a port probe to the active scene",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    return ctx.sceneCtx.state != nullptr &&
+                           ctx.resolveSession() != nullptr;
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    if (!ctx.sceneCtx.state) {
+                        return ActionResult::failure("No active scene state");
+                    }
+                    auto sess = ctx.resolveSession();
+                    if (!sess) {
+                        return ActionResult::failure("No active project session");
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+
+                    Actions::AddProbePayload payload;
+                    if (const auto *in =
+                            ctx.getPayload<Actions::AddProbePayload>()) {
+                        payload = *in;
+                    }
+                    if (payload.name.empty()) {
+                        payload.name = "Probe";
+                    }
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+
+                    UUID targetPortId = UUID::null;
+                    entt::entity targetPortEnt = entt::null;
+                    if (payload.probedPortId != UUID::null) {
+                        const entt::entity ent =
+                            sceneState.findEntity(payload.probedPortId);
+                        if (ent != entt::null && reg.valid(ent) &&
+                            reg.all_of<Canvas::ECS::Comps::Port>(ent)) {
+                            targetPortId = payload.probedPortId;
+                            targetPortEnt = ent;
+                        }
+                    }
+
+                    auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                    auto &txnCtx = txnScope.ctx();
+
+                    const entt::entity probeEnt = reg.create();
+                    auto &idComp = reg.emplace<Canvas::ECS::Comps::Id>(probeEnt);
+                    const UUID probeId = idComp.id;
+
+                    auto &transform =
+                        reg.emplace<Canvas::ECS::Comps::Transform>(
+                            probeEnt,
+                            glm::vec2(72.f, 24.f),
+                            payload.pos,
+                            0.f);
+                    auto &label = reg.emplace<Canvas::ECS::Comps::Label>(
+                        probeEnt, payload.name);
+                    auto &dragable =
+                        reg.emplace<Canvas::ECS::Comps::Dragable>(probeEnt);
+                    auto &probe = reg.emplace<Canvas::ECS::Comps::PortProbe>(
+                        probeEnt, targetPortId);
+                    auto &hist =
+                        reg.emplace<Canvas::ECS::Comps::PortProbeHistory>(
+                            probeEnt);
+
+                    auto recordCreate = [&]<typename TComp>(TComp &comp) {
+                        auto ch = txnCtx.initChange<TComp>(
+                            probeId, ChangeType::create);
+                        ch.valPtr = &comp;
+                        txnCtx.submitChange(ch);
+                    };
+                    recordCreate(idComp);
+                    recordCreate(transform);
+                    recordCreate(label);
+                    recordCreate(dragable);
+                    recordCreate(probe);
+
+                    if (targetPortEnt != entt::null) {
+                        if (const auto *cache =
+                                reg.try_get<Canvas::ECS::Comps::PortStateCache>(
+                                    targetPortEnt)) {
+                            hist.samples.push_back(
+                                Canvas::ECS::Comps::PortProbeSample{
+                                    .time = cache->state.lastChangeTime,
+                                    .state = cache->state,
+                                });
+                        }
+                    }
+
+                    txnScope.commit();
+                    return ActionResult::success(probeId);
+                },
+        };
+
+        registerAction(std::move(addProbeAction));
+
+        ActionDesc attachProbeAction{
+            .name = "scene.attach_probe",
+            .description = "Attaches or detaches a port probe to a port",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    const auto *data =
+                        ctx.getPayload<Actions::AttachProbePayload>();
+                    if (!data || !ctx.sceneCtx.state || !ctx.resolveSession() ||
+                        data->probeId == UUID::null) {
+                        return false;
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    const entt::entity probeEnt =
+                        ctx.sceneCtx.state->findEntity(data->probeId);
+                    if (probeEnt == entt::null || !reg.valid(probeEnt) ||
+                        !reg.all_of<Canvas::ECS::Comps::PortProbe>(probeEnt)) {
+                        return false;
+                    }
+                    if (data->portId != UUID::null) {
+                        const entt::entity portEnt =
+                            ctx.sceneCtx.state->findEntity(data->portId);
+                        if (portEnt == entt::null || !reg.valid(portEnt) ||
+                            !reg.all_of<Canvas::ECS::Comps::Port>(portEnt)) {
+                            return false;
+                        }
+                    }
+                    return true;
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    const auto *data =
+                        ctx.getPayload<Actions::AttachProbePayload>();
+                    auto sess = ctx.resolveSession();
+                    if (!data || !ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for scene.attach_probe");
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+                    const entt::entity probeEnt =
+                        sceneState.findEntity(data->probeId);
+                    if (probeEnt == entt::null || !reg.valid(probeEnt) ||
+                        !reg.all_of<Canvas::ECS::Comps::PortProbe>(probeEnt)) {
+                        return ActionResult::failure("Probe entity not found");
+                    }
+
+                    entt::entity portEnt = entt::null;
+                    if (data->portId != UUID::null) {
+                        portEnt = sceneState.findEntity(data->portId);
+                        if (portEnt == entt::null || !reg.valid(portEnt) ||
+                            !reg.all_of<Canvas::ECS::Comps::Port>(portEnt)) {
+                            return ActionResult::failure(
+                                "Target port entity not found");
+                        }
+                    }
+
+                    auto &probe =
+                        reg.get<Canvas::ECS::Comps::PortProbe>(probeEnt);
+                    if (probe.probedPortId != data->portId) {
+                        auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                        auto &txnCtx = txnScope.ctx();
+                        auto ch =
+                            txnCtx.initChange<Canvas::ECS::Comps::PortProbe>(
+                                data->probeId, ChangeType::update);
+                        probe.probedPortId = data->portId;
+                        ch.valPtr = &probe;
+                        txnCtx.submitChange(ch);
+                        txnScope.commit();
+                    }
+
+                    auto &hist =
+                        reg.get_or_emplace<Canvas::ECS::Comps::PortProbeHistory>(
+                            probeEnt);
+                    hist.samples.clear();
+                    if (portEnt != entt::null) {
+                        if (const auto *cache =
+                                reg.try_get<Canvas::ECS::Comps::PortStateCache>(
+                                    portEnt)) {
+                            hist.samples.push_back(
+                                Canvas::ECS::Comps::PortProbeSample{
+                                    .time = cache->state.lastChangeTime,
+                                    .state = cache->state,
+                                });
+                        }
+                    }
+
+                    return ActionResult::success(data->portId);
+                },
+        };
+
+        registerAction(std::move(attachProbeAction));
 
         registerAction(Actions::AddCompAction());
     }

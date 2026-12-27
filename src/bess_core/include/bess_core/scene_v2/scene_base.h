@@ -93,6 +93,8 @@ namespace Bess::Core::Canvas {
         bool m_hooksAttached = false;
     };
 
+    class SceneUISystem;
+
     class BESS_API ISceneBase {
       public:
         ISceneBase() = default;
@@ -116,6 +118,10 @@ namespace Bess::Core::Canvas {
         virtual void draw(View2D &view) = 0;
 
         virtual void clear();
+
+        virtual SceneUISystem *getUISystem() {
+            return nullptr;
+        }
 
         MAKE_GETTER_SETTER(std::shared_ptr<ISceneState>,
                            SceneState,

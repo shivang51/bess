@@ -1,4 +1,5 @@
 #include "bess_core/scene_v2/entt_systems.h"
+#include "bess_core/scene_v2/scene_base.h"
 
 #include <algorithm>
 #include <cmath>
@@ -36,11 +37,78 @@ namespace Bess::Core::Canvas::ECS::Systems {
             }
             return false;
         }
+
+        entt::entity resolvePortEntity(entt::registry &reg,
+                                       const ISceneState *sceneState,
+                                       const UUID &portId) {
+            if (portId == UUID::null) {
+                return entt::null;
+            }
+            if (sceneState) {
+                const entt::entity ent = sceneState->findEntity(portId);
+                if (ent != entt::null && reg.valid(ent) &&
+                    reg.all_of<ECS::Comps::Port>(ent)) {
+                    return ent;
+                }
+                return entt::null;
+            }
+
+            auto view = reg.view<ECS::Comps::Id, ECS::Comps::Port>();
+            for (const auto ent : view) {
+                if (view.get<ECS::Comps::Id>(ent).id == portId) {
+                    return ent;
+                }
+            }
+            return entt::null;
+        }
+
+        void syncProbes(entt::registry &reg, const ISceneState *sceneState) {
+            auto probeView = reg.view<ECS::Comps::PortProbe>();
+            probeView.each([&](entt::entity probeEnt,
+                               const ECS::Comps::PortProbe &probe) {
+                if (probe.probedPortId == UUID::null) {
+                    if (auto *hist =
+                            reg.try_get<ECS::Comps::PortProbeHistory>(probeEnt)) {
+                        hist->samples.clear();
+                    }
+                    return;
+                }
+
+                const entt::entity portEnt =
+                    resolvePortEntity(reg, sceneState, probe.probedPortId);
+                if (portEnt == entt::null) {
+                    return;
+                }
+
+                const auto *portCache =
+                    reg.try_get<ECS::Comps::PortStateCache>(portEnt);
+                if (!portCache) {
+                    return;
+                }
+
+                auto &hist =
+                    reg.get_or_emplace<ECS::Comps::PortProbeHistory>(probeEnt);
+                if (hist.samples.empty() ||
+                    !samePortState(hist.samples.back().state, portCache->state)) {
+                    hist.samples.push_back(ECS::Comps::PortProbeSample{
+                        .time = portCache->state.lastChangeTime,
+                        .state = portCache->state,
+                    });
+                    if (hist.samples.size() >
+                        ECS::Comps::PortProbeHistory::kMaxSamples) {
+                        hist.samples.erase(hist.samples.begin());
+                    }
+                }
+            });
+        }
     } // namespace
 
-    bool SimSyncSystem::sync(entt::registry &reg, const SimulationEngine &sim) {
+    bool SimSyncSystem::sync(entt::registry &reg,
+                             const SimulationEngine &sim,
+                             const ISceneState *sceneState) {
         const uint64_t currentRev = sim.getLiveRevision();
         if (!m_forceSync && currentRev == m_lastRevision) {
+            syncProbes(reg, sceneState);
             return false;
         }
 
@@ -87,6 +155,7 @@ namespace Bess::Core::Canvas::ECS::Systems {
             }
         });
 
+        syncProbes(reg, sceneState);
         return true;
     }
 

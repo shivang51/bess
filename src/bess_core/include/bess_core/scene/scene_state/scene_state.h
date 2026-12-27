@@ -210,6 +210,14 @@ namespace Bess::Canvas {
 
         void assignRuntimeId(const UUID &uuid);
 
+        void setRuntimeIdBase(uint32_t base) {
+            m_runtimeIdBase = base;
+        }
+
+        uint32_t getRuntimeIdBase() const {
+            return m_runtimeIdBase;
+        }
+
         // Removes a component by UUID from the scene state
         // and all its child components recursively.
         // returns the UUIDs of removed components
@@ -228,6 +236,8 @@ namespace Bess::Canvas {
         HashMap<uint32_t, UUID> m_runtimeIdMap;
         OrderedSet<UUID> m_rootComponents;
         OrderedSet<uint32_t> m_freeRuntimeIds;
+        uint32_t m_runtimeIdBase = 0;
+        uint32_t m_nextRuntimeId = 1;
 
         UUID m_connectionStartSlot = UUID::null;
         UUID m_focusedUIComponent = UUID::null;

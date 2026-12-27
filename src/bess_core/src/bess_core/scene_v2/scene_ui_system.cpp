@@ -1,0 +1,572 @@
+#include "bess_core/scene_v2/scene_ui_system.h"
+#include "bess_core/g_app_context.h"
+#include "bess_core/project_session/project_session.h"
+#include "bess_core/scene/scene_draw_context.h"
+#include "bess_core/scene/scene_event.h"
+#include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
+#include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/settings/themes.h"
+#include "bess_core/sub_systems/action_system/action_sub_system.h"
+
+#include <algorithm>
+
+namespace Bess::Core::Canvas {
+    namespace {
+        namespace UI = ::Bess::Canvas::UI;
+
+        void syncSubtreeDirtyFlags(const ::Bess::Canvas::SceneState &hostState,
+                                   const UUID &rootId,
+                                   bool &anyDirty) {
+            auto *comp = hostState.getComponentByUuid(rootId);
+            if (!comp) {
+                return;
+            }
+            if (comp->getUIDirty()) {
+                anyDirty = true;
+                return;
+            }
+            for (const UUID &childId : comp->getChildComponents()) {
+                syncSubtreeDirtyFlags(hostState, childId, anyDirty);
+                if (anyDirty) {
+                    return;
+                }
+            }
+        }
+
+        void markSubtreeDirty(::Bess::Canvas::SceneState &hostState,
+                              const UUID &rootId) {
+            auto *comp = hostState.getComponentByUuid(rootId);
+            if (!comp) {
+                return;
+            }
+            comp->setUIDirty(true);
+            for (const UUID &childId : comp->getChildComponents()) {
+                markSubtreeDirty(hostState, childId);
+            }
+        }
+
+        void autoFitNodeAndRepositionPorts(ISceneState &sceneState,
+                                           entt::registry &reg,
+                                           entt::entity ent,
+                                           const glm::vec2 &uiSize) {
+            auto *tf = reg.try_get<ECS::Comps::Transform>(ent);
+            if (!tf || uiSize.x <= 0.f || uiSize.y <= 0.f) {
+                return;
+            }
+
+            const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
+            const float minW =
+                std::max(100.f,
+                         uiSize.x + (styles.paddingX * 3.f) +
+                             (styles.slotRadius * 4.f));
+            const float minH =
+                std::max(tf->scale.y,
+                         styles.headerHeight + (styles.paddingY * 2.f) +
+                             uiSize.y);
+
+            const bool grewW = minW > tf->scale.x + 0.5f;
+            const bool grewH = minH > tf->scale.y + 0.5f;
+            if (!grewW && !grewH) {
+                return;
+            }
+
+            tf->scale.x = std::max(tf->scale.x, minW);
+            tf->scale.y = std::max(tf->scale.y, minH);
+
+            const auto *children = reg.try_get<ECS::Comps::Children>(ent);
+            if (!children) {
+                return;
+            }
+
+            const float edgeOffset =
+                (tf->scale.x * 0.5f) - (styles.paddingX + styles.slotRadius);
+            const float startY = (-tf->scale.y * 0.5f) + styles.headerHeight +
+                                 styles.rowMargin + styles.rowGap;
+
+            for (const UUID &childId : children->children) {
+                const entt::entity cEnt = sceneState.findEntity(childId);
+                if (cEnt == entt::null || !reg.valid(cEnt)) {
+                    continue;
+                }
+                const auto *port = reg.try_get<ECS::Comps::Port>(cEnt);
+                auto *cTf = reg.try_get<ECS::Comps::Transform>(cEnt);
+                if (!port || !cTf) {
+                    continue;
+                }
+                cTf->position.x =
+                    port->dir == ::Bess::SimEngine::PortDirection::input
+                        ? -edgeOffset
+                        : edgeOffset;
+                if (grewH && port->idx >= 0) {
+                    cTf->position.y =
+                        startY +
+                        (::Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE *
+                         static_cast<float>(port->idx));
+                }
+            }
+        }
+    } // namespace
+
+    SceneUISystem::~SceneUISystem() {
+        destroy();
+    }
+
+    void SceneUISystem::init(const std::shared_ptr<ISceneState> &sceneState) {
+        destroy();
+
+        m_destroying = false;
+        m_uiHostState.setRuntimeIdBase(kUIRuntimeIdBase);
+        m_uiHostState.clear();
+        m_overlayRootIds.clear();
+        m_theme = resolveTheme();
+
+        NodeUIRegistry::instance().registerBuiltinProviders();
+        m_lastRegistryVersion = NodeUIRegistry::instance().version();
+
+        m_boundSceneState = sceneState;
+        if (sceneState) {
+            sceneState->getRegistry()
+                .on_destroy<ECS::Comps::EntityUI>()
+                .connect<&SceneUISystem::onEntityUIDestroy>(this);
+            m_hooksAttached = true;
+        }
+    }
+
+    void SceneUISystem::destroy() {
+        m_destroying = true;
+
+        if (m_hooksAttached) {
+            if (auto state = m_boundSceneState.lock()) {
+                state->getRegistry()
+                    .on_destroy<ECS::Comps::EntityUI>()
+                    .disconnect<&SceneUISystem::onEntityUIDestroy>(this);
+            }
+            m_hooksAttached = false;
+        }
+        m_boundSceneState.reset();
+
+        ::Bess::Canvas::SceneLifecycleContext lifeCtx{};
+        lifeCtx.sceneState = &m_uiHostState;
+        m_uiLayer.destroy(lifeCtx);
+
+        m_overlayRootIds.clear();
+        m_uiHostState.clear();
+        m_destroying = false;
+    }
+
+    void SceneUISystem::onEntityUIDestroy(entt::registry &reg,
+                                          entt::entity ent) {
+        if (m_destroying) {
+            return;
+        }
+        const auto &ui = reg.get<ECS::Comps::EntityUI>(ent);
+        unmountRootWidget(ui.rootWidgetId);
+    }
+
+    void SceneUISystem::unmountRootWidget(const UUID &rootWidgetId) {
+        if (rootWidgetId == UUID::null ||
+            !m_uiHostState.isComponentValid(rootWidgetId)) {
+            return;
+        }
+        m_uiHostState.removeComponent(rootWidgetId, UUID::master);
+    }
+
+    std::shared_ptr<Core::Style::BessTheme> SceneUISystem::resolveTheme() {
+        auto current = ::Bess::Config::Themes::getCurrentTheme();
+        if (!current) {
+            current = Core::Style::BessTheme::defaultDarkTheme();
+        }
+        return current;
+    }
+
+    void SceneUISystem::update(TimeMs ts) {
+        ::Bess::Canvas::SceneUpdateContext updateCtx{};
+        updateCtx.sceneState = &m_uiHostState;
+        m_uiLayer.update(ts, updateCtx);
+    }
+
+    void SceneUISystem::syncEntities(
+        ISceneState &sceneState,
+        const UUID &sceneId,
+        uint64_t simRevision,
+        const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer) {
+        auto &reg = sceneState.getRegistry();
+        auto &registry = NodeUIRegistry::instance();
+        registry.registerBuiltinProviders();
+
+        auto activeTheme = resolveTheme();
+        const bool themeChanged = activeTheme != m_theme;
+        if (themeChanged) {
+            m_theme = activeTheme;
+        }
+
+        const uint64_t currentRegVersion = registry.version();
+        const bool providersChanged =
+            currentRegVersion != m_lastRegistryVersion;
+        m_lastRegistryVersion = currentRegVersion;
+
+        auto &appCtx = GAppContext::getInstance();
+        auto actions =
+            appCtx.hasSubSystem<ActionSystem::ActionSubSystem>()
+                ? appCtx.getSubSystem<ActionSystem::ActionSubSystem>()
+                : nullptr;
+        auto session = appCtx.hasSubSystem<ProjectSession>()
+                           ? appCtx.getSubSystem<ProjectSession>()
+                           : nullptr;
+
+        // Reconcile mounted EntityUI entries when providers change or an entity
+        // no longer matches its previous provider.
+        if (providersChanged) {
+            std::vector<entt::entity> toStrip;
+            auto mountedView = reg.view<ECS::Comps::EntityUI>();
+            for (const auto ent : mountedView) {
+                const auto &ui = mountedView.get<ECS::Comps::EntityUI>(ent);
+                const auto *resolved = registry.resolve(reg, ent);
+                if (!resolved || resolved->id != ui.providerId) {
+                    toStrip.push_back(ent);
+                }
+            }
+            for (const auto ent : toStrip) {
+                reg.remove<ECS::Comps::EntityUI>(ent);
+            }
+        }
+
+        auto candidateView =
+            reg.view<ECS::Comps::Id, ECS::Comps::Transform>(
+                entt::exclude<ECS::Comps::Parent>);
+
+        for (const auto ent : candidateView) {
+            const auto *provider = registry.resolve(reg, ent);
+            auto *existingUI = reg.try_get<ECS::Comps::EntityUI>(ent);
+
+            if (!provider) {
+                if (existingUI) {
+                    reg.remove<ECS::Comps::EntityUI>(ent);
+                }
+                continue;
+            }
+
+            const UUID entityId = candidateView.get<ECS::Comps::Id>(ent).id;
+            NodeUICtx uiCtx{
+                .sceneState = &sceneState,
+                .sceneId = sceneId,
+                .entity = ent,
+                .entityId = entityId,
+                .uiHostState = &m_uiHostState,
+                .theme = m_theme,
+                .renderer = renderer,
+                .actions = actions,
+                .session = session,
+            };
+
+            // Mount or rebuild if provider changed or widget root went missing.
+            if (!existingUI || existingUI->providerId != provider->id ||
+                existingUI->rootWidgetId == UUID::null ||
+                !m_uiHostState.isComponentValid(existingUI->rootWidgetId)) {
+                if (existingUI) {
+                    unmountRootWidget(existingUI->rootWidgetId);
+                }
+                auto built = provider->build(uiCtx);
+                if (!built) {
+                    if (existingUI) {
+                        reg.remove<ECS::Comps::EntityUI>(ent);
+                    }
+                    continue;
+                }
+                if (!m_uiHostState.isComponentValid(built->getUuid())) {
+                    m_uiHostState.addComponent(built, true, false);
+                }
+                existingUI = &reg.emplace_or_replace<ECS::Comps::EntityUI>(ent);
+                existingUI->rootWidgetId = built->getUuid();
+                existingUI->providerId = provider->id;
+                existingUI->syncedRevision = 0;
+                existingUI->layoutDirty = true;
+                existingUI->forceSync = true;
+            }
+
+            auto *rootComp = dynamic_cast<UI::UISceneComponent *>(
+                m_uiHostState.getComponentByUuid(existingUI->rootWidgetId));
+            if (!rootComp) {
+                continue;
+            }
+
+            if (provider->sync &&
+                (existingUI->forceSync ||
+                 existingUI->syncedRevision != simRevision)) {
+                provider->sync(uiCtx, *rootComp, simRevision);
+                existingUI->syncedRevision = simRevision;
+                existingUI->forceSync = false;
+            }
+
+            if (themeChanged) {
+                markSubtreeDirty(m_uiHostState, existingUI->rootWidgetId);
+                existingUI->layoutDirty = true;
+            }
+
+            if (!renderer) {
+                continue;
+            }
+
+            bool subtreeDirty = existingUI->layoutDirty ||
+                                rootComp->getUINode() == nullptr;
+            if (!subtreeDirty) {
+                syncSubtreeDirtyFlags(
+                    m_uiHostState, existingUI->rootWidgetId, subtreeDirty);
+            }
+
+            if (subtreeDirty) {
+                ::Bess::SceneUIPrepareCtx prepCtx{
+                    .sceneState = &m_uiHostState,
+                    .renderer = renderer,
+                    .parentNode = nullptr,
+                    .theme = m_theme,
+                };
+                rootComp->prepareUI(prepCtx);
+                if (auto *node = rootComp->getUINode()) {
+                    node->measure(*m_uiHostState.getUINodeRegistry(),
+                                  UUID::null);
+                }
+                existingUI->layoutDirty = false;
+            }
+
+            if (auto *node = rootComp->getUINode()) {
+                if (provider->autoFitEntityScale) {
+                    autoFitNodeAndRepositionPorts(
+                        sceneState, reg, ent, node->getDrawSize());
+                }
+
+                glm::vec3 anchorPos{0.f};
+                if (provider->computeAnchorPos) {
+                    anchorPos = provider->computeAnchorPos(uiCtx, *rootComp);
+                } else {
+                    const auto &tf =
+                        candidateView.get<ECS::Comps::Transform>(ent);
+                    const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
+                    anchorPos = {
+                        tf.position.x,
+                        tf.position.y + (styles.headerHeight * 0.5f),
+                        tf.position.z + 0.50f,
+                    };
+                }
+
+                rootComp->getTransform().position = anchorPos;
+                node->setPos({anchorPos.x, anchorPos.y});
+                node->setZVal(anchorPos.z);
+                node->measure(*m_uiHostState.getUINodeRegistry(), UUID::null);
+            }
+        }
+    }
+
+    void SceneUISystem::drawMounted(ISceneState &sceneState, View2D &view) {
+        if (!view.renderer) {
+            return;
+        }
+
+        ::Bess::SceneDrawContext drawCtx{
+            .sceneState = &m_uiHostState,
+            .renderer = view.renderer,
+            .camera = view.camera,
+            .viewportId = view.viewportCtx ? view.viewportCtx->viewportId : 0,
+            .isSchematicMode = false,
+            .viewportCtx = view.viewportCtx,
+        };
+
+        auto &reg = sceneState.getRegistry();
+        auto uiView = reg.view<ECS::Comps::EntityUI>();
+        for (const auto ent : uiView) {
+            const auto &ui = uiView.get<ECS::Comps::EntityUI>(ent);
+            auto *rootComp =
+                m_uiHostState.getComponentByUuid(ui.rootWidgetId);
+            if (rootComp) {
+                rootComp->draw(drawCtx);
+            }
+        }
+
+        // Prepare and draw any standalone overlay roots (context menus, HUDs).
+        for (const UUID &overlayId : m_overlayRootIds) {
+            auto *overlay = dynamic_cast<UI::UISceneComponent *>(
+                m_uiHostState.getComponentByUuid(overlayId));
+            if (!overlay) {
+                continue;
+            }
+            bool dirty = overlay->getUINode() == nullptr;
+            if (!dirty) {
+                syncSubtreeDirtyFlags(m_uiHostState, overlayId, dirty);
+            }
+            if (dirty) {
+                ::Bess::SceneUIPrepareCtx prepCtx{
+                    .sceneState = &m_uiHostState,
+                    .renderer = view.renderer,
+                    .parentNode = nullptr,
+                    .theme = m_theme,
+                };
+                overlay->prepareUI(prepCtx);
+                if (auto *node = overlay->getUINode()) {
+                    node->measure(*m_uiHostState.getUINodeRegistry(),
+                                  UUID::null);
+                }
+            }
+            overlay->draw(drawCtx);
+        }
+    }
+
+    void SceneUISystem::draw(ISceneState &sceneState,
+                             const UUID &sceneId,
+                             View2D &view,
+                             uint64_t simRevision) {
+        if (!view.renderer) {
+            return;
+        }
+        syncEntities(sceneState, sceneId, simRevision, view.renderer);
+        drawMounted(sceneState, view);
+    }
+
+    UIInputResult
+    SceneUISystem::handleInput(const InputSubSystem &inp,
+                               const ::Bess::Canvas::ViewportUpdateContext &ctx,
+                               const PickingId &pickingId) {
+        UIInputResult result{};
+
+        ::Bess::Canvas::SceneEventContext evtCtx{};
+        evtCtx.sceneState = &m_uiHostState;
+        evtCtx.camera = ctx.camera;
+        evtCtx.viewportCtx = ctx.viewportCtx;
+
+        const auto &frame = inp.getFrameInpState();
+        const bool isCtrl = inp.isCtrlPressed();
+        const bool isShift = inp.isShiftPressed();
+        const bool isAlt = inp.isAltPressed();
+
+        const glm::vec2 screenMouse =
+            ctx.viewportCtx ? ctx.viewportCtx->inputCtx.mousePos
+                            : inp.getMouseMoveState().pos;
+        const glm::vec2 worldMouse =
+            ctx.camera ? ctx.camera->toWorldPos(screenMouse) : screenMouse;
+
+        // Route keyboard & text input first when a text/scalar widget has focus.
+        if (hasFocusedWidget() &&
+            (frame.hasKeyEvent || frame.hasTextInputEvent)) {
+            for (const auto &kEvt : frame.keyboardEvents) {
+                ::Bess::Canvas::SceneEvent evt{};
+                evt.isCtrlPressed = isCtrl;
+                evt.isShiftPressed = isShift;
+                evt.isAltPressed = isAlt;
+                evt.pickingId = pickingId;
+
+                if (kEvt.type == KeyboardInputEvent::Type::key) {
+                    evt.type = ::Bess::Canvas::SceneEvent::Type::key;
+                    evt.data.keyPress = {
+                        .keycode = kEvt.key.key,
+                        .action = kEvt.key.action,
+                    };
+                } else {
+                    evt.type = ::Bess::Canvas::SceneEvent::Type::textInput;
+                    evt.data.textInput = {
+                        .codepoint = kEvt.text.codepoint,
+                    };
+                }
+
+                if (m_uiLayer.handleEvent(evt, evtCtx) ==
+                    ::Bess::Canvas::EventResult::Consumed) {
+                    result.consumedKeyboard = true;
+                }
+            }
+            // Keep keyboard focused on the active widget so scene hotkeys
+            // don't fire mid-edit.
+            if (hasFocusedWidget()) {
+                result.consumedKeyboard = true;
+            }
+        }
+
+        if (frame.hasMouseBtnEvent) {
+            ::Bess::Canvas::SceneEvent evt{};
+            evt.type = ::Bess::Canvas::SceneEvent::Type::mouseButton;
+            evt.isCtrlPressed = isCtrl;
+            evt.isShiftPressed = isShift;
+            evt.isAltPressed = isAlt;
+            evt.pickingId = pickingId;
+            evt.data.mouseButton = {
+                .button = frame.mouseBtnState.button,
+                .action = frame.mouseBtnState.action,
+                .pos = worldMouse,
+            };
+            if (m_uiLayer.handleEvent(evt, evtCtx) ==
+                ::Bess::Canvas::EventResult::Consumed) {
+                result.consumedPointer = true;
+            }
+        }
+
+        if (frame.hasMouseMoved) {
+            ::Bess::Canvas::SceneEvent evt{};
+            evt.type = ::Bess::Canvas::SceneEvent::Type::mouseMove;
+            evt.isCtrlPressed = isCtrl;
+            evt.isShiftPressed = isShift;
+            evt.isAltPressed = isAlt;
+            evt.pickingId = pickingId;
+            evt.data.mouseMove = {
+                .pos = worldMouse,
+                .delta = inp.getMouseMoveState().delta,
+                .viewportPos = screenMouse,
+            };
+            if (m_uiLayer.handleEvent(evt, evtCtx) ==
+                ::Bess::Canvas::EventResult::Consumed) {
+                result.consumedPointer = true;
+            }
+        }
+
+        if (frame.hasMouseWheelScrolled) {
+            ::Bess::Canvas::SceneEvent evt{};
+            evt.type = ::Bess::Canvas::SceneEvent::Type::mouseWheel;
+            evt.isCtrlPressed = isCtrl;
+            evt.isShiftPressed = isShift;
+            evt.isAltPressed = isAlt;
+            evt.pickingId = pickingId;
+            evt.data.mouseWheel = {
+                .pos = worldMouse,
+                .delta = inp.getMouseWheelState().offset,
+                .viewportPos = screenMouse,
+            };
+            if (m_uiLayer.handleEvent(evt, evtCtx) ==
+                ::Bess::Canvas::EventResult::Consumed) {
+                result.consumedPointer = true;
+            }
+        }
+
+        return result;
+    }
+
+    void SceneUISystem::mountOverlay(
+        const std::shared_ptr<::Bess::Canvas::UI::UISceneComponent> &root) {
+        if (!root) {
+            return;
+        }
+        if (!m_uiHostState.isComponentValid(root->getUuid())) {
+            m_uiHostState.addComponent(root, true, false);
+        }
+        if (std::ranges::find(m_overlayRootIds, root->getUuid()) ==
+            m_overlayRootIds.end()) {
+            m_overlayRootIds.push_back(root->getUuid());
+        }
+    }
+
+    void SceneUISystem::unmountOverlay(const UUID &rootId) {
+        std::erase(m_overlayRootIds, rootId);
+        unmountRootWidget(rootId);
+    }
+
+    bool SceneUISystem::isUIPickingId(const PickingId &id) const {
+        if (!id.isValid() || id.runtimeId < kUIRuntimeIdBase) {
+            return false;
+        }
+        return m_uiHostState.getComponentByPickingId(id) != nullptr;
+    }
+
+    bool SceneUISystem::hasFocusedWidget() const {
+        auto *focused = m_uiHostState.getFocusedUIComponentPtr();
+        return focused != nullptr && focused->wantsKeyboardInput();
+    }
+
+    void SceneUISystem::clearFocus() {
+        m_uiHostState.clearUIFocus({.sceneState = &m_uiHostState});
+    }
+} // namespace Bess::Core::Canvas

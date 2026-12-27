@@ -3,6 +3,7 @@
 #include "bess_core/renderer/renderer_types.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/entt_systems.h"
+#include "bess_core/scene_v2/scene_ui_system.h"
 #include "common/bess_api.h"
 
 #include "bess_core/scene_v2/scene_base.h"
@@ -15,6 +16,10 @@ namespace Bess::Core::Canvas {
         void destroy() override;
         void update(TimeMs ts) override;
         void draw(View2D &view) override;
+
+        SceneUISystem *getUISystem() override {
+            return &m_uiSystem;
+        }
 
       private:
         void drawReg(entt::registry &reg, View2D &view);
@@ -56,6 +61,7 @@ namespace Bess::Core::Canvas {
 
       private:
         ECS::Systems::SimSyncSystem m_simSyncSystem;
+        SceneUISystem m_uiSystem;
         static uint32_t s_nodeShader;
         static uint32_t s_gridShader;
         bool m_loadShaders =

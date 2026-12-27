@@ -4,6 +4,7 @@
 #include "bess_core/scene_driver.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
+#include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/bess_uuid.h"
 #include "common/helpers.h"
 #include "component_catalog.h"
@@ -11,6 +12,7 @@
 #include "imgui_internal.h"
 #include "pages/main_page/scene_components/non_sim_scene_component.h"
 #include "pages/main_page/scene_components/sim_scene_component.h"
+#include "pages/main_page/scene_components/slot_probe_scene_component.h"
 #include "pages/main_page/scene_components/slot_scene_component.h"
 #include "services/plugin_service/plugin_service.h"
 #include "sim_driver/sim_driver.h"
@@ -208,8 +210,31 @@ namespace Bess::UI {
 
     UUID ComponentExplorer::createComponent(std::type_index tIdx,
                                             const glm::vec2 &pos) {
-        auto &session =
-            *GAppContext::getInstance().getSubSystem<ProjectSession>();
+        auto &appCtx = Bess::GAppContext::getInstance();
+        if (tIdx == typeid(Canvas::SlotProbeSceneComponent)) {
+            auto targetPanel = UI::UIMain::getTargetSceneViewportPanel();
+            auto actionSubSystem =
+                appCtx.getSubSystem<Bess::Core::ActionSystem::ActionSubSystem>();
+            if (actionSubSystem && targetPanel &&
+                targetPanel->getAttachedSceneV2() &&
+                targetPanel->getAttachedSceneV2()->getSceneState()) {
+                Core::ActionSystem::ActionExecCtx ctx;
+                ctx.projCtx.projSession = appCtx.getSubSystem<ProjectSession>();
+                ctx.sceneCtx.state =
+                    targetPanel->getAttachedSceneV2()->getSceneState().get();
+                ctx.sceneCtx.sceneId =
+                    targetPanel->getAttachedSceneV2()->getSceneId();
+                ctx.withPayload(Core::ActionSystem::Actions::AddProbePayload{
+                    .pos = glm::vec3(pos.x, pos.y, 0.f),
+                    .name = "Probe",
+                });
+                const auto res = actionSubSystem->executeAction(
+                    "scene.add_probe", std::move(ctx));
+                return res.valueOr(UUID::null);
+            }
+        }
+
+        auto &session = *appCtx.getSubSystem<ProjectSession>();
         auto inst = Canvas::NonSimSceneComponent::getInstance(tIdx);
         inst->getTransform().position.x = pos.x;
         inst->getTransform().position.y = pos.y;

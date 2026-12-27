@@ -86,6 +86,12 @@ namespace Bess::Core {
             glm::vec2 startScreenPos{0.f};
         };
 
+        struct ProbeAttachInteraction {
+            bool draggedAway = false;
+            UUID probeId = UUID::null;
+            glm::vec2 startScreenPos{0.f};
+        };
+
         struct WireSegDragInteraction {
             bool isPending = false;
             bool isActive = false;
@@ -119,6 +125,7 @@ namespace Bess::Core {
                                                EntityDragInteraction,
                                                SelBoxInteraction,
                                                ConnectWireInteraction,
+                                               ProbeAttachInteraction,
                                                WireSegDragInteraction,
                                                JointSlideInteraction>;
 

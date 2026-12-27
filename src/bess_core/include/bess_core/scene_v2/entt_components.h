@@ -315,7 +315,36 @@ namespace Bess::Core::Canvas::ECS::Comps {
     struct Dragable {
         bool justlikethat = false;
     };
+
+    struct PortProbe {
+        UUID probedPortId = UUID::null;
+    };
+
+    struct PortProbeSample {
+        TimeNs time{0};
+        PortState state{};
+    };
+
+    struct PortProbeHistory {
+        static constexpr size_t kMaxSamples = 256;
+        std::vector<PortProbeSample> samples;
+    };
+
+    struct EntityUI {
+        UUID rootWidgetId = UUID::null;
+        std::string providerId;
+        uint64_t syncedRevision = 0;
+        bool layoutDirty = true;
+        bool forceSync = true;
+    };
 }; // namespace Bess::Core::Canvas::ECS::Comps
+
+namespace Bess::Core::Canvas::ECS::PickingTags {
+    // Input port controls encode (kInputControlBase + portIdx) in PickingId::info.
+    constexpr uint32_t kInputControlBase = 0x10000u;
+    // Left-edge attach ring on a PortProbe entity.
+    constexpr uint32_t kProbeAnchorInfo = 1u;
+} // namespace Bess::Core::Canvas::ECS::PickingTags
 
 namespace Bess::Core::Canvas::ECS::Comps {
 
@@ -376,5 +405,11 @@ namespace Bess::Core::Canvas::ECS::Comps {
     REFLECT_BYTES_EMPTY(MouseEvents)
 
     REFLECT_BYTES(Dragable, justlikethat)
+
+    REFLECT_BYTES(PortProbe, probedPortId)
+
+    REFLECT_BYTES_EMPTY(PortProbeHistory)
+
+    REFLECT_BYTES_EMPTY(EntityUI)
 
 } // namespace Bess::Core::Canvas::ECS::Comps

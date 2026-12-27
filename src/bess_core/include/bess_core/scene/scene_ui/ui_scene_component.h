@@ -80,6 +80,7 @@ namespace Bess::Canvas::UI {
     class BESS_API UISceneComponent : public SceneComponent {
       public:
         UISceneComponent();
+        ~UISceneComponent() override;
 
         typedef std::function<bool(const SceneDrawContext &ctx)> IsHiddenCb;
 
@@ -147,6 +148,7 @@ namespace Bess::Canvas::UI {
             Core::Renderer::RenderTransformMode::Camera;
         bool m_hidden = false;
         IsHiddenCb m_isHiddenCb = nullptr;
+        std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
     };
 
     void applyCompConfig(const std::shared_ptr<UISceneComponent> &component,

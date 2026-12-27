@@ -1,6 +1,7 @@
 #include "pages/main_page/main_page.h"
 #include "bess_core/asset_manager/asset_manager.h"
 #include "bess_core/g_app_context.h"
+#include "bess_core/scene_v2/scene_ui_system.h"
 #include "bess_core/project_session/project_session.h"
 #include "bess_core/scene/scene_ser_reg.h"
 #include "bess_core/scene/widgets/scene_widgets.h"
@@ -190,6 +191,14 @@ namespace Bess::Pages {
 
     void MainPage::handleKeyboardShortcuts() {
         auto &appCtx = GAppContext::getInstance();
+        if (auto sess = appCtx.getSubSystem<ProjectSession>()) {
+            if (auto activeV2 = sess->scenesV2().getActiveScene()) {
+                if (auto *uiSys = activeV2->getUISystem();
+                    uiSys && uiSys->hasFocusedWidget()) {
+                    return;
+                }
+            }
+        }
         const auto actionSubSystem =
             appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>();
         const auto inpSystem = appCtx.getSubSystem<Bess::InputSubSystem>();

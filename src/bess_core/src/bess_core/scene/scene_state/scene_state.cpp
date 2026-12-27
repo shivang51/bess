@@ -90,14 +90,15 @@ namespace Bess::Canvas {
         m_freeRuntimeIds.clear();
         m_selectedComponents.clear();
         m_focusedUIComponent = UUID::null;
+        m_nextRuntimeId = 1;
         if (m_uiNodeRegistry) {
             m_uiNodeRegistry->clear();
         } else {
             m_uiNodeRegistry = std::make_shared<UI::UINodeRegistry>();
         }
 
-        // 0 will be used by widgets
-        m_runtimeIdMap[0] = UUID::null;
+        // Base slot is reserved (0 is used by widgets when base is 0).
+        m_runtimeIdMap[m_runtimeIdBase] = UUID::null;
     }
 
     std::shared_ptr<SceneComponent>
@@ -339,7 +340,7 @@ namespace Bess::Canvas {
             BESS_ASSERT(runtimeIdToUuid(runtimeId) == UUID::null,
                         "Reusing runtimeId that is still mapped");
         } else {
-            runtimeId = static_cast<uint32_t>(m_runtimeIdMap.size());
+            runtimeId = m_runtimeIdBase + m_nextRuntimeId++;
         }
 
         component->setRuntimeId(runtimeId);
@@ -348,10 +349,16 @@ namespace Bess::Canvas {
 
     std::shared_ptr<SceneComponent>
     SceneState::getComponentByPickingId(const PickingId &id) const {
-        if (!id.isValid())
+        if (!id.isValid()) {
             return nullptr;
+        }
 
-        return getComponentByUuidSP(runtimeIdToUuid(id.runtimeId));
+        const auto itr = m_runtimeIdMap.find(id.runtimeId);
+        if (itr == m_runtimeIdMap.end() || itr->second == UUID::null) {
+            return nullptr;
+        }
+
+        return getComponentByUuidSP(itr->second);
     }
 
     std::vector<UUID> SceneState::removeComponent(const UUID &uuid,

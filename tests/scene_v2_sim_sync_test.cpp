@@ -1,14 +1,24 @@
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
 #include "bess_core/project_session/project_transaction_v2.h"
+#include "bess_core/scene/scene_ui/controls/label_comp.h"
+#include "bess_core/scene/scene_ui/controls/scalar_input_comp.h"
+#include "bess_core/scene/scene_ui/controls/toggle_btn_comp.h"
+#include "bess_core/scene/scene_ui/ui_view.h"
 #include "bess_core/scene_v2/components_scene.h"
 #include "bess_core/scene_v2/connection_ops.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/entt_systems.h"
+#include "bess_core/scene_v2/node_ui_registry.h"
+#include "bess_core/scene_v2/scene_ui_system.h"
+#include "bess_core/style/bess_theme.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
+#include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
+#include "common/events.h"
 #include "dig_sim_driver.h"
 #include "event_dispatcher.h"
+#include "math_sim_driver.h"
 #include "simulation_engine.h"
 
 #include <gtest/gtest.h>
@@ -1476,4 +1486,575 @@ TEST_F(SceneV2SimSyncTest, ProjectTxV2ScopedTxnComposesNestedActionsIntoSingleUn
     EXPECT_NE(state.findEntity(gateBId), entt::entity{entt::null});
     EXPECT_NE(state.findEntity(wireId), entt::entity{entt::null});
     EXPECT_NE(state.findEntity(jointId), entt::entity{entt::null});
+}
+
+TEST_F(SceneV2SimSyncTest, SimInputActionsToggleAndSetStateSyncToPortCache) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    using Bess::SimEngine::Drivers::Math::MathCompDef;
+    using Bess::SimEngine::Drivers::Math::MathCompSimData;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto &sim = session->sim();
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+
+    ActionSys::ActionExecCtx baseCtx;
+    baseCtx.projCtx.projSession = session;
+    baseCtx.sceneCtx.state = &state;
+    baseCtx.sceneCtx.sceneId = scene->getSceneId();
+
+    auto digInputDef = makeDigitalDef("DigIn", 0, 2);
+    digInputDef->setBehaviorType(ComponentBehaviorType::input);
+
+    auto normalGateDef = makeDigitalDef("AndGate", 2, 1);
+
+    auto scalarInputDef = std::make_shared<MathCompDef>();
+    scalarInputDef->setName("ScalarIn");
+    scalarInputDef->setBehaviorType(ComponentBehaviorType::input);
+    scalarInputDef->setInputPortDescriptor({
+        .direction = PortDirection::input,
+        .signalKind = SignalKind::scalar,
+        .quantityKind = QuantityKind::dimensionless,
+        .count = 0,
+        .isResizeable = false,
+    });
+    scalarInputDef->setOutputPortDescriptor({
+        .direction = PortDirection::output,
+        .signalKind = SignalKind::scalar,
+        .quantityKind = QuantityKind::dimensionless,
+        .count = 1,
+        .isResizeable = false,
+    });
+    scalarInputDef->setSimFn(
+        [](const std::shared_ptr<MathCompSimData> &data) { return data; });
+
+    const UUID digInId =
+        actions
+            .executeAction(ActionSys::Actions::AddCompAction::Name,
+                           baseCtx,
+                           ActionSys::Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = digInputDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID normalGateId =
+        actions
+            .executeAction(ActionSys::Actions::AddCompAction::Name,
+                           baseCtx,
+                           ActionSys::Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(150.f, 0.f, 0.f),
+                               .compDef = normalGateDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID scalarInId =
+        actions
+            .executeAction(ActionSys::Actions::AddCompAction::Name,
+                           baseCtx,
+                           ActionSys::Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 120.f, 0.f),
+                               .compDef = scalarInputDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(digInId, UUID::null);
+    ASSERT_NE(normalGateId, UUID::null);
+    ASSERT_NE(scalarInId, UUID::null);
+
+    auto findOutputPortEnt = [&](const UUID &compId, int idx) -> entt::entity {
+        const entt::entity parentEnt = state.findEntity(compId);
+        if (parentEnt == entt::null) {
+            return entt::null;
+        }
+        const auto *children = reg.try_get<ECS::Comps::Children>(parentEnt);
+        if (!children) {
+            return entt::null;
+        }
+        for (const UUID &childId : children->children) {
+            const entt::entity childEnt = state.findEntity(childId);
+            if (childEnt == entt::null) {
+                continue;
+            }
+            if (const auto *port = reg.try_get<ECS::Comps::Port>(childEnt);
+                port && port->dir == PortDirection::output &&
+                port->idx == idx) {
+                return childEnt;
+            }
+        }
+        return entt::null;
+    };
+
+    const entt::entity port0Ent = findOutputPortEnt(digInId, 0);
+    const entt::entity port1Ent = findOutputPortEnt(digInId, 1);
+    const entt::entity scalarPortEnt = findOutputPortEnt(scalarInId, 0);
+    ASSERT_NE(port0Ent, entt::entity{entt::null});
+    ASSERT_NE(port1Ent, entt::entity{entt::null});
+    ASSERT_NE(scalarPortEnt, entt::entity{entt::null});
+
+    // Non-input gates and out-of-range port indices should be rejected.
+    ActionSys::ActionExecCtx nonInputCtx = baseCtx;
+    nonInputCtx.withPayload(
+        ActionSys::Actions::ToggleInputPayload{normalGateId, 0});
+    EXPECT_FALSE(actions.canExecute("sim.toggle_input", nonInputCtx));
+
+    ActionSys::ActionExecCtx oobCtx = baseCtx;
+    oobCtx.withPayload(ActionSys::Actions::ToggleInputPayload{digInId, 5});
+    EXPECT_FALSE(actions.canExecute("sim.toggle_input", oobCtx));
+
+    ECS::Systems::SimSyncSystem syncSys;
+    EXPECT_TRUE(syncSys.sync(reg, sim, &state));
+    EXPECT_EQ(reg.get<ECS::Comps::PortStateCache>(port0Ent).state.getLogicState(),
+              LogicState::low);
+    EXPECT_EQ(reg.get<ECS::Comps::PortStateCache>(port1Ent).state.getLogicState(),
+              LogicState::low);
+
+    // Toggle port 1 independently of port 0.
+    const auto toggleRes = actions.executeAction(
+        "sim.toggle_input",
+        baseCtx,
+        ActionSys::Actions::ToggleInputPayload{digInId, 1});
+    ASSERT_TRUE(static_cast<bool>(toggleRes));
+    EXPECT_TRUE(syncSys.sync(reg, sim, &state));
+    EXPECT_EQ(reg.get<ECS::Comps::PortStateCache>(port0Ent).state.getLogicState(),
+              LogicState::low);
+    EXPECT_EQ(reg.get<ECS::Comps::PortStateCache>(port1Ent).state.getLogicState(),
+              LogicState::high);
+
+    // Set an explicit scalar value on the math input component.
+    const auto setRes = actions.executeAction(
+        "sim.set_input_state",
+        baseCtx,
+        ActionSys::Actions::SetInputStatePayload{
+            .entityId = scalarInId,
+            .portIdx = 0,
+            .state = PortState::scalar(3.5),
+        });
+    ASSERT_TRUE(static_cast<bool>(setRes));
+    EXPECT_TRUE(syncSys.sync(reg, sim, &state));
+    EXPECT_DOUBLE_EQ(
+        reg.get<ECS::Comps::PortStateCache>(scalarPortEnt).state.scalarValue,
+        3.5);
+}
+
+TEST_F(SceneV2SimSyncTest, PortProbeActionsAttachHistoryAndUndoRedo) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto &sim = session->sim();
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+
+    ActionSys::ActionExecCtx baseCtx;
+    baseCtx.projCtx.projSession = session;
+    baseCtx.sceneCtx.state = &state;
+    baseCtx.sceneCtx.sceneId = scene->getSceneId();
+
+    auto digInputDef = makeDigitalDef("ProbeSrc", 0, 1);
+    digInputDef->setBehaviorType(ComponentBehaviorType::input);
+
+    const UUID inputId =
+        actions
+            .executeAction(ActionSys::Actions::AddCompAction::Name,
+                           baseCtx,
+                           ActionSys::Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = digInputDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(inputId, UUID::null);
+
+    UUID outPortId = UUID::null;
+    const auto &children =
+        reg.get<ECS::Comps::Children>(state.findEntity(inputId)).children;
+    for (const UUID &childId : children) {
+        const entt::entity ent = state.findEntity(childId);
+        if (ent != entt::null && reg.all_of<ECS::Comps::Port>(ent)) {
+            outPortId = childId;
+            break;
+        }
+    }
+    ASSERT_NE(outPortId, UUID::null);
+
+    ECS::Systems::SimSyncSystem syncSys;
+    EXPECT_TRUE(syncSys.sync(reg, sim, &state));
+
+    const UUID probeId =
+        actions
+            .executeAction("scene.add_probe",
+                           baseCtx,
+                           ActionSys::Actions::AddProbePayload{
+                               .pos = glm::vec3(120.f, 20.f, 0.f),
+                               .name = "OutProbe",
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(probeId, UUID::null);
+    const entt::entity probeEnt = state.findEntity(probeId);
+    ASSERT_NE(probeEnt, entt::entity{entt::null});
+    EXPECT_EQ(reg.get<ECS::Comps::PortProbe>(probeEnt).probedPortId,
+              UUID::null);
+
+    ASSERT_TRUE(static_cast<bool>(actions.executeAction(
+        "scene.attach_probe",
+        baseCtx,
+        ActionSys::Actions::AttachProbePayload{probeId, outPortId})));
+    EXPECT_EQ(reg.get<ECS::Comps::PortProbe>(probeEnt).probedPortId, outPortId);
+
+    // Initial sample should be seeded immediately even before the sim ticks.
+    const auto &hist = reg.get<ECS::Comps::PortProbeHistory>(probeEnt);
+    ASSERT_EQ(hist.samples.size(), 1u);
+    EXPECT_EQ(hist.samples.back().state.getLogicState(), LogicState::low);
+
+    // Toggling the input appends transitions to the probe history on sync.
+    ASSERT_TRUE(static_cast<bool>(actions.executeAction(
+        "sim.toggle_input",
+        baseCtx,
+        ActionSys::Actions::ToggleInputPayload{inputId, 0})));
+    EXPECT_TRUE(syncSys.sync(reg, sim, &state));
+    ASSERT_EQ(hist.samples.size(), 2u);
+    EXPECT_EQ(hist.samples.back().state.getLogicState(), LogicState::high);
+
+    ASSERT_TRUE(static_cast<bool>(actions.executeAction(
+        "sim.toggle_input",
+        baseCtx,
+        ActionSys::Actions::ToggleInputPayload{inputId, 0})));
+    EXPECT_TRUE(syncSys.sync(reg, sim, &state));
+    ASSERT_EQ(hist.samples.size(), 3u);
+    EXPECT_EQ(hist.samples.back().state.getLogicState(), LogicState::low);
+
+    // Undo detaches, second undo removes the probe; redo restores both.
+    txn->undo();
+    EXPECT_EQ(reg.get<ECS::Comps::PortProbe>(probeEnt).probedPortId,
+              UUID::null);
+
+    txn->undo();
+    EXPECT_EQ(state.findEntity(probeId), entt::entity{entt::null});
+
+    txn->redo();
+    const entt::entity restoredProbe = state.findEntity(probeId);
+    ASSERT_NE(restoredProbe, entt::entity{entt::null});
+    EXPECT_EQ(reg.get<ECS::Comps::PortProbe>(restoredProbe).probedPortId,
+              UUID::null);
+
+    txn->redo();
+    EXPECT_EQ(reg.get<ECS::Comps::PortProbe>(restoredProbe).probedPortId,
+              outPortId);
+}
+
+TEST_F(SceneV2SimSyncTest,
+       DeletingProbedGateDetachesSurvivingProbeAndUndoRestores) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+
+    ActionSys::ActionExecCtx baseCtx;
+    baseCtx.projCtx.projSession = session;
+    baseCtx.sceneCtx.state = &state;
+    baseCtx.sceneCtx.sceneId = scene->getSceneId();
+
+    auto gateDef = makeDigitalDef("WatchedGate", 1, 1);
+    const UUID gateId =
+        actions
+            .executeAction(ActionSys::Actions::AddCompAction::Name,
+                           baseCtx,
+                           ActionSys::Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = gateDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(gateId, UUID::null);
+
+    UUID watchedPortId = UUID::null;
+    const auto &children =
+        reg.get<ECS::Comps::Children>(state.findEntity(gateId)).children;
+    for (const UUID &childId : children) {
+        const entt::entity ent = state.findEntity(childId);
+        if (ent != entt::null && reg.all_of<ECS::Comps::Port>(ent)) {
+            watchedPortId = childId;
+            break;
+        }
+    }
+    ASSERT_NE(watchedPortId, UUID::null);
+
+    const UUID probeId =
+        actions
+            .executeAction("scene.add_probe",
+                           baseCtx,
+                           ActionSys::Actions::AddProbePayload{
+                               .pos = glm::vec3(140.f, 0.f, 0.f),
+                               .name = "SurvivingProbe",
+                               .probedPortId = watchedPortId,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(probeId, UUID::null);
+    const entt::entity probeEnt = state.findEntity(probeId);
+    ASSERT_EQ(reg.get<ECS::Comps::PortProbe>(probeEnt).probedPortId,
+              watchedPortId);
+
+    // Delete only the gate; the surviving probe should detach cleanly.
+    reg.emplace_or_replace<ECS::Comps::Selected>(state.findEntity(gateId));
+    ASSERT_TRUE(static_cast<bool>(actions.executeAction("scene.del_sel", baseCtx)));
+    EXPECT_EQ(state.findEntity(gateId), entt::entity{entt::null});
+    ASSERT_NE(state.findEntity(probeId), entt::entity{entt::null});
+    EXPECT_EQ(reg.get<ECS::Comps::PortProbe>(probeEnt).probedPortId,
+              UUID::null);
+
+    // Undo restores the gate and re-attaches the probe.
+    txn->undo();
+    EXPECT_NE(state.findEntity(gateId), entt::entity{entt::null});
+    EXPECT_EQ(reg.get<ECS::Comps::PortProbe>(probeEnt).probedPortId,
+              watchedPortId);
+}
+
+TEST_F(SceneV2SimSyncTest,
+       SceneUISystemMountsInputControlsSyncsAndCleansUpOnDelete) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace UI = Bess::Canvas::UI;
+    using Bess::SimEngine::Drivers::Math::MathCompDef;
+    using Bess::SimEngine::Drivers::Math::MathCompSimData;
+
+    auto &app = Bess::GAppContext::getInstance();
+    const bool hadActions = app.hasSubSystem<ActionSys::ActionSubSystem>();
+    auto actions = hadActions
+                       ? app.getSubSystem<ActionSys::ActionSubSystem>()
+                       : app.addSubSystem<ActionSys::ActionSubSystem>();
+    if (!hadActions) {
+        actions->onInit();
+    }
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto &sim = session->sim();
+    auto *uiSys = scene->getUISystem();
+    ASSERT_NE(uiSys, nullptr);
+
+    ActionSys::ActionExecCtx baseCtx;
+    baseCtx.projCtx.projSession = session;
+    baseCtx.sceneCtx.state = &state;
+    baseCtx.sceneCtx.sceneId = scene->getSceneId();
+
+    auto digInputDef = makeDigitalDef("UIDigIn", 0, 1);
+    digInputDef->setBehaviorType(ComponentBehaviorType::input);
+
+    auto scalarInputDef = std::make_shared<MathCompDef>();
+    scalarInputDef->setName("UIScalarIn");
+    scalarInputDef->setBehaviorType(ComponentBehaviorType::input);
+    scalarInputDef->setInputPortDescriptor({
+        .direction = PortDirection::input,
+        .signalKind = SignalKind::scalar,
+        .quantityKind = QuantityKind::dimensionless,
+        .count = 0,
+        .isResizeable = false,
+    });
+    scalarInputDef->setOutputPortDescriptor({
+        .direction = PortDirection::output,
+        .signalKind = SignalKind::scalar,
+        .quantityKind = QuantityKind::dimensionless,
+        .count = 1,
+        .isResizeable = false,
+    });
+    scalarInputDef->setSimFn(
+        [](const std::shared_ptr<MathCompSimData> &data) { return data; });
+
+    const UUID digId =
+        actions
+            ->executeAction(ActionSys::Actions::AddCompAction::Name,
+                            baseCtx,
+                            ActionSys::Actions::AddCompAction::UserData{
+                                .pos = glm::vec3(0.f, 0.f, 0.f),
+                                .compDef = digInputDef,
+                            })
+            .valueOr(UUID::null);
+    const UUID scalarId =
+        actions
+            ->executeAction(ActionSys::Actions::AddCompAction::Name,
+                            baseCtx,
+                            ActionSys::Actions::AddCompAction::UserData{
+                                .pos = glm::vec3(0.f, 120.f, 0.f),
+                                .compDef = scalarInputDef,
+                            })
+            .valueOr(UUID::null);
+    ASSERT_NE(digId, UUID::null);
+    ASSERT_NE(scalarId, UUID::null);
+
+    ECS::Systems::SimSyncSystem syncSys;
+    syncSys.sync(reg, sim, &state);
+    uiSys->syncEntities(
+        state, scene->getSceneId(), syncSys.getLastSyncedRevision());
+
+    const entt::entity digEnt = state.findEntity(digId);
+    const entt::entity scalarEnt = state.findEntity(scalarId);
+    ASSERT_TRUE(reg.all_of<ECS::Comps::EntityUI>(digEnt));
+    ASSERT_TRUE(reg.all_of<ECS::Comps::EntityUI>(scalarEnt));
+
+    const auto &digUI = reg.get<ECS::Comps::EntityUI>(digEnt);
+    const auto &scalarUI = reg.get<ECS::Comps::EntityUI>(scalarEnt);
+    EXPECT_EQ(digUI.providerId, "core.sim_input");
+    EXPECT_EQ(scalarUI.providerId, "core.sim_input");
+
+    auto &hostState = uiSys->getUIHostState();
+    auto *digRoot = hostState.getComponentByUuid(digUI.rootWidgetId);
+    auto *scalarRoot = hostState.getComponentByUuid(scalarUI.rootWidgetId);
+    ASSERT_NE(digRoot, nullptr);
+    ASSERT_NE(scalarRoot, nullptr);
+
+    // Hosted widgets must stay in the disjoint runtime ID range.
+    EXPECT_GE(digRoot->getRuntimeId(),
+              Bess::Core::Canvas::SceneUISystem::kUIRuntimeIdBase);
+    EXPECT_TRUE(uiSys->isUIPickingId({digRoot->getRuntimeId(), 0}));
+    EXPECT_FALSE(
+        uiSys->isUIPickingId({static_cast<uint32_t>(digEnt), 0}));
+
+    // Find the mounted ToggleBtnComp and trigger its callback like a click.
+    ASSERT_FALSE(digRoot->getChildComponents().empty());
+    auto *digRow =
+        hostState.getComponentByUuid(*digRoot->getChildComponents().begin());
+    ASSERT_NE(digRow, nullptr);
+    ASSERT_FALSE(digRow->getChildComponents().empty());
+    auto *toggle = dynamic_cast<UI::ToggleBtnComp *>(
+        hostState.getComponentByUuid(*digRow->getChildComponents().begin()));
+    ASSERT_NE(toggle, nullptr);
+    EXPECT_FALSE(toggle->getToggled());
+
+    const bool clickHandled = toggle->onMouseButton({
+        .mousePos = {0.f, 0.f},
+        .button = Bess::Canvas::Events::MouseButton::left,
+        .action = Bess::Canvas::Events::MouseClickAction::press,
+        .details = 1,
+        .sceneState = &hostState,
+    });
+    EXPECT_TRUE(clickHandled);
+    EXPECT_TRUE(toggle->getToggled());
+
+    // SimEngine should now hold HIGH, and syncing keeps the toggle in sync.
+    const UUID digSimId = reg.get<ECS::Comps::SimEngineHandle>(digEnt).simId;
+    EXPECT_EQ(sim.getPortState({digSimId, PortDirection::output,
+                                SignalKind::digital, 0})
+                  .getLogicState(),
+              LogicState::high);
+
+    // Find the mounted ScalarInputComp and verify focused edits aren't clobbered.
+    ASSERT_FALSE(scalarRoot->getChildComponents().empty());
+    auto *scalarRow =
+        hostState.getComponentByUuid(*scalarRoot->getChildComponents().begin());
+    ASSERT_NE(scalarRow, nullptr);
+    auto *scalarInput = dynamic_cast<UI::ScalarInputComp *>(
+        hostState.getComponentByUuid(*scalarRow->getChildComponents().begin()));
+    ASSERT_NE(scalarInput, nullptr);
+
+    const UUID scalarSimId =
+        reg.get<ECS::Comps::SimEngineHandle>(scalarEnt).simId;
+    sim.setOutputPortState(scalarSimId, 0, PortState::scalar(4.25));
+    syncSys.sync(reg, sim, &state);
+    uiSys->syncEntities(
+        state, scene->getSceneId(), syncSys.getLastSyncedRevision());
+    EXPECT_DOUBLE_EQ(scalarInput->getValue(), 4.25);
+
+    // Deleting the entity must tear down its mounted UI widgets, and Undo
+    // should remount cleanly on the next sync.
+    const UUID oldDigRootId = digUI.rootWidgetId;
+    reg.emplace_or_replace<ECS::Comps::Selected>(digEnt);
+    ASSERT_TRUE(
+        static_cast<bool>(actions->executeAction("scene.del_sel", baseCtx)));
+    EXPECT_FALSE(hostState.isComponentValid(oldDigRootId));
+
+    txn->undo();
+    const entt::entity restoredDig = state.findEntity(digId);
+    ASSERT_NE(restoredDig, entt::entity{entt::null});
+    EXPECT_FALSE(reg.all_of<ECS::Comps::EntityUI>(restoredDig));
+    uiSys->syncEntities(
+        state, scene->getSceneId(), syncSys.getLastSyncedRevision());
+    EXPECT_TRUE(reg.all_of<ECS::Comps::EntityUI>(restoredDig));
+
+    if (!hadActions) {
+        actions->onDestroy();
+        app.removeSubSystem<ActionSys::ActionSubSystem>();
+    }
+}
+
+TEST_F(SceneV2SimSyncTest, NodeUIRegistryPluginPriorityOverrideAndUnload) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace UI = Bess::Canvas::UI;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto *uiSys = scene->getUISystem();
+    ASSERT_NE(uiSys, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+
+    ActionSys::ActionExecCtx baseCtx;
+    baseCtx.projCtx.projSession = session;
+    baseCtx.sceneCtx.state = &state;
+    baseCtx.sceneCtx.sceneId = scene->getSceneId();
+
+    auto inputDef = makeDigitalDef("PluginTestInput", 0, 1);
+    inputDef->setBehaviorType(ComponentBehaviorType::input);
+    const UUID entId =
+        actions
+            .executeAction(ActionSys::Actions::AddCompAction::Name,
+                           baseCtx,
+                           ActionSys::Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = inputDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(entId, UUID::null);
+    const entt::entity ent = state.findEntity(entId);
+
+    // Built-in provider mounts first.
+    uiSys->syncEntities(state, scene->getSceneId(), 1);
+    ASSERT_TRUE(reg.all_of<ECS::Comps::EntityUI>(ent));
+    EXPECT_EQ(reg.get<ECS::Comps::EntityUI>(ent).providerId, "core.sim_input");
+    const UUID builtinRootId = reg.get<ECS::Comps::EntityUI>(ent).rootWidgetId;
+
+    // Register a higher-priority plugin provider for the same CompDef name.
+    auto &uiReg = Bess::Core::Canvas::NodeUIRegistry::instance();
+    ASSERT_TRUE(uiReg.registerForCompDefName(
+        "PluginTestInput",
+        [](const Bess::Core::Canvas::NodeUICtx &ctx) {
+            UI::View ui{*ctx.uiHostState};
+            return ui.label("CustomPluginWidget");
+        },
+        nullptr,
+        100));
+
+    uiSys->syncEntities(state, scene->getSceneId(), 2);
+    ASSERT_TRUE(reg.all_of<ECS::Comps::EntityUI>(ent));
+    EXPECT_EQ(reg.get<ECS::Comps::EntityUI>(ent).providerId,
+              "comp_def.PluginTestInput");
+    EXPECT_FALSE(uiSys->getUIHostState().isComponentValid(builtinRootId));
+    const UUID pluginRootId = reg.get<ECS::Comps::EntityUI>(ent).rootWidgetId;
+    auto *pluginLbl = dynamic_cast<UI::LabelComp *>(
+        uiSys->getUIHostState().getComponentByUuid(pluginRootId));
+    ASSERT_NE(pluginLbl, nullptr);
+    EXPECT_EQ(pluginLbl->getName(), "CustomPluginWidget");
+
+    // Unloading the plugin provider cleanly falls back to the built-in UI.
+    ASSERT_TRUE(uiReg.unregisterProvider("comp_def.PluginTestInput"));
+    uiSys->syncEntities(state, scene->getSceneId(), 3);
+    EXPECT_FALSE(uiSys->getUIHostState().isComponentValid(pluginRootId));
+    ASSERT_TRUE(reg.all_of<ECS::Comps::EntityUI>(ent));
+    EXPECT_EQ(reg.get<ECS::Comps::EntityUI>(ent).providerId, "core.sim_input");
+}
+
+TEST_F(SceneV2SimSyncTest, UISceneComponentDestructionSafeOnThemeChange) {
+    {
+        auto toggle = std::make_shared<Bess::Canvas::UI::ToggleBtnComp>();
+        EXPECT_NE(toggle, nullptr);
+    }
+
+    auto disp = Bess::GAppContext::getInstance()
+                    .getSubSystem<Bess::EventSystem::EventDispatcher>();
+    ASSERT_NE(disp, nullptr);
+    disp->dispatch(Bess::Events::ThemeChangeEvent{
+        .theme = Bess::Core::Style::BessTheme::defaultTheme(),
+    });
+    SUCCEED();
 }

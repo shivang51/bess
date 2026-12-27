@@ -93,6 +93,8 @@ set(Header_Files
 	"include/bess_core/scene_v2/scene_base.h"
 	"include/bess_core/scene_v2/components_scene.h"
 	"include/bess_core/scene_v2/connection_ops.h"
+	"include/bess_core/scene_v2/node_ui_registry.h"
+	"include/bess_core/scene_v2/scene_ui_system.h"
 	"include/bess_core/viewport_client/viewport_client.h"
 
 	"include/bess_core/asset_manager/asset_loader.h"
@@ -192,6 +194,8 @@ set(Source_Files
 	"src/bess_core/scene_v2/sim_sync_system.cpp"
 	"src/bess_core/scene_v2/wire_router.cpp"
 	"src/bess_core/scene_v2/connection_ops.cpp"
+	"src/bess_core/scene_v2/node_ui_registry.cpp"
+	"src/bess_core/scene_v2/scene_ui_system.cpp"
 	"src/bess_core/g_app_context.cpp"
 	
 	"src/bess_core/renderer/font.cpp"
