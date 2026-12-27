@@ -82,6 +82,135 @@ namespace Bess::Core::ActionSystem {
             }
 
             auto txnCtx = txn->begin(ctx.sceneCtx.sceneId);
+            auto &sim = sess->sim();
+
+            // Record and delete simulation connections/components for deleted
+            // SimEngineHandles so Undo restores exact UUIDs and wiring.
+            HashSet<UUID> deletedSimIds;
+            for (const auto &entId : toDelete) {
+                auto it = idMap.find(entId);
+                if (it == idMap.end() || !reg.valid(it->second)) {
+                    continue;
+                }
+                if (auto *handle =
+                        reg.try_get<Canvas::ECS::Comps::SimEngineHandle>(
+                            it->second);
+                    handle && handle->simId != UUID::null) {
+                    deletedSimIds.insert(handle->simId);
+                }
+            }
+
+            // Record outgoing connections once per unique edge before deleting
+            // components (which drops back-references in drivers).
+            struct EdgeKey {
+                UUID srcComp;
+                int srcIdx;
+                UUID dstComp;
+                int dstIdx;
+                bool operator==(const EdgeKey &other) const = default;
+            };
+            std::vector<EdgeKey> recordedEdges;
+            auto hasRecordedEdge = [&recordedEdges](const EdgeKey &key) {
+                return std::find(recordedEdges.begin(),
+                                 recordedEdges.end(),
+                                 key) != recordedEdges.end();
+            };
+
+            for (const auto &simId : deletedSimIds) {
+                const auto def = sim.getComponentDefinition(simId);
+                if (!def) {
+                    continue;
+                }
+
+                const auto inDesc = def->getInputPortDescriptor();
+                const auto outDesc = def->getOutputPortDescriptor();
+                const auto bundle = sim.getConnections(simId);
+
+                for (size_t inIdx = 0; inIdx < bundle.inputs.size(); ++inIdx) {
+                    for (const auto &[otherId, otherOutIdx] :
+                         bundle.inputs[inIdx]) {
+                        EdgeKey key{otherId, otherOutIdx, simId, (int)inIdx};
+                        if (hasRecordedEdge(key)) {
+                            continue;
+                        }
+                        const auto otherDef =
+                            sim.getComponentDefinition(otherId);
+                        if (!otherDef) {
+                            continue;
+                        }
+                        recordedEdges.push_back(key);
+                        txnCtx.recordSimOp(SimTxnOp{
+                            .type = SimOpType::deleteConnection,
+                                .src =
+                                    {
+                                        .componentId = otherId,
+                                        .direction = ::Bess::SimEngine::
+                                            PortDirection::output,
+                                        .signalKind =
+                                            otherDef->getOutputPortDescriptor()
+                                                .signalKind,
+                                        .index = otherOutIdx,
+                                    },
+                                .dst =
+                                    {
+                                        .componentId = simId,
+                                        .direction = ::Bess::SimEngine::
+                                            PortDirection::input,
+                                        .signalKind = inDesc.signalKind,
+                                        .index = (int)inIdx,
+                                    },
+                        });
+                    }
+                }
+
+                for (size_t outIdx = 0; outIdx < bundle.outputs.size();
+                     ++outIdx) {
+                    for (const auto &[otherId, otherInIdx] :
+                         bundle.outputs[outIdx]) {
+                        EdgeKey key{simId, (int)outIdx, otherId, otherInIdx};
+                        if (hasRecordedEdge(key)) {
+                            continue;
+                        }
+                        const auto otherDef =
+                            sim.getComponentDefinition(otherId);
+                        if (!otherDef) {
+                            continue;
+                        }
+                        recordedEdges.push_back(key);
+                        txnCtx.recordSimOp(SimTxnOp{
+                            .type = SimOpType::deleteConnection,
+                                .src =
+                                    {
+                                        .componentId = simId,
+                                        .direction = ::Bess::SimEngine::
+                                            PortDirection::output,
+                                        .signalKind = outDesc.signalKind,
+                                        .index = (int)outIdx,
+                                    },
+                                .dst =
+                                    {
+                                        .componentId = otherId,
+                                        .direction = ::Bess::SimEngine::
+                                            PortDirection::input,
+                                        .signalKind =
+                                            otherDef->getInputPortDescriptor()
+                                                .signalKind,
+                                        .index = otherInIdx,
+                                    },
+                        });
+                    }
+                }
+            }
+
+            for (const auto &simId : deletedSimIds) {
+                if (const auto def = sim.getComponentDefinition(simId)) {
+                    txnCtx.recordSimOp(SimTxnOp{
+                        .type = SimOpType::removeComp,
+                        .compId = simId,
+                        .def = def->clone(),
+                    });
+                }
+            }
 
             // Detach any deleted entity from surviving parents' Children sets.
             for (const auto &entId : toDelete) {
@@ -131,6 +260,8 @@ namespace Bess::Core::ActionSystem {
                     txnCtx, reg, ent, entId);
                 captureAndRemoveComp<Canvas::ECS::Comps::Port>(
                     txnCtx, reg, ent, entId);
+                captureAndRemoveComp<Canvas::ECS::Comps::PortStateCache>(
+                    txnCtx, reg, ent, entId);
                 captureAndRemoveComp<Canvas::ECS::Comps::NodePins>(
                     txnCtx, reg, ent, entId);
                 captureAndRemoveComp<Canvas::ECS::Comps::ImageNode>(
@@ -155,6 +286,10 @@ namespace Bess::Core::ActionSystem {
                 if (reg.orphan(ent)) {
                     reg.destroy(ent);
                 }
+            }
+
+            for (const auto &simId : deletedSimIds) {
+                sim.deleteComponent(simId);
             }
 
             txn->end(txnCtx);

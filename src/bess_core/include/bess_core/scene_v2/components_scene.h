@@ -2,6 +2,7 @@
 
 #include "bess_core/renderer/renderer_types.h"
 #include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/scene_v2/entt_systems.h"
 #include "common/bess_api.h"
 
 #include "bess_core/scene_v2/scene_base.h"
@@ -49,6 +50,7 @@ namespace Bess::Core::Canvas {
 
       private:
         HashMap<UUID, entt::entity> m_idEntityCache;
+        ECS::Systems::SimSyncSystem m_simSyncSystem;
         static uint32_t s_nodeShader;
         static uint32_t s_gridShader;
         bool m_loadShaders =

@@ -1,8 +1,99 @@
 #include "bess_core/project_session/project_transaction_v2.h"
 #include "bess_core/project_session/project_session.h"
 #include "bess_core/scene_v2/entt_components.h"
+#include "simulation_engine.h"
 
 namespace Bess {
+    namespace {
+        void rehydrateSimHandles(entt::registry &reg,
+                                 const SimEngine::SimulationEngine &sim) {
+            auto view = reg.view<Core::Canvas::ECS::Comps::SimEngineHandle>();
+            view.each(
+                [&sim](Core::Canvas::ECS::Comps::SimEngineHandle &handle) {
+                    if (handle.simId != UUID::null && !handle.def) {
+                        handle.def = sim.getComponentDefinition(handle.simId);
+                    }
+                });
+        }
+
+        void applySimOpRestore(SimEngine::SimulationEngine &sim,
+                               const SimTxnOp &op,
+                               bool isUndo) {
+            if (isUndo) {
+                if (op.type == SimOpType::removeComp &&
+                    op.compId != UUID::null && op.def) {
+                    if (!sim.addComponentWithId(op.compId, op.def, true)) {
+                        BESS_WARN(
+                            "ProjectTxV2: Failed to restore sim component {}",
+                            static_cast<uint64_t>(op.compId));
+                    }
+                }
+            } else {
+                if (op.type == SimOpType::addComp && op.compId != UUID::null &&
+                    op.def) {
+                    if (!sim.addComponentWithId(op.compId, op.def, true)) {
+                        BESS_WARN(
+                            "ProjectTxV2: Failed to re-add sim component {}",
+                            static_cast<uint64_t>(op.compId));
+                    }
+                }
+            }
+        }
+
+        void applySimOpConnect(SimEngine::SimulationEngine &sim,
+                               const SimTxnOp &op,
+                               bool isUndo) {
+            if (isUndo) {
+                if (op.type == SimOpType::deleteConnection &&
+                    op.src.isValid() && op.dst.isValid()) {
+                    sim.connectPorts(op.src, op.dst, true);
+                }
+            } else {
+                if (op.type == SimOpType::connectPorts && op.src.isValid() &&
+                    op.dst.isValid()) {
+                    sim.connectPorts(op.src, op.dst, true);
+                }
+            }
+        }
+
+        void applySimOpDisconnect(SimEngine::SimulationEngine &sim,
+                                  const SimTxnOp &op,
+                                  bool isUndo) {
+            if (isUndo) {
+                if (op.type == SimOpType::connectPorts && op.src.isValid() &&
+                    op.dst.isValid()) {
+                    sim.deleteConnection(op.src, op.dst);
+                }
+            } else {
+                if (op.type == SimOpType::deleteConnection &&
+                    op.src.isValid() && op.dst.isValid()) {
+                    sim.deleteConnection(op.src, op.dst);
+                }
+            }
+        }
+
+        void applySimOpDeleteComp(SimEngine::SimulationEngine &sim,
+                                  const SimTxnOp &op,
+                                  bool isUndo) {
+            if (isUndo) {
+                if (op.type == SimOpType::addComp && op.compId != UUID::null) {
+                    sim.deleteComponent(op.compId);
+                }
+            } else {
+                if (op.type == SimOpType::removeComp &&
+                    op.compId != UUID::null) {
+                    sim.deleteComponent(op.compId);
+                }
+            }
+        }
+    } // namespace
+
+    void TxnContext::recordSimOp(SimTxnOp op) {
+        if (op.type == SimOpType::none) {
+            return;
+        }
+        currentSimOps.push_back(std::move(op));
+    }
 
     void TxnContext::submitChange(TxnChange &change) {
         if (change.changeType == ChangeType::update) {
@@ -86,9 +177,11 @@ namespace Bess {
     }
 
     void ProjectTxV2::end(TxnContext &ctx) {
-        if (!ctx.currentChanges.empty()) {
+        if (!ctx.currentChanges.empty() || !ctx.currentSimOps.empty()) {
             clearRedo();
-            pushUndo({std::move(ctx.currentChanges), ctx.sceneId});
+            pushUndo({std::move(ctx.currentChanges),
+                      std::move(ctx.currentSimOps),
+                      ctx.sceneId});
         }
         ctx.end();
     }
@@ -103,6 +196,16 @@ namespace Bess {
         auto session =
             GAppContext::getInstance().getSubSystem<ProjectSession>().get();
         auto reg = getRegistry(snapshot.sceneId);
+        auto &sim = session->sim();
+
+        // Phase 1: restore simulation components before restoring connections
+        // or ECS entities that reference them.
+        for (const auto &op : std::views::reverse(snapshot.simOps)) {
+            applySimOpRestore(sim, op, true);
+        }
+        for (const auto &op : std::views::reverse(snapshot.simOps)) {
+            applySimOpConnect(sim, op, true);
+        }
 
         HashMap<UUID, entt::entity> idMap;
         auto resolveEntity = [&](const UUID &entityId,
@@ -176,6 +279,16 @@ namespace Bess {
             }
         }
 
+        // Phase 2: disconnect/delete simulation objects after ECS entities are
+        // removed, and rehydrate definition pointers for restored handles.
+        for (const auto &op : std::views::reverse(snapshot.simOps)) {
+            applySimOpDisconnect(sim, op, true);
+        }
+        for (const auto &op : std::views::reverse(snapshot.simOps)) {
+            applySimOpDeleteComp(sim, op, true);
+        }
+        rehydrateSimHandles(*reg, sim);
+
         pushRedo(std::move(snapshot));
     }
 
@@ -204,6 +317,16 @@ namespace Bess {
         auto session =
             GAppContext::getInstance().getSubSystem<ProjectSession>().get();
         auto reg = getRegistry(snapshot.sceneId);
+        auto &sim = session->sim();
+
+        // Phase 1: re-add simulation components and connections before ECS
+        // restores that reference them.
+        for (const auto &op : snapshot.simOps) {
+            applySimOpRestore(sim, op, false);
+        }
+        for (const auto &op : snapshot.simOps) {
+            applySimOpConnect(sim, op, false);
+        }
 
         HashMap<UUID, entt::entity> idMap;
         auto resolveEntity = [&](const UUID &entityId,
@@ -277,6 +400,16 @@ namespace Bess {
                 }
             }
         }
+
+        // Phase 2: remove simulation connections/components after ECS entities
+        // are removed, and rehydrate definition pointers for restored handles.
+        for (const auto &op : snapshot.simOps) {
+            applySimOpDisconnect(sim, op, false);
+        }
+        for (const auto &op : snapshot.simOps) {
+            applySimOpDeleteComp(sim, op, false);
+        }
+        rehydrateSimHandles(*reg, sim);
 
         pushUndo(std::move(snapshot));
     }

@@ -94,8 +94,25 @@ namespace Bess {
         }
     };
 
+    enum class SimOpType : uint8_t {
+        none = 0,
+        addComp,
+        removeComp,
+        connectPorts,
+        deleteConnection,
+    };
+
+    struct BESS_API SimTxnOp {
+        SimOpType type = SimOpType::none;
+        UUID compId = UUID::null;
+        std::shared_ptr<SimEngine::Drivers::CompDef> def = nullptr;
+        SimEngine::PortRef src = {};
+        SimEngine::PortRef dst = {};
+    };
+
     struct BESS_API TxnEntry {
         std::vector<TxnChange> changes;
+        std::vector<SimTxnOp> simOps;
         UUID sceneId = UUID::null;
     };
 
@@ -103,6 +120,7 @@ namespace Bess {
 
     struct BESS_API TxnContext {
         std::vector<TxnChange> currentChanges;
+        std::vector<SimTxnOp> currentSimOps;
         bool started = false;
         UUID sceneId = UUID::null;
 
@@ -144,6 +162,8 @@ namespace Bess {
 
         void submitChange(TxnChange &change);
 
+        void recordSimOp(SimTxnOp op);
+
       private:
         friend class ProjectTxV2;
 
@@ -151,12 +171,14 @@ namespace Bess {
             started = true;
             sceneId = scene;
             currentChanges.clear();
+            currentSimOps.clear();
         }
 
         void end() {
             started = false;
             sceneId = UUID::null;
             currentChanges.clear();
+            currentSimOps.clear();
         }
 
         entt::registry *getRegistry(ProjectSession *session, const UUID &scene);

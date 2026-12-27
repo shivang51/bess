@@ -125,6 +125,13 @@ namespace Bess::Core::Canvas::ECS::Comps {
         int idx = -1;
     };
 
+    // Runtime-only snapshot updated once per frame by SimSyncSystem so draw()
+    // reads live signal state with zero simulation locks.
+    struct PortStateCache {
+        PortState state = {};
+        uint64_t revision = 0;
+    };
+
     struct NodePins {
         std::vector<UUID> inputPins;
         std::vector<UUID> outputPins;
@@ -222,6 +229,8 @@ namespace Bess::Core::Canvas::ECS::Comps {
     REFLECT_BYTES(Children, children)
 
     REFLECT_BYTES(Port, dir, kind, simId, idx)
+
+    REFLECT_BYTES_EMPTY(PortStateCache)
 
     REFLECT_BYTES(NodePins, inputPins, outputPins)
 

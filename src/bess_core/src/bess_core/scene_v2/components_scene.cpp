@@ -25,6 +25,35 @@ namespace Bess::Core::Canvas {
             yOff += 20.f;
             return yOff;
         }
+
+        Renderer::Color
+        resolvePortColor(const ECS::Comps::PortStateCache *stateCache) {
+            if (!stateCache) {
+                return ViewportTheme::colors.stateLow;
+            }
+
+            const auto &portState = stateCache->state;
+            if (portState.signalKind == ::Bess::SimEngine::SignalKind::digital) {
+                switch (portState.getLogicState()) {
+                case ::Bess::SimEngine::LogicState::high:
+                    return ViewportTheme::colors.stateHigh;
+                case ::Bess::SimEngine::LogicState::low:
+                    return ViewportTheme::colors.stateLow;
+                case ::Bess::SimEngine::LogicState::high_z:
+                    return ViewportTheme::colors.stateHighZ;
+                case ::Bess::SimEngine::LogicState::unknown:
+                    return ViewportTheme::colors.stateUnknow;
+                }
+            }
+
+            if (portState.signalKind == ::Bess::SimEngine::SignalKind::scalar) {
+                return portState.scalarValue != 0.0
+                           ? ViewportTheme::colors.stateHigh
+                           : ViewportTheme::colors.stateLow;
+            }
+
+            return ViewportTheme::colors.stateLow;
+        }
     } // namespace
 
     void ComponentsScene::init() {
@@ -34,9 +63,11 @@ namespace Bess::Core::Canvas {
             m_sceneState = std::make_shared<ISceneState>();
             m_sceneState->init();
         }
+        m_simSyncSystem.reset();
     }
 
     void ComponentsScene::destroy() {
+        m_simSyncSystem.reset();
     }
 
     void ComponentsScene::update(TimeMs ts) {
@@ -44,6 +75,10 @@ namespace Bess::Core::Canvas {
 
     void ComponentsScene::draw(View2D &view) {
         loadShaders(view.renderer);
+
+        if (m_sceneState && view.simEngine) {
+            m_simSyncSystem.sync(m_sceneState->getRegistry(), *view.simEngine);
+        }
 
         view.beginFrame(ViewportTheme::colors.background);
 
@@ -155,7 +190,9 @@ namespace Bess::Core::Canvas {
         } else if (auto *port = reg.try_get<ECS::Comps::Port>(entity)) {
             const auto pickingId = PickingId{.runtimeId = (uint32_t)entity};
             const auto pos = transform.position + parentPos;
-            const auto color = ViewportTheme::colors.stateLow;
+            const auto *stateCache =
+                reg.try_get<ECS::Comps::PortStateCache>(entity);
+            const auto color = resolvePortColor(stateCache);
             const auto isConnected = false;
             const auto isLeftSlot =
                 port->dir == SimEngine::PortDirection::input;

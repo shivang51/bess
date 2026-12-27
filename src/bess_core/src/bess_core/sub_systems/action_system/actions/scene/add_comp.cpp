@@ -69,6 +69,13 @@ namespace Bess::Core::ActionSystem::Actions {
                 GAppContext::getInstance().getSubSystem<ProjectSession>();
             auto txn = sess->getSubSystem<::Bess::ProjectTxV2>();
             auto txnCtx = txn->begin(sceneId);
+            if (simEngineId != UUID::null) {
+                txnCtx.recordSimOp(SimTxnOp{
+                    .type = SimOpType::addComp,
+                    .compId = simEngineId,
+                    .def = compDef->clone(),
+                });
+            }
             std::vector<Staging> changes;
 
             auto ent = reg.create();

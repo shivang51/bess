@@ -159,98 +159,48 @@ namespace Bess::UI {
 
         auto &appCtx = Bess::GAppContext::getInstance();
 
-        auto &session = *appCtx.getSubSystem<ProjectSession>();
+        if (!def) {
+            BESS_WARN("Cannot create component with null definition");
+            return UUID::null;
+        }
 
-        auto activeScene = UI::UIMain::getTargetViewportScene();
-        auto &sceneState = activeScene->getState();
+        const auto actionSubSystem =
+            appCtx.getSubSystem<Bess::Core::ActionSystem::ActionSubSystem>();
+
+        if (!actionSubSystem) {
+            BESS_ERROR("ActionSubSystem not found");
+            return UUID::null;
+        }
+
+        auto targetPanel = UI::UIMain::getTargetSceneViewportPanel();
+        if (!targetPanel || !targetPanel->getAttachedSceneV2() ||
+            !targetPanel->getAttachedSceneV2()->getSceneState()) {
+            BESS_ERROR("Target Scene V2 viewport panel is not ready");
+            return UUID::null;
+        }
 
         auto pluginSvc = appCtx.getSubSystem<Bess::Svc::PluginService>();
-
-        // Try finding in plugins first, if not found the use default.
         if (pluginSvc && pluginSvc->hasSimSceneComp(def->getName())) {
-            auto simComp = pluginSvc->getSimSceneComp(def);
-
-            BESS_ASSERT(simComp, "PluginService returned invalid sim comp");
-
-            simComp->getTransform().position.x = pos.x;
-            simComp->getTransform().position.y = pos.y;
-            simComp->setCompDef(def->clone());
-            activeScene->addComponent(simComp);
-
-            std::vector<std::shared_ptr<Canvas::SceneComponent>> children;
-            for (const auto &childId : simComp->getInputSlots()) {
-                const auto &child =
-                    sceneState.getComponentByUuidSP<Canvas::SlotSceneComponent>(
-                        childId);
-                BESS_ASSERT(child, "Child component not found in scene state");
-                children.push_back(child);
-                sceneState.attachChild(simComp->getUuid(), childId, false);
-            }
-
-            for (const auto &childId : simComp->getOutputSlots()) {
-                const auto &child =
-                    sceneState.getComponentByUuidSP<Canvas::SlotSceneComponent>(
-                        childId);
-                BESS_ASSERT(child, "Child component not found in scene state");
-                children.push_back(child);
-                sceneState.attachChild(simComp->getUuid(), childId, false);
-            }
-
-            const auto result = session.trackAdd(
-                simComp, std::move(children), activeScene->getSceneId());
-            if (!result) {
-                BESS_ERROR("Could not track plugin component: {}",
-                           result.status.msg());
-                return UUID::null;
-            }
-
-            return simComp->getUuid();
-        } else {
-            const auto actionSubSystem =
-                GAppContext::getInstance()
-                    .getSubSystem<Bess::Core::ActionSystem::ActionSubSystem>();
-
-            if (!actionSubSystem) {
-                BESS_ERROR("ActionSubSystem not found");
-                return UUID::null;
-            }
-
-            auto targetPanel = UI::UIMain::getTargetSceneViewportPanel();
-
-            Core::ActionSystem::ActionExecCtx ctx;
-            ctx.sceneCtx.state =
-                targetPanel->getAttachedSceneV2()->getSceneState().get();
-            ctx.sceneCtx.sceneId =
-                targetPanel->getAttachedSceneV2()->getSceneId();
-
-            Core::ActionSystem::Actions::AddCompAction::UserData data{};
-            data.compDef = def->clone();
-            data.pos = glm::vec3(pos.x, pos.y, 0.f);
-
-            ctx.userData = &data;
-
-            actionSubSystem->executeAction(
-                Bess::Core::ActionSystem::Actions::AddCompAction::Name, ctx);
-
-            // auto components =
-            // Canvas::SimulationSceneComponent::createNew(def); auto sceneComp
-            // =
-            //     components.front()
-            //         ->template cast<Canvas::SimulationSceneComponent>();
-            // components.erase(components.begin());
-            // sceneComp->setCompDef(def->clone());
-            // sceneComp->getTransform().position.x = pos.x;
-            // sceneComp->getTransform().position.y = pos.y;
-            //
-            // const auto result = session.addComp(
-            //     sceneComp, std::move(components), activeScene->getSceneId());
-            // if (!result) {
-            //     BESS_ERROR("Could not add component: {}",
-            //     result.status.msg()); return UUID::null;
-            // }
-            //
-            // return sceneComp->getUuid();
+            BESS_INFO(
+                "Routing plugin component '{}' through Scene V2 AddCompAction "
+                "(custom plugin drawing is not yet migrated to V2)",
+                def->getName());
         }
+
+        Core::ActionSystem::ActionExecCtx ctx;
+        ctx.projCtx.projSession = appCtx.getSubSystem<ProjectSession>();
+        ctx.sceneCtx.state =
+            targetPanel->getAttachedSceneV2()->getSceneState().get();
+        ctx.sceneCtx.sceneId = targetPanel->getAttachedSceneV2()->getSceneId();
+
+        Core::ActionSystem::Actions::AddCompAction::UserData data{};
+        data.compDef = def->clone();
+        data.pos = glm::vec3(pos.x, pos.y, 0.f);
+
+        ctx.userData = &data;
+
+        actionSubSystem->executeAction(
+            Bess::Core::ActionSystem::Actions::AddCompAction::Name, ctx);
 
         return UUID::null;
     }
