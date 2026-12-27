@@ -4,48 +4,97 @@
 #include <utility>
 
 namespace Bess::Core::Canvas::ECS::Comps::_ {
-    typedef HashMap<std::type_index, uint32_t> TTypeIdMap;
-    typedef HashMap<uint32_t, TRemoveCompFn> TRemoveCompFnMap;
-    typedef HashMap<uint32_t, TAddCompFn> TAddCompFnMap;
-    typedef HashMap<uint32_t, TReadBytesFn> TReadBytesFnMap;
-    typedef HashMap<uint32_t, TWriteBytesFn> TWriteBytesFnMap;
-
     namespace {
-        TRemoveCompFnMap removeCompFnMap{};
-        TAddCompFnMap addCompFnMap{};
-        TReadBytesFnMap readBytesFnMap{};
-        TWriteBytesFnMap writeBytesFnMap{};
+        std::vector<ComponentMeta> metas{};
+        HashMap<std::type_index, uint32_t> typeIdMap{};
+        HashMap<std::string, uint32_t> nameToIdMap{};
     } // namespace
 
-    uint32_t getOrCreateTypeId(std::type_index typeIndex,
-                               TRemoveCompFn removeFn,
-                               TAddCompFn addFn,
-                               TReadBytesFn readFn,
-                               TWriteBytesFn writeFn) {
-        static uint32_t nextId = 1;
-        static TTypeIdMap typeIdMap;
-
-        auto [it, inserted] = typeIdMap.emplace(typeIndex, nextId);
-        if (inserted) {
-            removeCompFnMap[nextId] = std::move(removeFn);
-            addCompFnMap[nextId] = std::move(addFn);
-            readBytesFnMap[nextId] = std::move(readFn);
-            writeBytesFnMap[nextId] = std::move(writeFn);
-            nextId++;
+    uint32_t registerOrGetType(ComponentMeta meta) {
+        if (auto it = typeIdMap.find(meta.typeIndex); it != typeIdMap.end()) {
+            return it->second;
         }
-        return it->second;
+
+        const uint32_t id = static_cast<uint32_t>(metas.size()) + 1;
+        meta.id = id;
+        typeIdMap.emplace(meta.typeIndex, id);
+        if (!meta.name.empty()) {
+            nameToIdMap.emplace(meta.name, id);
+        }
+        metas.push_back(std::move(meta));
+        return id;
     }
 } // namespace Bess::Core::Canvas::ECS::Comps::_
 
 namespace Bess::Core::Canvas::ECS::Comps {
+    BESS_API void registerBuiltinComponents() {
+        static bool initialized = false;
+        if (initialized) {
+            return;
+        }
+        initialized = true;
+
+        registerComponent<Id>("core.Id", true);
+        registerComponent<Transform>("core.Transform", true);
+        registerComponent<Label>("core.Label", true);
+        registerComponent<Visibility>("core.Visibility", true);
+        registerComponent<Parent>("core.Parent", true);
+        registerComponent<Children>("core.Children", true);
+        registerComponent<Port>("core.Port", true);
+        registerComponent<PortStateCache>("core.PortStateCache", false);
+        registerComponent<NodePins>("core.NodePins", true);
+        registerComponent<ImageNode>("core.ImageNode", true);
+        registerComponent<SimEngineHandle>("core.SimEngineHandle", true);
+        registerComponent<EntityHovered>("core.EntityHovered", false);
+        registerComponent<ParentHovered>("core.ParentHovered", false);
+        registerComponent<Animations>("core.Animations", false);
+        registerComponent<Selected>("core.Selected", true);
+        registerComponent<MouseEvents>("core.MouseEvents", false);
+        registerComponent<Dragable>("core.Dragable", true);
+    }
+
+    BESS_API const ComponentMeta *getMetaByTId(uint32_t tid) {
+        if (tid == 0 || tid > _::metas.size()) {
+            return nullptr;
+        }
+        return &_::metas[tid - 1];
+    }
+
+    BESS_API const ComponentMeta *getMetaByName(const std::string &name) {
+        const auto it = _::nameToIdMap.find(name);
+        if (it == _::nameToIdMap.end()) {
+            return nullptr;
+        }
+        return getMetaByTId(it->second);
+    }
+
+    BESS_API const std::vector<ComponentMeta> &getAllComponentMetas() {
+        registerBuiltinComponents();
+        return _::metas;
+    }
+
+    BESS_API bool
+    hasCompByTId(uint32_t tid, const entt::registry &reg, entt::entity ent) {
+        if (const auto *meta = getMetaByTId(tid); meta && meta->hasFn) {
+            return meta->hasFn(reg, ent);
+        }
+        BESS_WARN("hasCompByTId: No meta found for type id: {}", tid);
+        return false;
+    }
+
+    BESS_API void *
+    getCompByTId(uint32_t tid, entt::registry &reg, entt::entity ent) {
+        if (const auto *meta = getMetaByTId(tid); meta && meta->getFn) {
+            return meta->getFn(reg, ent);
+        }
+        BESS_WARN("getCompByTId: No meta found for type id: {}", tid);
+        return nullptr;
+    }
+
     BESS_API bool
     removeCompByTId(uint32_t tid, entt::registry &reg, entt::entity ent) {
-        auto it = _::removeCompFnMap.find(tid);
-        if (it != _::removeCompFnMap.end()) {
-            auto &removeFn = it->second;
-            if (removeFn) {
-                return removeFn(reg, ent);
-            }
+        if (const auto *meta = getMetaByTId(tid); meta && meta->removeFn) {
+            return meta->removeFn(reg, ent);
         }
         BESS_WARN("removeCompByTId: No remove function found for type id: {}",
                   tid);
@@ -54,12 +103,8 @@ namespace Bess::Core::Canvas::ECS::Comps {
 
     BESS_API void *
     addCompByTId(uint32_t tid, entt::registry &reg, entt::entity ent) {
-        auto it = _::addCompFnMap.find(tid);
-        if (it != _::addCompFnMap.end()) {
-            auto &addFn = it->second;
-            if (addFn) {
-                return addFn(reg, ent);
-            }
+        if (const auto *meta = getMetaByTId(tid); meta && meta->addFn) {
+            return meta->addFn(reg, ent);
         }
         BESS_WARN("addCompByTId: No add function found for type id: {}", tid);
         return nullptr;
@@ -67,13 +112,9 @@ namespace Bess::Core::Canvas::ECS::Comps {
 
     BESS_API void
     readBytesByTid(uint32_t tid, Utils::Buffer &buf, void *valPtr) {
-        auto it = _::readBytesFnMap.find(tid);
-        if (it != _::readBytesFnMap.end()) {
-            auto &readFn = it->second;
-            if (readFn) {
-                readFn(buf, valPtr);
-                return;
-            }
+        if (const auto *meta = getMetaByTId(tid); meta && meta->readBytesFn) {
+            meta->readBytesFn(buf, valPtr);
+            return;
         }
         BESS_WARN("readBytesByTid: No read function found for type id: {}",
                   tid);
@@ -81,13 +122,9 @@ namespace Bess::Core::Canvas::ECS::Comps {
 
     BESS_API void
     writeBytesByTid(uint32_t tid, Utils::Buffer &buf, void *valPtr) {
-        auto it = _::writeBytesFnMap.find(tid);
-        if (it != _::writeBytesFnMap.end()) {
-            auto &writeFn = it->second;
-            if (writeFn) {
-                writeFn(buf, valPtr);
-                return;
-            }
+        if (const auto *meta = getMetaByTId(tid); meta && meta->writeBytesFn) {
+            meta->writeBytesFn(buf, valPtr);
+            return;
         }
         BESS_WARN("writeBytesByTid: No write function found for type id: {}",
                   tid);

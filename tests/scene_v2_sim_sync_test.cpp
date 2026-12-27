@@ -4,6 +4,7 @@
 #include "bess_core/scene_v2/components_scene.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/entt_systems.h"
+#include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "dig_sim_driver.h"
 #include "event_dispatcher.h"
 #include "simulation_engine.h"
@@ -266,4 +267,105 @@ TEST_F(SceneV2SimSyncTest, PortCountChangeQueueDrainsSafely) {
     drained.clear();
     syncSys.drainPortCountChanges(drained);
     EXPECT_TRUE(drained.empty());
+}
+
+namespace {
+    struct TestCustomMetaComp {
+        int value = 0;
+    };
+} // namespace
+
+namespace Bess::Core::Utils {
+    REFLECT_BYTES(TestCustomMetaComp, value)
+}
+
+TEST_F(SceneV2SimSyncTest, SceneStateEntityIndexTracksLifecycleAndUndoRedo) {
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+
+    const entt::entity ent = reg.create();
+    const UUID id = reg.emplace<ECS::Comps::Id>(ent).id;
+    EXPECT_EQ(state.findEntity(id), ent);
+    EXPECT_EQ(state.getEntityIndex().size(), 1u);
+
+    // Rewriting Id bytes in-place + reindexEntity replaces old key cleanly.
+    const UUID replacement{};
+    reg.get<ECS::Comps::Id>(ent).id = replacement;
+    state.reindexEntity(ent);
+    EXPECT_EQ(state.findEntity(id), entt::entity{entt::null});
+    EXPECT_EQ(state.findEntity(replacement), ent);
+    EXPECT_EQ(state.getEntityIndex().size(), 1u);
+
+    // Destroy clears index automatically.
+    reg.destroy(ent);
+    EXPECT_EQ(state.findEntity(replacement), entt::entity{entt::null});
+    EXPECT_TRUE(state.getEntityIndex().empty());
+
+    // Undo/redo of remove preserves exact index entry with zero temp UUID leaks.
+    const entt::entity ent2 = reg.create();
+    const UUID id2 = reg.emplace<ECS::Comps::Id>(ent2).id;
+    EXPECT_EQ(state.findEntity(id2), ent2);
+
+    auto ctx = txn->begin(scene->getSceneId());
+    ASSERT_TRUE(ctx.captureRemoveByTId(
+        ECS::Comps::getId<ECS::Comps::Id>(), id2, reg, ent2));
+    reg.destroy(ent2);
+    txn->end(ctx);
+    EXPECT_EQ(state.findEntity(id2), entt::entity{entt::null});
+    EXPECT_TRUE(state.getEntityIndex().empty());
+
+    txn->undo();
+    const entt::entity restored = state.findEntity(id2);
+    ASSERT_NE(restored, entt::entity{entt::null});
+    EXPECT_TRUE(reg.valid(restored));
+    EXPECT_EQ(reg.get<ECS::Comps::Id>(restored).id, id2);
+    EXPECT_EQ(state.getEntityIndex().size(), 1u);
+}
+
+TEST_F(SceneV2SimSyncTest,
+       ComponentMetaRegistryDrivesDeleteAndUndoForCustomComponents) {
+    ECS::Comps::registerBuiltinComponents();
+
+    const auto *transformMeta = ECS::Comps::getMetaByName("core.Transform");
+    ASSERT_NE(transformMeta, nullptr);
+    EXPECT_TRUE(transformMeta->serializable);
+    EXPECT_EQ(ECS::Comps::getMetaByTId(transformMeta->id), transformMeta);
+
+    const auto *cacheMeta = ECS::Comps::getMetaByName("core.PortStateCache");
+    ASSERT_NE(cacheMeta, nullptr);
+    EXPECT_FALSE(cacheMeta->serializable);
+
+    const uint32_t customTid =
+        ECS::Comps::registerComponent<TestCustomMetaComp>("test.CustomMeta");
+    ASSERT_NE(ECS::Comps::getMetaByName("test.CustomMeta"), nullptr);
+    EXPECT_EQ(ECS::Comps::getMetaByTId(customTid)->id, customTid);
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    const entt::entity ent = reg.create();
+    const UUID id = reg.emplace<ECS::Comps::Id>(ent).id;
+    reg.emplace<ECS::Comps::Selected>(ent);
+    reg.emplace<TestCustomMetaComp>(ent, 42);
+
+    Bess::Core::ActionSystem::ActionSubSystem actions;
+    actions.onInit();
+
+    Bess::Core::ActionSystem::ActionExecCtx execCtx;
+    execCtx.projCtx.projSession = session;
+    execCtx.sceneCtx.state = &state;
+    execCtx.sceneCtx.sceneId = scene->getSceneId();
+
+    ASSERT_TRUE(actions.executeAction("scene.del_sel", execCtx));
+    EXPECT_EQ(state.findEntity(id), entt::entity{entt::null});
+    EXPECT_EQ(reg.view<ECS::Comps::Id>().size(), 0u);
+
+    txn->undo();
+    const entt::entity restored = state.findEntity(id);
+    ASSERT_NE(restored, entt::entity{entt::null});
+    ASSERT_TRUE(reg.all_of<TestCustomMetaComp>(restored));
+    EXPECT_EQ(reg.get<TestCustomMetaComp>(restored).value, 42);
+
+    txn->redo();
+    EXPECT_EQ(state.findEntity(id), entt::entity{entt::null});
+    EXPECT_EQ(reg.view<ECS::Comps::Id>().size(), 0u);
 }

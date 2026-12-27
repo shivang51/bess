@@ -7,37 +7,23 @@
 
 namespace Bess::Core::ActionSystem {
     namespace {
-        template <typename TComp>
-        void captureAndRemoveComp(TxnContext &txnCtx,
-                                  entt::registry &reg,
-                                  entt::entity ent,
-                                  const UUID &entityId) {
-            if (!reg.all_of<TComp>(ent)) {
-                return;
-            }
-            TxnChange change =
-                txnCtx.initChange<TComp>(entityId, ChangeType::remove);
-            txnCtx.submitChange(change);
-            reg.remove<TComp>(ent);
-        }
-
-        void collectEntityWithChildren(entt::registry &reg,
+        void collectEntityWithChildren(Canvas::ISceneState &sceneState,
+                                       entt::registry &reg,
                                        const UUID &entityId,
-                                       const HashMap<UUID, entt::entity> &idMap,
                                        OrderedSet<UUID> &outIds) {
             if (outIds.contains(entityId)) {
                 return;
             }
-            auto it = idMap.find(entityId);
-            if (it == idMap.end() || !reg.valid(it->second)) {
+            const entt::entity ent = sceneState.findEntity(entityId);
+            if (ent == entt::null || !reg.valid(ent)) {
                 return;
             }
             outIds.insert(entityId);
 
             if (auto *children =
-                    reg.try_get<Canvas::ECS::Comps::Children>(it->second)) {
+                    reg.try_get<Canvas::ECS::Comps::Children>(ent)) {
                 for (const auto &childId : children->children) {
-                    collectEntityWithChildren(reg, childId, idMap, outIds);
+                    collectEntityWithChildren(sceneState, reg, childId, outIds);
                 }
             }
         }
@@ -61,20 +47,15 @@ namespace Bess::Core::ActionSystem {
                 return;
             }
 
-            auto &reg = ctx.sceneCtx.state->getRegistry();
-
-            HashMap<UUID, entt::entity> idMap;
-            reg.view<Canvas::ECS::Comps::Id>().each(
-                [&idMap](entt::entity ent, const Canvas::ECS::Comps::Id &id) {
-                    idMap[id.id] = ent;
-                });
+            auto &sceneState = *ctx.sceneCtx.state;
+            auto &reg = sceneState.getRegistry();
 
             OrderedSet<UUID> toDelete;
             reg.view<Canvas::ECS::Comps::Selected, Canvas::ECS::Comps::Id>()
                 .each([&](entt::entity,
                           const Canvas::ECS::Comps::Selected &,
                           const Canvas::ECS::Comps::Id &id) {
-                    collectEntityWithChildren(reg, id.id, idMap, toDelete);
+                    collectEntityWithChildren(sceneState, reg, id.id, toDelete);
                 });
 
             if (toDelete.empty()) {
@@ -88,13 +69,12 @@ namespace Bess::Core::ActionSystem {
             // SimEngineHandles so Undo restores exact UUIDs and wiring.
             HashSet<UUID> deletedSimIds;
             for (const auto &entId : toDelete) {
-                auto it = idMap.find(entId);
-                if (it == idMap.end() || !reg.valid(it->second)) {
+                const entt::entity ent = sceneState.findEntity(entId);
+                if (ent == entt::null || !reg.valid(ent)) {
                     continue;
                 }
                 if (auto *handle =
-                        reg.try_get<Canvas::ECS::Comps::SimEngineHandle>(
-                            it->second);
+                        reg.try_get<Canvas::ECS::Comps::SimEngineHandle>(ent);
                     handle && handle->simId != UUID::null) {
                     deletedSimIds.insert(handle->simId);
                 }
@@ -214,21 +194,21 @@ namespace Bess::Core::ActionSystem {
 
             // Detach any deleted entity from surviving parents' Children sets.
             for (const auto &entId : toDelete) {
-                auto it = idMap.find(entId);
-                if (it == idMap.end() || !reg.valid(it->second)) {
+                const entt::entity ent = sceneState.findEntity(entId);
+                if (ent == entt::null || !reg.valid(ent)) {
                     continue;
                 }
-                auto *parent =
-                    reg.try_get<Canvas::ECS::Comps::Parent>(it->second);
+                auto *parent = reg.try_get<Canvas::ECS::Comps::Parent>(ent);
                 if (!parent || toDelete.contains(parent->parentId)) {
                     continue;
                 }
-                auto parentIt = idMap.find(parent->parentId);
-                if (parentIt == idMap.end() || !reg.valid(parentIt->second)) {
+                const entt::entity parentEnt =
+                    sceneState.findEntity(parent->parentId);
+                if (parentEnt == entt::null || !reg.valid(parentEnt)) {
                     continue;
                 }
                 auto *parentChildren =
-                    reg.try_get<Canvas::ECS::Comps::Children>(parentIt->second);
+                    reg.try_get<Canvas::ECS::Comps::Children>(parentEnt);
                 if (parentChildren &&
                     parentChildren->children.contains(entId)) {
                     auto change =
@@ -239,49 +219,30 @@ namespace Bess::Core::ActionSystem {
                 }
             }
 
-            // Capture and remove every component from each entity, removing Id
-            // last so lookup stays valid for every component capture.
+            // Capture and remove every registered component dynamically via
+            // ECS::Comps metadata, removing Id last so lookups stay valid.
+            const auto &metas = Canvas::ECS::Comps::getAllComponentMetas();
+            const uint32_t idTid =
+                Canvas::ECS::Comps::getId<Canvas::ECS::Comps::Id>();
+
             for (const auto &entId : toDelete) {
-                auto it = idMap.find(entId);
-                if (it == idMap.end() || !reg.valid(it->second)) {
+                const entt::entity ent = sceneState.findEntity(entId);
+                if (ent == entt::null || !reg.valid(ent)) {
                     continue;
                 }
-                entt::entity ent = it->second;
 
-                captureAndRemoveComp<Canvas::ECS::Comps::Transform>(
-                    txnCtx, reg, ent, entId);
-                captureAndRemoveComp<Canvas::ECS::Comps::Label>(
-                    txnCtx, reg, ent, entId);
-                captureAndRemoveComp<Canvas::ECS::Comps::Visibility>(
-                    txnCtx, reg, ent, entId);
-                captureAndRemoveComp<Canvas::ECS::Comps::Parent>(
-                    txnCtx, reg, ent, entId);
-                captureAndRemoveComp<Canvas::ECS::Comps::Children>(
-                    txnCtx, reg, ent, entId);
-                captureAndRemoveComp<Canvas::ECS::Comps::Port>(
-                    txnCtx, reg, ent, entId);
-                captureAndRemoveComp<Canvas::ECS::Comps::PortStateCache>(
-                    txnCtx, reg, ent, entId);
-                captureAndRemoveComp<Canvas::ECS::Comps::NodePins>(
-                    txnCtx, reg, ent, entId);
-                captureAndRemoveComp<Canvas::ECS::Comps::ImageNode>(
-                    txnCtx, reg, ent, entId);
-                captureAndRemoveComp<Canvas::ECS::Comps::SimEngineHandle>(
-                    txnCtx, reg, ent, entId);
-                captureAndRemoveComp<Canvas::ECS::Comps::EntityHovered>(
-                    txnCtx, reg, ent, entId);
-                captureAndRemoveComp<Canvas::ECS::Comps::ParentHovered>(
-                    txnCtx, reg, ent, entId);
-                captureAndRemoveComp<Canvas::ECS::Comps::Animations>(
-                    txnCtx, reg, ent, entId);
-                captureAndRemoveComp<Canvas::ECS::Comps::MouseEvents>(
-                    txnCtx, reg, ent, entId);
-                captureAndRemoveComp<Canvas::ECS::Comps::Dragable>(
-                    txnCtx, reg, ent, entId);
-                captureAndRemoveComp<Canvas::ECS::Comps::Selected>(
-                    txnCtx, reg, ent, entId);
-                captureAndRemoveComp<Canvas::ECS::Comps::Id>(
-                    txnCtx, reg, ent, entId);
+                for (const auto &meta : metas) {
+                    if (meta.id == idTid) {
+                        continue;
+                    }
+                    if (txnCtx.captureRemoveByTId(meta.id, entId, reg, ent)) {
+                        Canvas::ECS::Comps::removeCompByTId(meta.id, reg, ent);
+                    }
+                }
+
+                if (txnCtx.captureRemoveByTId(idTid, entId, reg, ent)) {
+                    Canvas::ECS::Comps::removeCompByTId(idTid, reg, ent);
+                }
 
                 if (reg.orphan(ent)) {
                     reg.destroy(ent);

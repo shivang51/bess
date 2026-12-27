@@ -49,7 +49,6 @@ namespace Bess::Core::Canvas {
             const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer);
 
       private:
-        HashMap<UUID, entt::entity> m_idEntityCache;
         ECS::Systems::SimSyncSystem m_simSyncSystem;
         static uint32_t s_nodeShader;
         static uint32_t s_gridShader;

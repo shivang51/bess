@@ -162,6 +162,13 @@ namespace Bess {
 
         void submitChange(TxnChange &change);
 
+        // Type-erased remove capture using ECS::Comps metadata so callers
+        // never need to hardcode a list of component types.
+        bool captureRemoveByTId(uint32_t tid,
+                                const UUID &entityId,
+                                entt::registry &reg,
+                                entt::entity ent);
+
         void recordSimOp(SimTxnOp op);
 
       private:
@@ -229,19 +236,11 @@ namespace Bess {
 
         TxnEntry popRedo();
 
-        entt::entity getEntity(ProjectSession *session,
-                               const UUID &scene,
-                               const UUID &entityId);
-
-        void cacheEntity(const UUID &scene,
-                         const UUID &entityId,
-                         entt::entity ent);
-
-        void invalidateEntity(const UUID &scene, const UUID &entityId);
+        Core::Canvas::ISceneState *getSceneState(ProjectSession *session,
+                                                 const UUID &scene);
 
       private:
         std::stack<TxnEntry> m_undoStack;
         std::stack<TxnEntry> m_redoStack;
-        HashMap<UUID, HashMap<UUID, entt::entity>> m_entityCache;
     };
 } // namespace Bess

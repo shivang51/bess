@@ -51,7 +51,7 @@ namespace Bess::Core::Canvas {
     class BESS_API ISceneState {
       public:
         ISceneState() = default;
-        virtual ~ISceneState() = default;
+        virtual ~ISceneState();
 
         ISceneState(const ISceneState &) = delete;
         ISceneState &operator=(const ISceneState &) = delete;
@@ -61,14 +61,36 @@ namespace Bess::Core::Canvas {
         virtual void destroy();
         virtual void clear();
 
+        // O(1) lookup backed by EnTT Id lifecycle hooks.
+        [[nodiscard]] entt::entity findEntity(const UUID &id) const;
+
+        // Refreshes the UUID->entity index for an entity whose Id component
+        // bytes were rewritten in place (e.g., during undo/redo restore).
+        void reindexEntity(entt::entity ent);
+
+        [[nodiscard]] const HashMap<UUID, entt::entity> &
+        getEntityIndex() const noexcept {
+            return m_entityIndex;
+        }
+
         // temporary will hide latter
         entt::registry &getRegistry() {
             return m_registry;
         }
 
       private:
+        void attachIndexHooks();
+        void detachIndexHooks();
+        void onIdConstruct(entt::registry &reg, entt::entity ent);
+        void onIdUpdate(entt::registry &reg, entt::entity ent);
+        void onIdDestroy(entt::registry &reg, entt::entity ent);
+
+      private:
         UUID m_uuid;
         entt::registry m_registry;
+        HashMap<UUID, entt::entity> m_entityIndex;
+        HashMap<entt::entity, UUID> m_entityToId;
+        bool m_hooksAttached = false;
     };
 
     class BESS_API ISceneBase {

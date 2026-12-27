@@ -138,15 +138,11 @@ namespace Bess::Core::Canvas {
     }
 
     void ComponentsScene::drawReg(entt::registry &reg, View2D &view) {
-        m_idEntityCache.clear();
         auto regView = reg.view<ECS::Comps::Transform, ECS::Comps::Id>(
             entt::exclude<ECS::Comps::Parent>);
 
         for (auto entity : regView) {
             const auto &transform = regView.get<ECS::Comps::Transform>(entity);
-            const auto &id = regView.get<ECS::Comps::Id>(entity);
-            m_idEntityCache[id.id] = entity;
-
             drawEntity(reg, entity, transform, view);
         }
     }
@@ -210,26 +206,10 @@ namespace Bess::Core::Canvas {
 
         const auto &children = reg.try_get<ECS::Comps::Children>(entity);
 
-        if (children && !children->children.empty()) {
+        if (children && !children->children.empty() && m_sceneState) {
             const auto parentPos_ = parentPos + transform.position;
             for (const auto &child : children->children) {
-                entt::entity ent = entt::null;
-
-                auto itr = m_idEntityCache.find(child);
-
-                if (itr != m_idEntityCache.end()) {
-                    ent = itr->second;
-                } else {
-                    const auto view =
-                        reg.view<ECS::Comps::Id, ECS::Comps::Parent>();
-                    for (const auto ent_ : view) {
-                        const auto &id = view.get<ECS::Comps::Id>(ent_).id;
-                        m_idEntityCache[id] = ent_;
-                        if (id == child)
-                            ent = ent_;
-                    }
-                }
-
+                const entt::entity ent = m_sceneState->findEntity(child);
                 if (ent == entt::null)
                     continue;
 

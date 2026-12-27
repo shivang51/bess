@@ -9,7 +9,10 @@
 #include "entt/entt.hpp"
 #include "entt/fwd.hpp"
 #include "sim_driver/sim_driver.h"
+#include <functional>
+#include <string>
 #include <typeindex>
+#include <vector>
 
 namespace Bess::SimEngine::Drivers {
     class CompDef;
@@ -19,61 +22,96 @@ namespace Bess::Core::Canvas::ECS::Comps {
     using namespace ::Bess::SimEngine;
     using ::Bess::SimEngine::Drivers::CompDef;
 
+    // Type-erased metadata backing undo/redo, delete, copy/paste, and future
+    // disk serialization for every registered ECS component.
+    struct BESS_API ComponentMeta {
+        uint32_t id = 0;
+        std::string name;
+        std::type_index typeIndex = std::type_index(typeid(void));
+        bool serializable = true;
+
+        std::function<bool(const entt::registry &, entt::entity)> hasFn;
+        std::function<void *(entt::registry &, entt::entity)> getFn;
+        std::function<void *(entt::registry &, entt::entity)> addFn;
+        std::function<bool(entt::registry &, entt::entity)> removeFn;
+        std::function<void(Utils::Buffer &, void *)> readBytesFn;
+        std::function<void(Utils::Buffer &, void *)> writeBytesFn;
+    };
+
     namespace _ {
-        typedef std::function<bool(entt::registry &, entt::entity)>
-            TRemoveCompFn;
-
-        typedef std::function<void *(entt::registry &, entt::entity)>
-            TAddCompFn;
-
-        typedef std::function<void(Utils::Buffer &, void *)> TReadBytesFn;
-
-        typedef std::function<void(Utils::Buffer &, void *)> TWriteBytesFn;
-
-        BESS_API uint32_t getOrCreateTypeId(std::type_index typeIndex,
-                                            TRemoveCompFn removeFn,
-                                            TAddCompFn addFn,
-                                            TReadBytesFn readFn,
-                                            TWriteBytesFn writeFn);
+        BESS_API uint32_t registerOrGetType(ComponentMeta meta);
     } // namespace _
 
-    template <typename TComp> BESS_API uint32_t getId() {
-        // Remove const and ref qualifier so
-        // const TComp& and TComp& will have the same id
-        // i.e. of TComp
+    template <typename TComp>
+    BESS_API uint32_t registerComponent(std::string name,
+                                        bool serializable = true) {
         using CleanT = std::remove_cvref_t<TComp>;
 
-        _::TRemoveCompFn removeFn = [](entt::registry &reg,
-                                       entt::entity ent) -> bool {
-            if (reg.all_of<CleanT>(ent)) {
+        ComponentMeta meta;
+        meta.name = std::move(name);
+        meta.typeIndex = std::type_index(typeid(CleanT));
+        meta.serializable = serializable;
+
+        meta.hasFn = [](const entt::registry &reg, entt::entity ent) -> bool {
+            return reg.valid(ent) && reg.all_of<CleanT>(ent);
+        };
+
+        meta.getFn = [](entt::registry &reg, entt::entity ent) -> void * {
+            return reg.valid(ent) ? reg.try_get<CleanT>(ent) : nullptr;
+        };
+
+        meta.addFn = [](entt::registry &reg, entt::entity ent) -> void * {
+            if (!reg.all_of<CleanT>(ent)) {
+                reg.emplace<CleanT>(ent);
+            }
+            return reg.try_get<CleanT>(ent);
+        };
+
+        meta.removeFn = [](entt::registry &reg, entt::entity ent) -> bool {
+            if (reg.valid(ent) && reg.all_of<CleanT>(ent)) {
                 reg.remove<CleanT>(ent);
                 return true;
             }
             return false;
         };
 
-        _::TAddCompFn addFn = [](entt::registry &reg,
-                                 entt::entity ent) -> void * {
-            reg.emplace<CleanT>(ent);
-            return reg.try_get<CleanT>(ent);
-        };
-
-        _::TReadBytesFn readFn = [](Utils::Buffer &buf, void *valPtr) {
+        meta.readBytesFn = [](Utils::Buffer &buf, void *valPtr) {
             CleanT *comp = static_cast<CleanT *>(valPtr);
             using ::Bess::Core::Utils::readBytes;
             readBytes(buf, *comp);
         };
 
-        _::TWriteBytesFn writeFn = [](Utils::Buffer &buf, void *valPtr) {
+        meta.writeBytesFn = [](Utils::Buffer &buf, void *valPtr) {
             CleanT *comp = static_cast<CleanT *>(valPtr);
             using ::Bess::Core::Utils::writeBytes;
             writeBytes(buf, *comp);
         };
 
-        static const uint32_t id = _::getOrCreateTypeId(
-            std::type_index(typeid(CleanT)), removeFn, addFn, readFn, writeFn);
+        return _::registerOrGetType(std::move(meta));
+    }
+
+    template <typename TComp> BESS_API uint32_t getId() {
+        using CleanT = std::remove_cvref_t<TComp>;
+        static const uint32_t id =
+            registerComponent<CleanT>(typeid(CleanT).name(), true);
         return id;
     }
+
+    // Registers all built-in Scene V2 components with stable names and
+    // serializability flags. Safe to call multiple times.
+    BESS_API void registerBuiltinComponents();
+
+    BESS_API const ComponentMeta *getMetaByTId(uint32_t tid);
+
+    BESS_API const ComponentMeta *getMetaByName(const std::string &name);
+
+    BESS_API const std::vector<ComponentMeta> &getAllComponentMetas();
+
+    BESS_API bool
+    hasCompByTId(uint32_t tid, const entt::registry &reg, entt::entity ent);
+
+    BESS_API void *
+    getCompByTId(uint32_t tid, entt::registry &reg, entt::entity ent);
 
     BESS_API bool
     removeCompByTId(uint32_t tid, entt::registry &reg, entt::entity ent);
