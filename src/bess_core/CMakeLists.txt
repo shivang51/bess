@@ -93,6 +93,8 @@ set(Header_Files
 
 	"include/bess_core/scene_v2/scene_base.h"
 	"include/bess_core/scene_v2/components_scene.h"
+	"include/bess_core/scene_v2/schematic_symbol_registry.h"
+	"include/bess_core/scene_v2/schematic_scene.h"
 	"include/bess_core/scene_v2/connection_ops.h"
 	"include/bess_core/scene_v2/slot_ops.h"
 	"include/bess_core/scene_v2/module_ops.h"
@@ -198,6 +200,8 @@ set(Source_Files
 	"src/bess_core/scene_v2/scene_base.cpp"
 	"src/bess_core/scene_v2/entt_components.cpp"
 	"src/bess_core/scene_v2/components_scene.cpp"
+	"src/bess_core/scene_v2/schematic_symbol_registry.cpp"
+	"src/bess_core/scene_v2/schematic_scene.cpp"
 	"src/bess_core/scene_v2/sim_sync_system.cpp"
 	"src/bess_core/scene_v2/wire_router.cpp"
 	"src/bess_core/scene_v2/connection_ops.cpp"

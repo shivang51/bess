@@ -3,6 +3,7 @@
 #include "bess_core/scene_v2/connection_ops.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/scene_ui_system.h"
+#include "bess_core/scene_v2/schematic_scene.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
@@ -46,7 +47,8 @@ namespace Bess::Core {
             const UUID &excludePortId,
             float hitRadius,
             std::optional<::Bess::SimEngine::PortDirection> preferredDir =
-                std::nullopt) {
+                std::nullopt,
+            bool isSchematic = false) {
             if (pickingId.isValid()) {
                 const auto pickEnt =
                     static_cast<entt::entity>(pickingId.runtimeId);
@@ -60,6 +62,37 @@ namespace Bess::Core {
                         return pickEnt;
                     }
                 }
+            }
+            if (isSchematic) {
+                entt::entity best = entt::null;
+                float bestDistSq = hitRadius * hitRadius;
+                auto portView = reg.view<Canvas::ECS::Comps::Id,
+                                         Canvas::ECS::Comps::Port>();
+                for (const entt::entity pEnt : portView) {
+                    const auto &p = portView.get<Canvas::ECS::Comps::Port>(pEnt);
+                    if (p.isResizeTrigger) {
+                        continue;
+                    }
+                    const UUID &pId = portView.get<Canvas::ECS::Comps::Id>(pEnt).id;
+                    if (excludePortId != UUID::null && pId == excludePortId) {
+                        continue;
+                    }
+                    if (preferredDir && p.dir != *preferredDir) {
+                        continue;
+                    }
+                    glm::vec2 tip{0.f};
+                    if (!Canvas::SchematicScene::getPortSchematicPos(
+                            sceneState, reg, pEnt, tip)) {
+                        continue;
+                    }
+                    const glm::vec2 d = tip - mouseWorld;
+                    const float distSq = (d.x * d.x) + (d.y * d.y);
+                    if (distSq <= bestDistSq) {
+                        bestDistSq = distSq;
+                        best = pEnt;
+                    }
+                }
+                return best;
             }
             return Canvas::ConnectionsV2::findPortAtWorldPos(
                 sceneState,
@@ -540,7 +573,11 @@ namespace Bess::Core {
 
         Canvas::UIInputResult uiRes{};
         if (auto *uiSys = m_attachedScene->getUISystem()) {
-            uiRes = uiSys->handleInput(*inputSubSystem, ctx, pickingId);
+            if (ctx.viewportCtx && ctx.viewportCtx->isSchematicMode()) {
+                uiSys->clearFocus();
+            } else {
+                uiRes = uiSys->handleInput(*inputSubSystem, ctx, pickingId);
+            }
         }
 
         const auto &frameInputState = inputSubSystem->getFrameInpState();
@@ -1821,6 +1858,7 @@ namespace Bess::Core {
             connCtx.endParentPos = {0.f, 0.f};
             connCtx.endParentSize = {0.f, 0.f};
 
+            const bool isSchematic = ctx.viewportCtx->isSchematicMode();
             const glm::vec2 mouseWorld =
                 ctx.camera->toWorldPos(ctx.viewportCtx->inputCtx.mousePos);
             const entt::entity hoverPortEnt =
@@ -1829,15 +1867,23 @@ namespace Bess::Core {
                                   m_frameState.pickingId,
                                   mouseWorld,
                                   UUID::null,
-                                  getWiringSnapRadius(ctx));
+                                  getWiringSnapRadius(ctx),
+                                  std::nullopt,
+                                  isSchematic);
             if (hoverPortEnt != entt::null) {
                 const auto &hoverPort =
                     reg.get<Canvas::ECS::Comps::Port>(hoverPortEnt);
                 if (!hoverPort.isResizeTrigger && hoverPort.idx >= 0) {
-                    const glm::vec3 targetWorld3 =
-                        Canvas::ConnectionsV2::getEntityWorldPos(
-                            *sceneState, reg, hoverPortEnt);
-                    connCtx.endWorldPos = {targetWorld3.x, targetWorld3.y};
+                    glm::vec2 targetPos{0.f};
+                    if (!isSchematic ||
+                        !Canvas::SchematicScene::getPortSchematicPos(
+                            *sceneState, reg, hoverPortEnt, targetPos)) {
+                        const glm::vec3 targetWorld3 =
+                            Canvas::ConnectionsV2::getEntityWorldPos(
+                                *sceneState, reg, hoverPortEnt);
+                        targetPos = {targetWorld3.x, targetWorld3.y};
+                    }
+                    connCtx.endWorldPos = targetPos;
                     connCtx.hasHoverTarget = true;
                     connCtx.canConnectTarget = true;
                     ctx.viewportCtx->inputCtx.requestCursor(
@@ -1868,24 +1914,36 @@ namespace Bess::Core {
             return;
         }
 
+        const bool isSchematic = ctx.viewportCtx->isSchematicMode();
         auto &connCtx = ctx.viewportCtx->connDrawCtx;
         connCtx.isActive = true;
         connCtx.startCompId = connDrag->startPortId;
         connCtx.isStartOutput = connDrag->isStartOutput;
         ctx.viewportCtx->drawMode = Viewport::ViewportDrawMode::connection;
 
-        const glm::vec3 startWorld3 =
-            Canvas::ConnectionsV2::getEndpointWorldPos(
-                *sceneState, reg, startEnt);
-        connCtx.startWorldPos = {startWorld3.x, startWorld3.y};
         connCtx.startParentPos = {0.f, 0.f};
         connCtx.startParentSize = {0.f, 0.f};
-        if (startIsPort) {
-            Canvas::ConnectionsV2::getPortParentBounds(*sceneState,
-                                                       reg,
-                                                       startEnt,
-                                                       connCtx.startParentPos,
-                                                       connCtx.startParentSize);
+        if (startIsPort && isSchematic &&
+            Canvas::SchematicScene::getPortSchematicPos(
+                *sceneState,
+                reg,
+                startEnt,
+                connCtx.startWorldPos,
+                &connCtx.startParentPos,
+                &connCtx.startParentSize)) {
+        } else {
+            const glm::vec3 startWorld3 =
+                Canvas::ConnectionsV2::getEndpointWorldPos(
+                    *sceneState, reg, startEnt);
+            connCtx.startWorldPos = {startWorld3.x, startWorld3.y};
+            if (startIsPort) {
+                Canvas::ConnectionsV2::getPortParentBounds(
+                    *sceneState,
+                    reg,
+                    startEnt,
+                    connCtx.startParentPos,
+                    connCtx.startParentSize);
+            }
         }
 
         connCtx.hasHoverTarget = false;
@@ -1908,20 +1966,30 @@ namespace Bess::Core {
                               mouseWorld,
                               connDrag->startPortId,
                               snapRadius,
-                              preferredDir);
+                              preferredDir,
+                              isSchematic);
         if (hoverPortEnt != entt::null) {
             const UUID targetId =
                 reg.get<Canvas::ECS::Comps::Id>(hoverPortEnt).id;
-            const glm::vec3 targetWorld3 =
-                Canvas::ConnectionsV2::getEntityWorldPos(
-                    *sceneState, reg, hoverPortEnt);
-            connCtx.endWorldPos = {targetWorld3.x, targetWorld3.y};
-            Canvas::ConnectionsV2::getPortParentBounds(
-                *sceneState,
-                reg,
-                hoverPortEnt,
-                connCtx.endParentPos,
-                connCtx.endParentSize);
+            if (!isSchematic ||
+                !Canvas::SchematicScene::getPortSchematicPos(
+                    *sceneState,
+                    reg,
+                    hoverPortEnt,
+                    connCtx.endWorldPos,
+                    &connCtx.endParentPos,
+                    &connCtx.endParentSize)) {
+                const glm::vec3 targetWorld3 =
+                    Canvas::ConnectionsV2::getEntityWorldPos(
+                        *sceneState, reg, hoverPortEnt);
+                connCtx.endWorldPos = {targetWorld3.x, targetWorld3.y};
+                Canvas::ConnectionsV2::getPortParentBounds(
+                    *sceneState,
+                    reg,
+                    hoverPortEnt,
+                    connCtx.endParentPos,
+                    connCtx.endParentSize);
+            }
             connCtx.hasHoverTarget = true;
             ctx.viewportCtx->inputCtx.requestCursor(
                 Viewport::SceneCursor::pointer, 2);

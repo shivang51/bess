@@ -18,6 +18,8 @@
 #include "bess_core/scene_v2/scene_binary_serializer.h"
 #include "bess_core/scene_v2/scene_clipboard.h"
 #include "bess_core/scene_v2/scene_ui_system.h"
+#include "bess_core/scene_v2/schematic_scene.h"
+#include "bess_core/scene_v2/schematic_symbol_registry.h"
 #include "bess_core/scene_v2/slot_ops.h"
 #include "bess_core/style/bess_theme.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
@@ -6856,4 +6858,271 @@ TEST_F(SceneV2SimSyncTest, HierarchicalAutoLayoutInsideModulePinsBoundaryNodes) 
         innerReg.get<ECS::Comps::Transform>(bndOutEnt).position.x;
     EXPECT_LT(xIn, xNot);
     EXPECT_LT(xNot, xOut);
+}
+
+TEST_F(SceneV2SimSyncTest, SchematicSymbolRegistryBuiltinsAndCustomRegistration) {
+    using Bess::Core::Canvas::SchematicSymbolDesc;
+    using Bess::Core::Canvas::SchematicSymbolRegistry;
+
+    auto &reg = SchematicSymbolRegistry::instance();
+    reg.registerBuiltinSymbols();
+
+    const std::array<const char *, 8> builtinNames{
+        "AND Gate",
+        "NAND Gate",
+        "OR Gate",
+        "NOR Gate",
+        "XOR Gate",
+        "XNOR Gate",
+        "NOT Gate",
+        "Buffer",
+    };
+    for (const char *name : builtinNames) {
+        const auto *sym = reg.findSymbol(name);
+        ASSERT_NE(sym, nullptr) << "Missing built-in symbol: " << name;
+        ASSERT_FALSE(sym->diagram.getPaths().empty());
+        for (const auto &path : sym->diagram.getPaths()) {
+            const auto b = path.bounds();
+            ASSERT_TRUE(b.valid);
+            EXPECT_GE(b.min.x, -0.2f);
+            EXPECT_GE(b.min.y, -0.2f);
+            EXPECT_LE(b.max.x, 1.2f);
+            EXPECT_LE(b.max.y, 1.2f);
+        }
+    }
+
+    // Case-insensitive, alias lookup, and full-width AND extent.
+    EXPECT_NE(reg.findSymbol("  and gate  "), nullptr);
+    EXPECT_NE(reg.findSymbol("xor"), nullptr);
+    EXPECT_NE(reg.findSymbol("NOT"), nullptr);
+    EXPECT_GT(reg.findSymbol("OR Gate")->leftPinInset, 0.f);
+    EXPECT_GE(reg.findSymbol("AND Gate")->diagram.getPaths().front().bounds().max.x,
+              0.99f);
+
+    // Custom plugin symbol registration and cleanup.
+    const uint64_t verBefore = reg.version();
+    SchematicSymbolDesc custom;
+    Bess::Core::Renderer::Path2D p;
+    p.moveTo({0.f, 0.f});
+    p.lineTo({50.f, 0.f});
+    p.lineTo({50.f, 50.f});
+    p.lineTo({0.f, 50.f});
+    p.close();
+    custom.diagram.setSize({50.f, 50.f});
+    custom.diagram.addPath(p);
+    custom.showName = true;
+
+    reg.registerSymbol("Plugin Custom Block", custom);
+    EXPECT_GT(reg.version(), verBefore);
+    const auto *found = reg.findSymbol("plugin custom block");
+    ASSERT_NE(found, nullptr);
+    EXPECT_TRUE(found->showName);
+    ASSERT_EQ(found->diagram.getPaths().size(), 1u);
+
+    reg.unregisterSymbol("Plugin Custom Block");
+    EXPECT_EQ(reg.findSymbol("Plugin Custom Block"), nullptr);
+}
+
+TEST_F(SceneV2SimSyncTest,
+       SchematicSceneSharesSceneStateAndMaintainsDisjointZSlices) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    using Bess::Core::Canvas::SchematicScene;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    const UUID sceneId = scene->getSceneId();
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto inpDef = catalog.getComponentDefinition("Digital Input");
+    auto outDef = catalog.getComponentDefinition("Digital Output");
+    ASSERT_NE(inpDef, nullptr);
+    ASSERT_NE(outDef, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(session, &state, sceneId);
+
+    const UUID compA =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = inpDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID compB =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(30.f, 10.f, 0.f),
+                               .compDef = outDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID probeId =
+        actions
+            .executeAction("scene.add_probe",
+                           execCtx,
+                           Actions::AddProbePayload{
+                               .pos = glm::vec3(40.f, 10.f, 0.f),
+                               .name = "TP1",
+                           })
+            .valueOr(UUID::null);
+    const UUID textId =
+        actions
+            .executeAction("scene.add_text",
+                           execCtx,
+                           Actions::AddTextPayload{
+                               .pos = glm::vec3(50.f, 10.f, 0.f),
+                               .text = "Schematic Note",
+                               .fontSize = 14.f,
+                           })
+            .valueOr(UUID::null);
+    const UUID imageId =
+        actions
+            .executeAction("scene.add_image",
+                           execCtx,
+                           Actions::AddImagePayload{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .name = "Sheet",
+                           })
+            .valueOr(UUID::null);
+    const UUID groupId =
+        actions
+            .executeAction("scene.add_group",
+                           execCtx,
+                           Actions::AddGroupPayload{
+                               .name = "Subblock",
+                               .memberIds = {compA, compB},
+                               .wrapSelectionIfEmpty = false,
+                           })
+            .valueOr(UUID::null);
+
+    ASSERT_NE(compA, UUID::null);
+    ASSERT_NE(compB, UUID::null);
+    ASSERT_NE(probeId, UUID::null);
+    ASSERT_NE(textId, UUID::null);
+    ASSERT_NE(imageId, UUID::null);
+    ASSERT_NE(groupId, UUID::null);
+
+    const entt::entity entA = state.findEntity(compA);
+    const entt::entity entB = state.findEntity(compB);
+    const entt::entity entProbe = state.findEntity(probeId);
+    const entt::entity entText = state.findEntity(textId);
+    const entt::entity entImage = state.findEntity(imageId);
+    const entt::entity entGroup = state.findEntity(groupId);
+
+    const float origZA = reg.get<ECS::Comps::Transform>(entA).position.z;
+    const float origZB = reg.get<ECS::Comps::Transform>(entB).position.z;
+
+    // Attach SchematicScene directly to the shared ISceneState.
+    SchematicScene schemScene;
+    schemScene.setSceneState(scene->getSceneState());
+    schemScene.setSceneId(sceneId);
+    schemScene.init();
+
+    EXPECT_EQ(schemScene.getSceneState(), scene->getSceneState());
+    EXPECT_EQ(schemScene.getUISystem(), nullptr);
+
+    reg.clear<ECS::Comps::Selected>();
+    schemScene.updateDrawOrder(true);
+
+    const float zGroup = schemScene.getEntityDrawZ(entGroup);
+    const float zImage = schemScene.getEntityDrawZ(entImage);
+    const std::array<float, 4> fgZ{
+        schemScene.getEntityDrawZ(entA),
+        schemScene.getEntityDrawZ(entB),
+        schemScene.getEntityDrawZ(entProbe),
+        schemScene.getEntityDrawZ(entText),
+    };
+
+    EXPECT_LT(zGroup, -5.0f);
+    EXPECT_GT(zImage, -5.0f);
+    EXPECT_LT(zImage, -1.5f);
+    for (float z : fgZ) {
+        EXPECT_GE(z, SchematicScene::kNodeZBase);
+    }
+    for (size_t i = 0; i < fgZ.size(); ++i) {
+        for (size_t j = i + 1; j < fgZ.size(); ++j) {
+            EXPECT_GE(std::abs(fgZ[i] - fgZ[j]),
+                      SchematicScene::kEntityZStride - 1e-4f);
+        }
+    }
+
+    // Selection promotes the back node and remains sticky after deselection.
+    const entt::entity lowerEnt =
+        schemScene.getEntityDrawZ(entA) < schemScene.getEntityDrawZ(entB)
+            ? entA
+            : entB;
+    const entt::entity higherEnt = lowerEnt == entA ? entB : entA;
+
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(lowerEnt);
+    schemScene.updateDrawOrder(true);
+    EXPECT_GT(schemScene.getEntityDrawZ(lowerEnt),
+              schemScene.getEntityDrawZ(higherEnt));
+
+    reg.clear<ECS::Comps::Selected>();
+    schemScene.updateDrawOrder(true);
+    EXPECT_GT(schemScene.getEntityDrawZ(lowerEnt),
+              schemScene.getEntityDrawZ(higherEnt));
+
+    // Body rect insets horizontally only on sides that have pins.
+    const auto bothBody =
+        SchematicScene::computeBodyRect({100.f, 50.f}, {120.f, 80.f}, true, true);
+    EXPECT_GT(bothBody.leftEdge, 40.f);
+    EXPECT_LT(bothBody.rightEdge, 160.f);
+    EXPECT_NEAR(bothBody.center.x, 100.f, 1e-3f);
+
+    const auto outOnlyBody = SchematicScene::computeBodyRect(
+        {100.f, 50.f}, {120.f, 80.f}, false, true);
+    EXPECT_NEAR(outOnlyBody.leftEdge, 40.f, 1e-3f);
+    EXPECT_LT(outOnlyBody.rightEdge, 160.f);
+
+    // Symmetric schematic pin placement on a 2-input, 1-output AND gate.
+    auto andDef = getOrRegisterTestAndDef();
+    ASSERT_NE(andDef, nullptr);
+    const UUID andId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(200.f, 80.f, 0.f),
+                               .compDef = andDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(andId, UUID::null);
+    const auto andLayout =
+        SchematicScene::computeNodeLayout(state, reg, state.findEntity(andId));
+    ASSERT_EQ(andLayout.ports.size(), 3u);
+    std::vector<SchematicScene::SchematicPortGeom> andInputs;
+    std::vector<SchematicScene::SchematicPortGeom> andOutputs;
+    for (const auto &p : andLayout.ports) {
+        if (p.isInput) {
+            andInputs.push_back(p);
+        } else {
+            andOutputs.push_back(p);
+        }
+    }
+    ASSERT_EQ(andInputs.size(), 2u);
+    ASSERT_EQ(andOutputs.size(), 1u);
+    EXPECT_NEAR((andInputs[0].tipPos.y + andInputs[1].tipPos.y) * 0.5f,
+                andLayout.body.center.y,
+                1e-3f);
+    EXPECT_NEAR(andOutputs[0].tipPos.y, andLayout.body.center.y, 1e-3f);
+    EXPECT_NEAR(andLayout.body.leftEdge - andInputs[0].tipPos.x,
+                SchematicScene::kPinLeadLength,
+                1e-3f);
+    EXPECT_NEAR(andOutputs[0].tipPos.x - andLayout.body.rightEdge,
+                SchematicScene::kPinLeadLength,
+                1e-3f);
+
+    // Destroying SchematicScene must not disturb the shared ISceneState.
+    schemScene.destroy();
+    EXPECT_TRUE(state.findEntity(compA) != entt::null);
+    EXPECT_TRUE(state.findEntity(compB) != entt::null);
+    EXPECT_FLOAT_EQ(reg.get<ECS::Comps::Transform>(entA).position.z, origZA);
+    EXPECT_FLOAT_EQ(reg.get<ECS::Comps::Transform>(entB).position.z, origZB);
 }

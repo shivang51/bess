@@ -4,6 +4,7 @@
 #include "bess_core/scene/camera.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/scene_driver.h"
+#include "bess_core/scene_v2/schematic_scene.h"
 #include "bess_wgpu/wgpu_texture.h"
 #include "common/logger.h"
 #include "imgui.h"
@@ -11,6 +12,8 @@
 #include "sub_systems/renderer_context.h"
 #include "ui/icons/FontAwesomeIcons_Remapped.h"
 #include "ui/ui_main/dialogs.h"
+#include "ui/ui_main/scene_viewport_panel.h"
+#include "ui/ui_main/ui_main.h"
 #include "ui/widgets/m_widgets.h"
 
 #include "png.h"
@@ -173,6 +176,9 @@ namespace Bess::UI {
             "Image Size %lux%lu px.", (uint64_t)imgSize.x, (uint64_t)imgSize.y);
 
         ImGui::Spacing();
+        ImGui::Checkbox("Schematic View", &m_exportSchematic);
+
+        ImGui::Spacing();
         ImGui::Spacing();
 
         if (ImGui::Button("Start Export")) {
@@ -187,6 +193,7 @@ namespace Bess::UI {
             imgSize = info.imgSize;
             info.path = exportPath;
             info.path /= fileName + ".png";
+            info.schematicMode = m_exportSchematic;
             exportScene(selectedScene, info);
         }
     }
@@ -213,6 +220,10 @@ namespace Bess::UI {
 
         fileName =
             std::format("{}_{:%Y-%m-%d_%H:%M:%S}", docName, localTime);
+
+        if (const auto vp = UIMain::getTargetSceneViewportPanel()) {
+            m_exportSchematic = vp->isSchematicMode();
+        }
 
         refreshSelectedScene();
         if (const auto scene = getSelectedScene()) {
@@ -522,13 +533,23 @@ namespace Bess::UI {
         camera->setPos(pos);
         camera->setZoom(info.scale);
 
+        std::shared_ptr<Core::Canvas::ISceneBase> renderScene = scene;
+        std::shared_ptr<Core::Canvas::SchematicScene> tempSchematic;
+        if (info.schematicMode) {
+            tempSchematic = std::make_shared<Core::Canvas::SchematicScene>();
+            tempSchematic->setSceneState(scene->getSceneState());
+            tempSchematic->setSceneId(scene->getSceneId());
+            tempSchematic->init();
+            renderScene = tempSchematic;
+        }
+
         for (int i = 0; i < snaps.y; i++) {
             pos.x = min.x + (snapSpan.x / 2.f);
             std::vector<std::vector<unsigned char>> snapsData;
             snapsData.reserve(snaps.x);
             for (int j = 0; j < snaps.x; j++) {
                 camera->setPos(pos);
-                renderSceneToTexture(scene,
+                renderSceneToTexture(renderScene,
                                      renderer,
                                      renderTarget,
                                      pickingTarget,
@@ -544,6 +565,9 @@ namespace Bess::UI {
                 convertReadbackToRgba(snapPixels);
                 if (snapPixels.empty()) {
                     BESS_ERROR("[ExportSceneView] Failed to read export snap");
+                    if (tempSchematic) {
+                        tempSchematic->destroy();
+                    }
                     renderTarget->destroy();
                     pickingTarget->destroy();
                     png_destroy_write_struct(&pngPtr, &pngInfoPtr);
@@ -568,6 +592,9 @@ namespace Bess::UI {
             pos.y += snapSpan.y;
         }
 
+        if (tempSchematic) {
+            tempSchematic->destroy();
+        }
         renderTarget->destroy();
         pickingTarget->destroy();
 

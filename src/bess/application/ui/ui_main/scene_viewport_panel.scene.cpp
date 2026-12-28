@@ -2,6 +2,7 @@
 #include "bess_core/g_app_context.h"
 #include "bess_core/scene/scene.h"
 #include "bess_core/scene_driver.h"
+#include "bess_core/scene_v2/schematic_scene.h"
 #include "bess_core/sub_systems/input_sub_system.h"
 #include "common/helpers.h"
 #include "common/types.h"
@@ -294,16 +295,20 @@ namespace Bess::UI {
     }
 
     void SceneViewportPanel::renderAttachedScene() {
-        const auto sceneDriver = GAppContext::getInstance()
-                                     .getSubSystem<Bess::ProjectSession>()
-                                     ->getSubSystem<SceneDriver>();
-        if (!m_attachedScene ||
-            sceneDriver->getSceneWithId(m_attachedScene->getSceneId()) !=
-                m_attachedScene) {
-            setAttachedScene(sceneDriver->getActiveScene());
+        auto &appCtx = GAppContext::getInstance();
+        auto session = appCtx.hasSubSystem<Bess::ProjectSession>()
+                           ? appCtx.getSubSystem<Bess::ProjectSession>()
+                           : nullptr;
+        if (session && session->hasSubSystem<SceneDriver>()) {
+            const auto sceneDriver = session->getSubSystem<SceneDriver>();
+            if (!m_attachedScene ||
+                sceneDriver->getSceneWithId(m_attachedScene->getSceneId()) !=
+                    m_attachedScene) {
+                setAttachedScene(sceneDriver->getActiveScene());
+            }
         }
 
-        if (!m_attachedScene || !m_sceneTexture || !m_pickingTexture ||
+        if (!m_attachedSceneV2 || !m_sceneTexture || !m_pickingTexture ||
             !hasRenderableViewport()) {
             return;
         }
@@ -314,14 +319,11 @@ namespace Bess::UI {
             return;
         }
 
-        const auto &appCtx = GAppContext::getInstance();
         const auto &renderCtx = appCtx.getSubSystem<RendererContext>();
-        const auto &renderer = renderCtx->getRenderer();
+        const auto &renderer = renderCtx ? renderCtx->getRenderer() : nullptr;
         if (!renderer) {
             return;
         }
-
-        bool isSchemMode = isSchematicMode();
 
         Canvas::View2D view{
             .camera = m_camera,
@@ -329,15 +331,21 @@ namespace Bess::UI {
             .drawRenderTarget = sceneHandle,
             .pickingRenderTarget = pickingHandle,
             .viewportCtx = m_viewportCtx,
-            .simEngine = appCtx.getSubSystem<ProjectSession>()
-                             ->getSubSystem<SimEngine::SimulationEngine>(),
+            .simEngine =
+                session ? session->getSubSystem<SimEngine::SimulationEngine>()
+                        : nullptr,
         };
 
-        // m_attachedScene->draw(view);
-        //
-        // if (m_attachedScene->getIsFirstFrame()) {
-        //     m_attachedScene->setIsFirstFrame(false);
-        // }
+        if (isSchematicMode() && m_schematicSceneV2) {
+            if (m_schematicSceneV2->getSceneState() !=
+                m_attachedSceneV2->getSceneState()) {
+                m_schematicSceneV2->setSceneState(
+                    m_attachedSceneV2->getSceneState());
+                m_schematicSceneV2->setSceneId(m_attachedSceneV2->getSceneId());
+            }
+            m_schematicSceneV2->draw(view);
+            return;
+        }
 
         m_attachedSceneV2->draw(view);
     }

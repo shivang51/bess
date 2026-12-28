@@ -8,6 +8,7 @@
 #include "bess_core/scene_driver.h"
 #include "bess_core/scene_v2/components_scene.h"
 #include "bess_core/scene_v2/scene_driver.h"
+#include "bess_core/scene_v2/schematic_scene.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "bess_wgpu/wgpu_texture.h"
@@ -70,12 +71,21 @@ namespace Bess::UI {
                 driver->setActiveSceneId(activeV2->getSceneId());
             }
         }
+        m_schematicSceneV2 = std::make_shared<Core::Canvas::SchematicScene>();
+        m_schematicSceneV2->setSceneState(activeV2->getSceneState());
+        m_schematicSceneV2->setSceneId(activeV2->getSceneId());
+        m_schematicSceneV2->init();
         setAttachedSceneV2(activeV2);
     }
 
     void SceneViewportPanel::onSceneV2Attached() {
         if (m_attachedSceneV2) {
             m_client.attachScene(m_attachedSceneV2);
+            if (m_schematicSceneV2) {
+                m_schematicSceneV2->setSceneState(
+                    m_attachedSceneV2->getSceneState());
+                m_schematicSceneV2->setSceneId(m_attachedSceneV2->getSceneId());
+            }
         }
     }
 
@@ -219,6 +229,10 @@ namespace Bess::UI {
         if (m_pickingTexture != nullptr) {
             m_pickingTexture->destroy();
             m_pickingTexture = nullptr;
+        }
+        if (m_schematicSceneV2 != nullptr) {
+            m_schematicSceneV2->destroy();
+            m_schematicSceneV2 = nullptr;
         }
 
         m_viewportCtx->reset();

@@ -16,6 +16,9 @@
 
 namespace Bess {
     struct MouseButtonState;
+    namespace Core::Canvas {
+        class SchematicScene;
+    }
 } // namespace Bess
 
 namespace Bess::UI {
@@ -133,6 +136,7 @@ namespace Bess::UI {
         UUID m_nextSceneId = UUID::null;
         std::shared_ptr<Canvas::Scene> m_attachedScene;
         std::shared_ptr<Core::Canvas::ISceneBase> m_attachedSceneV2;
+        std::shared_ptr<Core::Canvas::SchematicScene> m_schematicSceneV2;
         std::shared_ptr<Core::Renderer::ITexture> m_sceneTexture = nullptr;
         std::shared_ptr<Core::Renderer::ITexture> m_pickingTexture = nullptr;
         std::shared_ptr<Camera> m_camera = nullptr;

@@ -29,6 +29,7 @@ namespace Bess::UI {
         glm::ivec2 imgSize;
         std::filesystem::path path;
         UUID sceneId = UUID::null;
+        bool schematicMode = false;
     };
 
     class BESS_API SceneExportWindow : public Panel {
@@ -65,5 +66,6 @@ namespace Bess::UI {
         UUID m_selectedSceneId = UUID::null;
 
         int zoom = 4;
+        bool m_exportSchematic = false;
     };
 } // namespace Bess::UI
