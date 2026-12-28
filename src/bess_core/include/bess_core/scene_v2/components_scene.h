@@ -16,6 +16,7 @@ namespace Bess::Core::Canvas {
         void destroy() override;
         void update(TimeMs ts) override;
         void draw(View2D &view) override;
+        void clear() override;
 
         SceneUISystem *getUISystem() override {
             return &m_uiSystem;

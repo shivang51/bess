@@ -3,6 +3,7 @@
 #include "bess_core/project_session/project_transaction_v2.h"
 #include "bess_core/scene_v2/connection_ops.h"
 #include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/scene_v2/scene_clipboard.h"
 #include "bess_core/scene_v2/slot_ops.h"
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
@@ -1349,6 +1350,167 @@ namespace Bess::Core::ActionSystem {
                 },
         };
         registerAction(std::move(resizePortSideAction));
+
+        auto hasCopyableSelection = [](const ActionExecCtx &ctx) -> bool {
+            if (!ctx.sceneCtx.state || !ctx.resolveSession()) {
+                return false;
+            }
+            const auto &reg = ctx.sceneCtx.state->getRegistry();
+            auto view = reg.view<Canvas::ECS::Comps::Selected,
+                                 Canvas::ECS::Comps::Id>();
+            for (const entt::entity ent : view) {
+                if (!reg.any_of<Canvas::ECS::Comps::Port,
+                                Canvas::ECS::Comps::Connection,
+                                Canvas::ECS::Comps::ConnectionJoint>(ent)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        ActionDesc copyAction{
+            .name = "scene.copy",
+            .description = "Copies selected entities to the V2 scene clipboard",
+            .scope = ActionScope::scene,
+            .defaultTriggers =
+                {
+                    ActionTrigger::newTrigger()
+                        .withMetaKey(MetaKey::ctrl)
+                        .withKey(KeyCode::c)
+                        .withScope(ActionScope::scene),
+                },
+            .canExecuteCB = hasCopyableSelection,
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    if (!ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "No active scene state or project session");
+                    }
+                    const size_t count =
+                        Canvas::SceneClipboardV2::instance().copySelection(
+                            *sess, *ctx.sceneCtx.state);
+                    if (count == 0) {
+                        return ActionResult::failure("No entities selected");
+                    }
+                    return ActionResult::success(count);
+                },
+        };
+        registerAction(std::move(copyAction));
+
+        ActionDesc cutAction{
+            .name = "scene.cut",
+            .description =
+                "Copies selected entities to the clipboard and deletes them",
+            .scope = ActionScope::scene,
+            .defaultTriggers =
+                {
+                    ActionTrigger::newTrigger()
+                        .withMetaKey(MetaKey::ctrl)
+                        .withKey(KeyCode::x)
+                        .withScope(ActionScope::scene),
+                },
+            .canExecuteCB = hasCopyableSelection,
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    if (!ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "No active scene state or project session");
+                    }
+                    const size_t count =
+                        Canvas::SceneClipboardV2::instance().copySelection(
+                            *sess, *ctx.sceneCtx.state);
+                    if (count == 0) {
+                        return ActionResult::failure("No entities selected");
+                    }
+                    return deleteSelectedEntities(ctx);
+                },
+        };
+        registerAction(std::move(cutAction));
+
+        ActionDesc pasteAction{
+            .name = "scene.paste",
+            .description = "Pastes entities from the V2 scene clipboard",
+            .scope = ActionScope::scene,
+            .defaultTriggers =
+                {
+                    ActionTrigger::newTrigger()
+                        .withMetaKey(MetaKey::ctrl)
+                        .withKey(KeyCode::v)
+                        .withScope(ActionScope::scene),
+                },
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    return ctx.sceneCtx.state != nullptr &&
+                           ctx.resolveSession() != nullptr &&
+                           !Canvas::SceneClipboardV2::instance().empty();
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    if (!ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "No active scene state or project session");
+                    }
+                    if (Canvas::SceneClipboardV2::instance().empty()) {
+                        return ActionResult::failure("Clipboard is empty");
+                    }
+                    std::optional<glm::vec2> targetPos;
+                    if (const auto *payload =
+                            ctx.getPayload<Actions::PasteEntitiesPayload>()) {
+                        targetPos = payload->targetPos;
+                    }
+                    auto pastedIds = Canvas::SceneClipboardV2::instance().paste(
+                        *sess,
+                        ctx.sceneCtx.sceneId,
+                        *ctx.sceneCtx.state,
+                        targetPos);
+                    if (pastedIds.empty()) {
+                        return ActionResult::failure(
+                            "Could not paste clipboard entities");
+                    }
+                    return ActionResult::success(std::move(pastedIds));
+                },
+        };
+        registerAction(std::move(pasteAction));
+
+        ActionDesc duplicateAction{
+            .name = "scene.duplicate",
+            .description = "Duplicates selected entities in place with offset",
+            .scope = ActionScope::scene,
+            .defaultTriggers =
+                {
+                    ActionTrigger::newTrigger()
+                        .withMetaKey(MetaKey::ctrl)
+                        .withKey(KeyCode::d)
+                        .withScope(ActionScope::scene),
+                },
+            .canExecuteCB = hasCopyableSelection,
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    if (!ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "No active scene state or project session");
+                    }
+                    // Keep Ctrl+D on a local clipboard so it doesn't overwrite
+                    // whatever the user copied with Ctrl+C.
+                    Canvas::SceneClipboardV2 localClip;
+                    if (localClip.copySelection(*sess, *ctx.sceneCtx.state) ==
+                        0) {
+                        return ActionResult::failure("No entities selected");
+                    }
+                    auto pastedIds = localClip.paste(
+                        *sess, ctx.sceneCtx.sceneId, *ctx.sceneCtx.state);
+                    if (pastedIds.empty()) {
+                        return ActionResult::failure(
+                            "Could not duplicate selected entities");
+                    }
+                    return ActionResult::success(std::move(pastedIds));
+                },
+        };
+        registerAction(std::move(duplicateAction));
 
         registerAction(Actions::AddCompAction());
     }

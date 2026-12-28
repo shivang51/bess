@@ -592,6 +592,14 @@ namespace Bess::Core::Canvas {
         m_simSyncSystem.reset();
     }
 
+    void ComponentsScene::clear() {
+        if (m_sceneState) {
+            m_sceneState->clear();
+        }
+        m_simSyncSystem.reset();
+        m_uiSystem.init(m_sceneState);
+    }
+
     void ComponentsScene::update(TimeMs ts) {
         m_uiSystem.update(ts);
     }

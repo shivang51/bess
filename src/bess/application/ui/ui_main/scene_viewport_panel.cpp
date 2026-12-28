@@ -49,31 +49,47 @@ namespace Bess::UI {
         m_pickingTexture->init();
 
         m_camera = std::make_shared<Camera>(800.f, 600.f);
-        m_attachedSceneV2 = std::make_shared<Core::Canvas::ComponentsScene>();
-        m_attachedSceneV2->init();
-
-        // FIXME(Shivang): Move Scene Reg to good place
-        auto ctx = GAppContext::getInstance().getSubSystem<ProjectSession>();
-        auto driver = ctx->getSubSystem<Core::SceneDriverV2>();
-        driver->registerScene(m_attachedSceneV2);
-				driver->setActiveSceneId(m_attachedSceneV2->getSceneId());
 
         m_flags |=
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
 
         m_client.init();
 
-        // temp
-        m_client.attachScene(m_attachedSceneV2);
+        auto ctx = GAppContext::getInstance().getSubSystem<ProjectSession>();
+        auto driver = ctx->getSubSystem<Core::SceneDriverV2>();
+        auto activeV2 = driver ? driver->getActiveScene() : nullptr;
+        if (!activeV2) {
+            activeV2 = std::make_shared<Core::Canvas::ComponentsScene>();
+            activeV2->init();
+            if (driver) {
+                driver->registerScene(activeV2);
+                driver->setRootSceneId(activeV2->getSceneId());
+                driver->setActiveSceneId(activeV2->getSceneId());
+            }
+        }
+        setAttachedSceneV2(activeV2);
+    }
+
+    void SceneViewportPanel::onSceneV2Attached() {
+        if (m_attachedSceneV2) {
+            m_client.attachScene(m_attachedSceneV2);
+        }
     }
 
     void SceneViewportPanel::update(TimeMs ts) {
         if (!m_wasRendered)
             return;
 
-        auto sceneDriver = GAppContext::getInstance()
-                               .getSubSystem<Bess::ProjectSession>()
-                               ->getSubSystem<SceneDriver>();
+        auto session = GAppContext::getInstance()
+                           .getSubSystem<Bess::ProjectSession>();
+        auto sceneDriver = session->getSubSystem<SceneDriver>();
+        auto driverV2 = session->getSubSystem<Core::SceneDriverV2>();
+        if (driverV2) {
+            const auto activeV2 = driverV2->getActiveScene();
+            if (activeV2 && m_attachedSceneV2 != activeV2) {
+                setAttachedSceneV2(activeV2);
+            }
+        }
         const auto activeScene = sceneDriver->getActiveScene();
         if (!m_attachedScene ||
             sceneDriver->getSceneWithId(m_attachedScene->getSceneId()) !=

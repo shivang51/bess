@@ -1,0 +1,529 @@
+#include "bess_core/scene_v2/scene_clipboard.h"
+#include "bess_core/project_session/project_transaction_v2.h"
+#include "bess_core/scene_v2/connection_ops.h"
+#include "bess_core/scene_v2/entt_components.h"
+#include "common/logger.h"
+#include "simulation_engine.h"
+
+#include <algorithm>
+#include <limits>
+#include <optional>
+#include <utility>
+
+namespace Bess::Core::Canvas {
+    namespace {
+        void collectWithDescendants(const ISceneState &state,
+                                    const entt::registry &reg,
+                                    const UUID &rootId,
+                                    OrderedSet<UUID> &out) {
+            if (rootId == UUID::null || out.contains(rootId)) {
+                return;
+            }
+            const entt::entity ent = state.findEntity(rootId);
+            if (ent == entt::null || !reg.valid(ent)) {
+                return;
+            }
+            out.insert(rootId);
+            if (const auto *children = reg.try_get<ECS::Comps::Children>(ent)) {
+                for (const UUID &childId : children->children) {
+                    collectWithDescendants(state, reg, childId, out);
+                }
+            }
+        }
+
+        UUID remapOrNull(const HashMap<UUID, UUID> &map, const UUID &orig) {
+            if (orig == UUID::null) {
+                return UUID::null;
+            }
+            if (const auto it = map.find(orig); it != map.end()) {
+                return it->second;
+            }
+            return UUID::null;
+        }
+
+        template <typename TSet>
+        void remapAndFilterSet(const HashMap<UUID, UUID> &map, TSet &set) {
+            TSet remapped;
+            for (const UUID &orig : set) {
+                if (const auto it = map.find(orig); it != map.end()) {
+                    remapped.insert(it->second);
+                }
+            }
+            set = std::move(remapped);
+        }
+    } // namespace
+
+    SceneClipboardV2 &SceneClipboardV2::instance() {
+        static SceneClipboardV2 inst;
+        return inst;
+    }
+
+    void SceneClipboardV2::clear() {
+        m_entities.clear();
+        m_simEdges.clear();
+        m_anchorCenter = {0.f, 0.f};
+        m_pasteCount = 0;
+    }
+
+    bool SceneClipboardV2::empty() const noexcept {
+        return m_entities.empty();
+    }
+
+    size_t SceneClipboardV2::entityCount() const noexcept {
+        return m_entities.size();
+    }
+
+    size_t SceneClipboardV2::copySelection(ProjectSession &session,
+                                           const ISceneState &sceneState) {
+        ECS::Comps::registerBuiltinComponents();
+
+        const auto &reg = sceneState.getRegistry();
+        OrderedSet<UUID> copiedIds;
+
+        // Seed from selected top-level items (nodes, probes, etc.) and their
+        // children. Skip bare ports, wires, and joints here so we never paste
+        // disconnected orphans; valid internal wires/joints get pulled in next.
+        reg.view<ECS::Comps::Selected, ECS::Comps::Id>().each(
+            [&](entt::entity ent,
+                const ECS::Comps::Selected &,
+                const ECS::Comps::Id &id) {
+                if (reg.any_of<ECS::Comps::Port,
+                               ECS::Comps::Connection,
+                               ECS::Comps::ConnectionJoint>(ent)) {
+                    return;
+                }
+                collectWithDescendants(sceneState, reg, id.id, copiedIds);
+            });
+
+        if (copiedIds.empty()) {
+            return 0;
+        }
+
+        clear();
+
+        // Pull in any wire whose endpoints are both inside the copied subgraph,
+        // repeating until nested joints and their branch wires stabilize.
+        bool changed = true;
+        while (changed) {
+            changed = false;
+
+            reg.view<ECS::Comps::Id, ECS::Comps::Connection>().each(
+                [&](entt::entity,
+                    const ECS::Comps::Id &id,
+                    const ECS::Comps::Connection &conn) {
+                    if (copiedIds.contains(id.id) ||
+                        !copiedIds.contains(conn.endPortId)) {
+                        return;
+                    }
+                    if (copiedIds.contains(conn.startPortId)) {
+                        copiedIds.insert(id.id);
+                        changed = true;
+                        return;
+                    }
+                    const entt::entity startEnt =
+                        sceneState.findEntity(conn.startPortId);
+                    if (startEnt != entt::null && reg.valid(startEnt)) {
+                        if (const auto *joint =
+                                reg.try_get<ECS::Comps::ConnectionJoint>(
+                                    startEnt);
+                            joint &&
+                            copiedIds.contains(joint->hostConnectionId)) {
+                            copiedIds.insert(conn.startPortId);
+                            copiedIds.insert(id.id);
+                            changed = true;
+                        }
+                    }
+                });
+
+            reg.view<ECS::Comps::Id, ECS::Comps::ConnectionJoint>().each(
+                [&](entt::entity,
+                    const ECS::Comps::Id &id,
+                    const ECS::Comps::ConnectionJoint &joint) {
+                    if (copiedIds.contains(id.id) ||
+                        !copiedIds.contains(joint.hostConnectionId)) {
+                        return;
+                    }
+                    for (const UUID &branchId : joint.branchConnections) {
+                        if (copiedIds.contains(branchId)) {
+                            copiedIds.insert(id.id);
+                            changed = true;
+                            break;
+                        }
+                    }
+                });
+        }
+
+        const auto &metas = ECS::Comps::getAllComponentMetas();
+        const uint32_t idTid = ECS::Comps::getId<ECS::Comps::Id>();
+        auto &sim = session.sim();
+
+        glm::vec2 minPos{std::numeric_limits<float>::max()};
+        glm::vec2 maxPos{std::numeric_limits<float>::lowest()};
+        bool hasBounds = false;
+
+        m_entities.reserve(copiedIds.size());
+        for (const UUID &entId : copiedIds) {
+            const entt::entity ent = sceneState.findEntity(entId);
+            if (ent == entt::null || !reg.valid(ent)) {
+                continue;
+            }
+
+            CopiedEntity entry;
+            entry.origId = entId;
+            entry.isRoot = !reg.all_of<ECS::Comps::Parent>(ent);
+
+            if (entry.isRoot) {
+                if (const auto *tf = reg.try_get<ECS::Comps::Transform>(ent)) {
+                    minPos.x = std::min(minPos.x, tf->position.x);
+                    minPos.y = std::min(minPos.y, tf->position.y);
+                    maxPos.x = std::max(maxPos.x, tf->position.x);
+                    maxPos.y = std::max(maxPos.y, tf->position.y);
+                    hasBounds = true;
+                }
+            }
+
+            // Capture core.Id first so paste creates and indexes IDs up front.
+            auto captureComp = [&](const ECS::Comps::ComponentMeta &meta) {
+                if (!meta.serializable || !meta.persistToDisk || !meta.hasFn ||
+                    !meta.writeBytesFn || !meta.hasFn(reg, ent)) {
+                    return;
+                }
+                ComponentBlob blob;
+                blob.typeId = meta.id;
+                void *compPtr = meta.getFn(const_cast<entt::registry &>(reg),
+                                           ent);
+                meta.writeBytesFn(blob.bytes, compPtr);
+                entry.components.push_back(std::move(blob));
+            };
+
+            if (const auto *idMeta = ECS::Comps::getMetaByTId(idTid)) {
+                captureComp(*idMeta);
+            }
+            for (const auto &meta : metas) {
+                if (meta.id == idTid) {
+                    continue;
+                }
+                captureComp(meta);
+            }
+
+            if (const auto *handle =
+                    reg.try_get<ECS::Comps::SimEngineHandle>(ent);
+                handle && handle->simId != UUID::null) {
+                entry.origSimId = handle->simId;
+                const auto liveDef = sim.getComponentDefinition(handle->simId);
+                const auto &effectiveDef = liveDef ? liveDef : handle->def;
+                if (effectiveDef) {
+                    entry.compDef = effectiveDef->clone();
+                    if (effectiveDef->getBehaviorType() ==
+                        ::Bess::SimEngine::ComponentBehaviorType::input) {
+                        const auto outDesc =
+                            effectiveDef->getOutputPortDescriptor();
+                        const size_t count = outDesc.portCount();
+                        entry.inputPortStates.reserve(count);
+                        for (size_t idx = 0; idx < count; ++idx) {
+                            const int portIdx = static_cast<int>(idx);
+                            const ::Bess::SimEngine::PortRef ref{
+                                .componentId = handle->simId,
+                                .direction =
+                                    ::Bess::SimEngine::PortDirection::output,
+                                .signalKind = outDesc.signalKindAt(portIdx),
+                                .index = portIdx,
+                            };
+                            entry.inputPortStates.emplace_back(
+                                portIdx, sim.getPortState(ref));
+                        }
+                    }
+                }
+            }
+
+            if (const auto *conn = reg.try_get<ECS::Comps::Connection>(ent)) {
+                const UUID srcPortId = conn->sourcePortId != UUID::null
+                                           ? conn->sourcePortId
+                                           : conn->startPortId;
+                const entt::entity srcEnt = sceneState.findEntity(srcPortId);
+                const entt::entity dstEnt =
+                    sceneState.findEntity(conn->endPortId);
+                const auto *srcPort =
+                    (srcEnt != entt::null && reg.valid(srcEnt))
+                        ? reg.try_get<ECS::Comps::Port>(srcEnt)
+                        : nullptr;
+                const auto *dstPort =
+                    (dstEnt != entt::null && reg.valid(dstEnt))
+                        ? reg.try_get<ECS::Comps::Port>(dstEnt)
+                        : nullptr;
+                if (srcPort && dstPort && !srcPort->isResizeTrigger &&
+                    !dstPort->isResizeTrigger) {
+                    const CopiedSimEdge edge{
+                        .origSrcSimId = srcPort->simId,
+                        .srcIdx = srcPort->idx,
+                        .srcKind = srcPort->kind,
+                        .origDstSimId = dstPort->simId,
+                        .dstIdx = dstPort->idx,
+                        .dstKind = dstPort->kind,
+                    };
+                    if (std::ranges::find(m_simEdges, edge) ==
+                        m_simEdges.end()) {
+                        m_simEdges.push_back(edge);
+                    }
+                }
+            }
+
+            m_entities.push_back(std::move(entry));
+        }
+
+        if (hasBounds) {
+            m_anchorCenter = (minPos + maxPos) * 0.5f;
+        }
+        m_pasteCount = 0;
+        return m_entities.size();
+    }
+
+    std::vector<UUID>
+    SceneClipboardV2::paste(ProjectSession &session,
+                            const UUID &sceneId,
+                            ISceneState &sceneState,
+                            std::optional<glm::vec2> targetPos) {
+        if (m_entities.empty()) {
+            return {};
+        }
+
+        ECS::Comps::registerBuiltinComponents();
+        auto &reg = sceneState.getRegistry();
+        auto &sim = session.sim();
+
+        glm::vec2 delta{0.f, 0.f};
+        if (targetPos.has_value()) {
+            delta = *targetPos - m_anchorCenter;
+        } else {
+            ++m_pasteCount;
+            delta = glm::vec2(28.f, 28.f) * static_cast<float>(m_pasteCount);
+        }
+
+        HashMap<UUID, UUID> entityIdMap;
+        HashMap<UUID, UUID> simIdMap;
+        entityIdMap.reserve(m_entities.size());
+
+        for (const auto &entry : m_entities) {
+            entityIdMap[entry.origId] = UUID{};
+            if (entry.origSimId != UUID::null &&
+                !simIdMap.contains(entry.origSimId)) {
+                simIdMap[entry.origSimId] = UUID{};
+            }
+        }
+
+        auto txn = session.hasSubSystem<ProjectTxV2>()
+                       ? session.getSubSystem<ProjectTxV2>()
+                       : nullptr;
+        std::optional<ProjectTxV2::ScopedTxn> txnScope;
+        if (txn) {
+            txnScope.emplace(txn->beginScope(sceneId));
+        }
+        TxnContext *txnCtx = txnScope ? &txnScope->ctx() : nullptr;
+
+        // Add simulation components first so we can bail out cleanly before
+        // touching the ECS if any driver refuses a component.
+        std::vector<UUID> createdSimIds;
+        for (const auto &entry : m_entities) {
+            if (entry.origSimId == UUID::null || !entry.compDef) {
+                continue;
+            }
+            const UUID newSimId = simIdMap.at(entry.origSimId);
+            auto clonedDef = entry.compDef->clone();
+            if (!sim.addComponentWithId(newSimId, clonedDef)) {
+                BESS_WARN("SceneClipboardV2::paste failed to add cloned sim "
+                          "component '{}'",
+                          entry.compDef->getName());
+                for (const UUID &simId : createdSimIds) {
+                    sim.deleteComponent(simId);
+                }
+                if (txnScope) {
+                    txnScope->cancel();
+                }
+                return {};
+            }
+            createdSimIds.push_back(newSimId);
+
+            if (txnCtx && txnCtx->started) {
+                txnCtx->recordSimOp(SimTxnOp{
+                    .type = SimOpType::addComp,
+                    .compId = newSimId,
+                    .def = clonedDef->clone(),
+                    .initialOutputStates = entry.inputPortStates,
+                });
+            }
+
+            for (const auto &[portIdx, state] : entry.inputPortStates) {
+                sim.setOutputPortState(newSimId, portIdx, state);
+            }
+        }
+
+        // Create entities with fresh UUIDs and unpack raw component bytes.
+        const uint32_t idTid = ECS::Comps::getId<ECS::Comps::Id>();
+        std::vector<std::pair<UUID, entt::entity>> createdEntities;
+        createdEntities.reserve(m_entities.size());
+        std::vector<UUID> pastedRootIds;
+
+        for (const auto &entry : m_entities) {
+            const UUID newId = entityIdMap.at(entry.origId);
+            const entt::entity ent = reg.create();
+
+            for (const auto &blob : entry.components) {
+                void *valPtr = ECS::Comps::addCompByTId(blob.typeId, reg, ent);
+                if (!valPtr) {
+                    continue;
+                }
+                Utils::Buffer readBuf;
+                readBuf.assign(blob.bytes.bytes(), blob.bytes.size());
+                ECS::Comps::readBytesByTid(blob.typeId, readBuf, valPtr);
+                if (blob.typeId == idTid) {
+                    reg.get<ECS::Comps::Id>(ent).id = newId;
+                    sceneState.reindexEntity(ent);
+                }
+            }
+
+            if (!reg.all_of<ECS::Comps::Id>(ent)) {
+                reg.emplace<ECS::Comps::Id>(ent, newId);
+                sceneState.reindexEntity(ent);
+            }
+
+            createdEntities.emplace_back(newId, ent);
+            if (entry.isRoot) {
+                pastedRootIds.push_back(newId);
+            }
+        }
+
+        // Remap internal UUID/sim links, offset pasted roots, and drop any
+        // external links that pointed outside the copied subgraph.
+        for (const auto &[newId, ent] : createdEntities) {
+            (void)newId;
+            if (auto *parent = reg.try_get<ECS::Comps::Parent>(ent)) {
+                parent->parentId = remapOrNull(entityIdMap, parent->parentId);
+                parent->entId = sceneState.findEntity(parent->parentId);
+            } else if (auto *tf = reg.try_get<ECS::Comps::Transform>(ent)) {
+                tf->position.x += delta.x;
+                tf->position.y += delta.y;
+            }
+
+            if (auto *children = reg.try_get<ECS::Comps::Children>(ent)) {
+                remapAndFilterSet(entityIdMap, children->children);
+            }
+
+            if (auto *port = reg.try_get<ECS::Comps::Port>(ent)) {
+                port->simId = remapOrNull(simIdMap, port->simId);
+                if (!port->isResizeTrigger) {
+                    (void)reg.get_or_emplace<ECS::Comps::PortStateCache>(ent);
+                }
+            }
+
+            if (auto *pc = reg.try_get<ECS::Comps::PortConnections>(ent)) {
+                remapAndFilterSet(entityIdMap, pc->connections);
+            }
+
+            if (auto *conn = reg.try_get<ECS::Comps::Connection>(ent)) {
+                conn->startPortId = remapOrNull(entityIdMap, conn->startPortId);
+                conn->endPortId = remapOrNull(entityIdMap, conn->endPortId);
+                conn->sourcePortId =
+                    remapOrNull(entityIdMap, conn->sourcePortId);
+                remapAndFilterSet(entityIdMap, conn->joints);
+                auto &cache =
+                    reg.get_or_emplace<ECS::Comps::ConnectionRouteCache>(ent);
+                cache.valid = false;
+            }
+
+            if (auto *joint = reg.try_get<ECS::Comps::ConnectionJoint>(ent)) {
+                joint->hostConnectionId =
+                    remapOrNull(entityIdMap, joint->hostConnectionId);
+                joint->sourcePortId =
+                    remapOrNull(entityIdMap, joint->sourcePortId);
+                remapAndFilterSet(entityIdMap, joint->branchConnections);
+            }
+
+            if (auto *handle = reg.try_get<ECS::Comps::SimEngineHandle>(ent)) {
+                handle->simId = remapOrNull(simIdMap, handle->simId);
+                handle->netId = UUID::null;
+                handle->def = handle->simId != UUID::null
+                                  ? sim.getComponentDefinition(handle->simId)
+                                  : nullptr;
+            }
+
+            if (auto *probe = reg.try_get<ECS::Comps::PortProbe>(ent)) {
+                probe->probedPortId =
+                    remapOrNull(entityIdMap, probe->probedPortId);
+                (void)reg.get_or_emplace<ECS::Comps::PortProbeHistory>(ent);
+            }
+        }
+
+        // Snapshot final post-remap components for undo (core.Id first so
+        // reverse playback deletes entities cleanly).
+        if (txnCtx && txnCtx->started) {
+            const auto &metas = ECS::Comps::getAllComponentMetas();
+            for (const auto &[newId, ent] : createdEntities) {
+                auto recordMeta = [&](const ECS::Comps::ComponentMeta &meta) {
+                    if (!meta.serializable || !meta.persistToDisk ||
+                        !meta.hasFn || !meta.hasFn(reg, ent)) {
+                        return;
+                    }
+                    TxnChange ch;
+                    ch.changeType = ChangeType::create;
+                    ch.typeId = meta.id;
+                    ch.entityId = newId;
+                    ch.valPtr = meta.getFn(reg, ent);
+                    txnCtx->submitChange(ch);
+                };
+
+                if (const auto *idMeta = ECS::Comps::getMetaByTId(idTid)) {
+                    recordMeta(*idMeta);
+                }
+                for (const auto &meta : metas) {
+                    if (meta.id == idTid) {
+                        continue;
+                    }
+                    recordMeta(meta);
+                }
+            }
+        }
+
+        for (const auto &edge : m_simEdges) {
+            const UUID newSrcSimId = remapOrNull(simIdMap, edge.origSrcSimId);
+            const UUID newDstSimId = remapOrNull(simIdMap, edge.origDstSimId);
+            if (newSrcSimId == UUID::null || newDstSimId == UUID::null) {
+                continue;
+            }
+            const ::Bess::SimEngine::PortRef srcRef{
+                .componentId = newSrcSimId,
+                .direction = ::Bess::SimEngine::PortDirection::output,
+                .signalKind = edge.srcKind,
+                .index = edge.srcIdx,
+            };
+            const ::Bess::SimEngine::PortRef dstRef{
+                .componentId = newDstSimId,
+                .direction = ::Bess::SimEngine::PortDirection::input,
+                .signalKind = edge.dstKind,
+                .index = edge.dstIdx,
+            };
+            if (sim.connectPorts(srcRef, dstRef, false) && txnCtx &&
+                txnCtx->started) {
+                txnCtx->recordSimOp(SimTxnOp{
+                    .type = SimOpType::connectPorts,
+                    .src = srcRef,
+                    .dst = dstRef,
+                });
+            }
+        }
+
+        if (txnScope) {
+            txnScope->commit();
+        }
+
+        // Select the pasted roots so they can be dragged into place right away.
+        reg.clear<ECS::Comps::Selected>();
+        for (const UUID &rootId : pastedRootIds) {
+            const entt::entity ent = sceneState.findEntity(rootId);
+            if (ent != entt::null && reg.valid(ent)) {
+                reg.emplace_or_replace<ECS::Comps::Selected>(ent);
+            }
+        }
+
+        return pastedRootIds;
+    }
+} // namespace Bess::Core::Canvas

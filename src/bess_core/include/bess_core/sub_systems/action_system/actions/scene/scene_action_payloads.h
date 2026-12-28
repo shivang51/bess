@@ -65,4 +65,8 @@ namespace Bess::Core::ActionSystem::Actions {
         int delta = 0; // +1 to grow, -1 to shrink
         bool allowDisconnect = false;
     };
+
+    struct BESS_API PasteEntitiesPayload {
+        std::optional<glm::vec2> targetPos;
+    };
 } // namespace Bess::Core::ActionSystem::Actions

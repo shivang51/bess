@@ -88,6 +88,7 @@ set(Header_Files
 	"include/bess_core/project_session/project_document.h"
 	"include/bess_core/project_session/project_session.h"
 	"include/bess_core/project_session/project_transaction.h"
+	"include/bess_core/project_session/project_archive_service.h"
 	"include/bess_core/project_session/status.h"
 
 	"include/bess_core/scene_v2/scene_base.h"
@@ -96,6 +97,8 @@ set(Header_Files
 	"include/bess_core/scene_v2/slot_ops.h"
 	"include/bess_core/scene_v2/node_ui_registry.h"
 	"include/bess_core/scene_v2/scene_ui_system.h"
+	"include/bess_core/scene_v2/scene_binary_serializer.h"
+	"include/bess_core/scene_v2/scene_clipboard.h"
 	"include/bess_core/viewport_client/viewport_client.h"
 
 	"include/bess_core/asset_manager/asset_loader.h"
@@ -188,6 +191,7 @@ set(Source_Files
 	"src/bess_core/project_session/project_session.cpp"
 	"src/bess_core/project_session/project_transaction.cpp"
 	"src/bess_core/project_session/project_transaction_v2.cpp"
+	"src/bess_core/project_session/project_archive_service.cpp"
 	"src/bess_core/project_session/session_priv.h"
 	"src/bess_core/scene_v2/scene_base.cpp"
 	"src/bess_core/scene_v2/entt_components.cpp"
@@ -198,6 +202,8 @@ set(Source_Files
 	"src/bess_core/scene_v2/slot_ops.cpp"
 	"src/bess_core/scene_v2/node_ui_registry.cpp"
 	"src/bess_core/scene_v2/scene_ui_system.cpp"
+	"src/bess_core/scene_v2/scene_binary_serializer.cpp"
+	"src/bess_core/scene_v2/scene_clipboard.cpp"
 	"src/bess_core/g_app_context.cpp"
 	
 	"src/bess_core/renderer/font.cpp"

@@ -22,13 +22,15 @@ namespace Bess::Core::Canvas::ECS::Comps {
     using namespace ::Bess::SimEngine;
     using ::Bess::SimEngine::Drivers::CompDef;
 
-    // Type-erased metadata backing undo/redo, delete, copy/paste, and future
-    // disk serialization for every registered ECS component.
+    // Runtime metadata used by undo/redo, deletion, clipboard copy/paste, and
+    // binary scene persistence.
     struct BESS_API ComponentMeta {
         uint32_t id = 0;
         std::string name;
         std::type_index typeIndex = std::type_index(typeid(void));
         bool serializable = true;
+        bool persistToDisk = true;
+        uint16_t schemaVersion = 1;
 
         std::function<bool(const entt::registry &, entt::entity)> hasFn;
         std::function<void *(entt::registry &, entt::entity)> getFn;
@@ -36,6 +38,9 @@ namespace Bess::Core::Canvas::ECS::Comps {
         std::function<bool(entt::registry &, entt::entity)> removeFn;
         std::function<void(Utils::Buffer &, void *)> readBytesFn;
         std::function<void(Utils::Buffer &, void *)> writeBytesFn;
+        // Optional reader for upgrading payloads saved under an older schema.
+        std::function<bool(Utils::Buffer &, uint16_t storedVersion, void *)>
+            migrateReadFn;
     };
 
     namespace _ {
@@ -43,14 +48,22 @@ namespace Bess::Core::Canvas::ECS::Comps {
     } // namespace _
 
     template <typename TComp>
-    BESS_API uint32_t registerComponent(std::string name,
-                                        bool serializable = true) {
+    BESS_API uint32_t registerComponent(
+        std::string name,
+        bool serializable = true,
+        uint16_t schemaVersion = 1,
+        bool persistToDisk = true,
+        std::function<bool(Utils::Buffer &, uint16_t, void *)> migrateReadFn =
+            nullptr) {
         using CleanT = std::remove_cvref_t<TComp>;
 
         ComponentMeta meta;
         meta.name = std::move(name);
         meta.typeIndex = std::type_index(typeid(CleanT));
         meta.serializable = serializable;
+        meta.persistToDisk = serializable && persistToDisk;
+        meta.schemaVersion = schemaVersion;
+        meta.migrateReadFn = std::move(migrateReadFn);
 
         meta.hasFn = [](const entt::registry &reg, entt::entity ent) -> bool {
             return reg.valid(ent) && reg.all_of<CleanT>(ent);
@@ -123,6 +136,19 @@ namespace Bess::Core::Canvas::ECS::Comps {
     /// buffer into the provided value pointer.
     BESS_API void
     readBytesByTid(uint32_t tid, Utils::Buffer &buf, void *valPtr);
+
+    /// Reads a component payload from disk, invoking its migrator when the
+    /// stored version differs from the current schema version.
+    BESS_API bool readBytesVersionedByTId(uint32_t tid,
+                                          Utils::Buffer &buf,
+                                          uint16_t storedVersion,
+                                          void *valPtr);
+
+    /// Sets a registered component's current schema version and migration hook.
+    BESS_API bool setComponentMigrationFn(
+        const std::string &name,
+        uint16_t currentVersion,
+        std::function<bool(Utils::Buffer &, uint16_t, void *)> fn);
 
     /// Writes the bytes of the component identified by the type id to the
     /// buffer.

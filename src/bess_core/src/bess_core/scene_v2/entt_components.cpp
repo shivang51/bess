@@ -53,7 +53,7 @@ namespace Bess::Core::Canvas::ECS::Comps {
         registerComponent<EntityHovered>("core.EntityHovered", false);
         registerComponent<ParentHovered>("core.ParentHovered", false);
         registerComponent<Animations>("core.Animations", false);
-        registerComponent<Selected>("core.Selected", true);
+        registerComponent<Selected>("core.Selected", true, 1, false);
         registerComponent<MouseEvents>("core.MouseEvents", false);
         registerComponent<Dragable>("core.Dragable", true);
         registerComponent<PortProbe>("core.PortProbe", true);
@@ -127,6 +127,50 @@ namespace Bess::Core::Canvas::ECS::Comps {
         }
         BESS_WARN("readBytesByTid: No read function found for type id: {}",
                   tid);
+    }
+
+    BESS_API bool readBytesVersionedByTId(uint32_t tid,
+                                          Utils::Buffer &buf,
+                                          uint16_t storedVersion,
+                                          void *valPtr) {
+        const auto *meta = getMetaByTId(tid);
+        if (!meta) {
+            BESS_WARN("readBytesVersionedByTId: No meta found for type id: {}",
+                      tid);
+            return false;
+        }
+        if (storedVersion == meta->schemaVersion) {
+            if (!meta->readBytesFn) {
+                return false;
+            }
+            meta->readBytesFn(buf, valPtr);
+            return true;
+        }
+        if (meta->migrateReadFn) {
+            return meta->migrateReadFn(buf, storedVersion, valPtr);
+        }
+        BESS_WARN("Schema version mismatch for component '{}': file has v{}, "
+                  "runtime expects v{} with no migrator",
+                  meta->name,
+                  storedVersion,
+                  meta->schemaVersion);
+        return false;
+    }
+
+    BESS_API bool setComponentMigrationFn(
+        const std::string &name,
+        uint16_t currentVersion,
+        std::function<bool(Utils::Buffer &, uint16_t, void *)> fn) {
+        registerBuiltinComponents();
+        const auto it = _::nameToIdMap.find(name);
+        if (it == _::nameToIdMap.end() || it->second == 0 ||
+            it->second > _::metas.size()) {
+            return false;
+        }
+        auto &meta = _::metas[it->second - 1];
+        meta.schemaVersion = currentVersion;
+        meta.migrateReadFn = std::move(fn);
+        return true;
     }
 
     BESS_API void

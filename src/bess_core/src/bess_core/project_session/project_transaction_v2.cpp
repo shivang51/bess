@@ -3,40 +3,62 @@
 #include "bess_core/scene_v2/entt_components.h"
 #include "simulation_engine.h"
 
+#include <limits>
+
 namespace Bess {
     namespace {
-        void rehydrateSimHandles(entt::registry &reg,
-                                 const SimEngine::SimulationEngine &sim) {
-            auto view = reg.view<Core::Canvas::ECS::Comps::SimEngineHandle>();
-            view.each(
-                [&sim](Core::Canvas::ECS::Comps::SimEngineHandle &handle) {
+        void rehydrateRestoredEntities(Core::Canvas::ISceneState &sceneState,
+                                       entt::registry &reg,
+                                       const SimEngine::SimulationEngine &sim) {
+            namespace Comps = Core::Canvas::ECS::Comps;
+
+            reg.view<Comps::Parent>().each([&](Comps::Parent &parent) {
+                parent.entId = sceneState.findEntity(parent.parentId);
+            });
+
+            reg.view<Comps::SimEngineHandle>().each(
+                [&sim](Comps::SimEngineHandle &handle) {
                     if (handle.simId != UUID::null && !handle.def) {
                         handle.def = sim.getComponentDefinition(handle.simId);
                     }
+                });
+
+            reg.view<Comps::Port>().each(
+                [&](entt::entity ent, const Comps::Port &port) {
+                    if (!port.isResizeTrigger) {
+                        (void)reg.get_or_emplace<Comps::PortStateCache>(ent);
+                    }
+                });
+
+            reg.view<Comps::Connection>().each(
+                [&](entt::entity ent, const Comps::Connection &) {
+                    auto &cache =
+                        reg.get_or_emplace<Comps::ConnectionRouteCache>(ent);
+                    cache.valid = false;
+                });
+
+            reg.view<Comps::PortProbe>().each(
+                [&](entt::entity ent, const Comps::PortProbe &) {
+                    (void)reg.get_or_emplace<Comps::PortProbeHistory>(ent);
                 });
         }
 
         void applySimOpRestore(SimEngine::SimulationEngine &sim,
                                const SimTxnOp &op,
                                bool isUndo) {
-            if (isUndo) {
-                if (op.type == SimOpType::removeComp &&
-                    op.compId != UUID::null && op.def) {
-                    if (!sim.addComponentWithId(op.compId, op.def, true)) {
-                        BESS_WARN(
-                            "ProjectTxV2: Failed to restore sim component {}",
-                            static_cast<uint64_t>(op.compId));
-                    }
-                }
-            } else {
-                if (op.type == SimOpType::addComp && op.compId != UUID::null &&
-                    op.def) {
-                    if (!sim.addComponentWithId(op.compId, op.def, true)) {
-                        BESS_WARN(
-                            "ProjectTxV2: Failed to re-add sim component {}",
-                            static_cast<uint64_t>(op.compId));
-                    }
-                }
+            const bool shouldRestore =
+                (isUndo && op.type == SimOpType::removeComp) ||
+                (!isUndo && op.type == SimOpType::addComp);
+            if (!shouldRestore || op.compId == UUID::null || !op.def) {
+                return;
+            }
+            if (!sim.addComponentWithId(op.compId, op.def, true)) {
+                BESS_WARN("ProjectTxV2: Failed to restore sim component {}",
+                          static_cast<uint64_t>(op.compId));
+                return;
+            }
+            for (const auto &[portIdx, state] : op.initialOutputStates) {
+                sim.setOutputPortState(op.compId, portIdx, state);
             }
         }
 
@@ -374,10 +396,7 @@ namespace Bess {
     }
 
     void ProjectTxV2::onShutdown() {
-        m_scopeDepth = 0;
-        m_activeEntry = TxnEntry{};
-        m_undoStack = std::stack<TxnEntry>();
-        m_redoStack = std::stack<TxnEntry>();
+        clear();
     }
 
     void ProjectTxV2::onDestroy() {
@@ -587,7 +606,7 @@ namespace Bess {
         forEachSimOp([&](const SimTxnOp &op) {
             applySimOpDeleteComp(sim, op, isUndo);
         });
-        rehydrateSimHandles(*reg, sim);
+        rehydrateRestoredEntities(*sceneState, *reg, sim);
     }
 
     void ProjectTxV2::undo() {
@@ -603,6 +622,7 @@ namespace Bess {
 
         TxnEntry snapshot = popUndo();
         applySnapshot(snapshot, true);
+        m_currentVersion = snapshot.beforeVersion;
         pushRedo(std::move(snapshot));
     }
 
@@ -635,14 +655,44 @@ namespace Bess {
 
         TxnEntry snapshot = popRedo();
         applySnapshot(snapshot, false);
-        pushUndo(std::move(snapshot));
+        m_currentVersion = snapshot.afterVersion;
+        pushUndo(std::move(snapshot), false);
     }
 
     bool ProjectTxV2::canRedo() const {
         return !m_redoStack.empty();
     }
 
-    void ProjectTxV2::pushUndo(TxnEntry snapshot) {
+    void ProjectTxV2::clear(bool markClean) {
+        m_scopeDepth = 0;
+        m_activeEntry = TxnEntry{};
+        m_undoStack = std::stack<TxnEntry>();
+        m_redoStack = std::stack<TxnEntry>();
+        if (markClean) {
+            m_versionCounter = 0;
+            m_currentVersion = 0;
+            m_savedVersion = 0;
+        } else if (m_currentVersion != m_savedVersion) {
+            // Once history is cleared, we can no longer undo back to the last
+            // saved version, so keep the session marked dirty.
+            m_savedVersion = std::numeric_limits<uint64_t>::max();
+        }
+    }
+
+    void ProjectTxV2::markSaved() {
+        m_savedVersion = m_currentVersion;
+    }
+
+    bool ProjectTxV2::isDirty() const {
+        return m_currentVersion != m_savedVersion;
+    }
+
+    void ProjectTxV2::pushUndo(TxnEntry snapshot, bool assignVersion) {
+        if (assignVersion) {
+            snapshot.beforeVersion = m_currentVersion;
+            snapshot.afterVersion = ++m_versionCounter;
+            m_currentVersion = snapshot.afterVersion;
+        }
         BESS_TRACE("Pushing undo snapshot for scene: {} with {} changes",
                    snapshot.sceneId,
                    snapshot.changes.size());

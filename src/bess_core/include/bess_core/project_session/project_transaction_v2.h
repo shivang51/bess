@@ -16,6 +16,7 @@
 #include <exception>
 #include <memory>
 #include <stack>
+#include <utility>
 #include <vector>
 
 namespace Bess {
@@ -108,12 +109,15 @@ namespace Bess {
         SimEngine::PortRef port = {};
         SimEngine::PortRef src = {};
         SimEngine::PortRef dst = {};
+        std::vector<std::pair<int, SimEngine::PortState>> initialOutputStates;
     };
 
     struct BESS_API TxnEntry {
         std::vector<TxnChange> changes;
         std::vector<SimTxnOp> simOps;
         UUID sceneId = UUID::null;
+        uint64_t beforeVersion = 0;
+        uint64_t afterVersion = 0;
     };
 
     class BESS_API ProjectTxV2;
@@ -276,10 +280,16 @@ namespace Bess {
 
         bool canRedo() const;
 
+        void clear(bool markClean = true);
+
+        void markSaved();
+
+        bool isDirty() const;
+
       private:
         void applySnapshot(TxnEntry &snapshot, bool isUndo);
 
-        void pushUndo(TxnEntry snapshot);
+        void pushUndo(TxnEntry snapshot, bool assignVersion = true);
 
         void pushRedo(TxnEntry snapshot);
 
@@ -297,5 +307,8 @@ namespace Bess {
         std::stack<TxnEntry> m_redoStack;
         uint32_t m_scopeDepth = 0;
         TxnEntry m_activeEntry = {};
+        uint64_t m_versionCounter = 0;
+        uint64_t m_currentVersion = 0;
+        uint64_t m_savedVersion = 0;
     };
 } // namespace Bess

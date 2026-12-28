@@ -18,6 +18,10 @@ namespace Bess {
         class SimulationEngine;
     }
 
+    namespace Core {
+        class ProjectArchiveService;
+    }
+
     struct DocOpts {
         std::size_t maxBytes = std::size_t{256} * 1024U * 1024U;
         bool mkDirs = false;
@@ -56,6 +60,7 @@ namespace Bess {
       private:
         friend class ProjectSession;
         friend class ProjectSessionStep;
+        friend class Core::ProjectArchiveService;
 
         void setName(std::string name);
         void setPath(std::filesystem::path path);

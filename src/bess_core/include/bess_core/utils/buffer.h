@@ -3,8 +3,10 @@
 #include "common/bess_assert.h"
 #include "common/types.h"
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -16,17 +18,73 @@ namespace Bess::Core::Utils {
 
       public:
         void write(const void *ptr, const size_t n) {
+            if (n == 0) {
+                return;
+            }
             auto *val = static_cast<const char *>(ptr);
             data.insert(data.end(), val, val + n);
         }
 
+        bool tryRead(void *ptr, const size_t n) noexcept {
+            if (n > remaining()) {
+                return false;
+            }
+            if (n > 0) {
+                std::memcpy(ptr, data.data() + readHead, n);
+                readHead += n;
+            }
+            return true;
+        }
+
         void read(void *ptr, const size_t n) {
-            std::memcpy(ptr, data.data() + readHead, n);
+            if (!tryRead(ptr, n)) {
+                throw std::out_of_range("Buffer underflow while reading bytes");
+            }
+        }
+
+        void skip(const size_t n) {
+            if (n > remaining()) {
+                throw std::out_of_range(
+                    "Buffer underflow while skipping bytes");
+            }
             readHead += n;
         }
 
-        size_t size() const {
+        void assign(const void *ptr, const size_t n) {
+            data.clear();
+            readHead = 0;
+            if (n > 0 && ptr != nullptr) {
+                const auto *src = static_cast<const char *>(ptr);
+                data.assign(src, src + n);
+            }
+        }
+
+        const char *bytes() const noexcept {
+            return data.data();
+        }
+
+        char *bytes() noexcept {
+            return data.data();
+        }
+
+        size_t size() const noexcept {
             return data.size();
+        }
+
+        size_t readPos() const noexcept {
+            return readHead;
+        }
+
+        size_t remaining() const noexcept {
+            return readHead <= data.size() ? data.size() - readHead : 0;
+        }
+
+        bool canRead(const size_t n) const noexcept {
+            return n <= remaining();
+        }
+
+        void reserve(size_t capacity) {
+            data.reserve(capacity);
         }
 
         // FIXME: This is a temp
@@ -39,7 +97,7 @@ namespace Bess::Core::Utils {
             readHead = 0;
         }
 
-        void resetReadHead() {
+        void resetReadHead() noexcept {
             readHead = 0;
         }
     };
@@ -57,24 +115,26 @@ namespace Bess::Core::Utils {
     }
 
     inline void writeBytes(Buffer &buf, const std::string &str) {
-        // size, data
-        writeBytes(buf, str.size());
+        const uint64_t len = static_cast<uint64_t>(str.size());
+        writeBytes(buf, len);
         buf.write(str.data(), str.size());
     }
 
     inline void readBytes(Buffer &buf, std::string &str) {
-        // size, data
-        size_t n = 0;
-        readBytes(buf, n);
-
-        str.resize(n);
-        buf.read(str.data(), n);
+        uint64_t len = 0;
+        readBytes(buf, len);
+        if (len > buf.remaining()) {
+            throw std::out_of_range(
+                "Corrupt string length exceeds remaining buffer bytes");
+        }
+        str.resize(static_cast<size_t>(len));
+        buf.read(str.data(), str.size());
     }
 
     template <typename T>
     inline void writeBytes(Buffer &buf, const std::vector<T> &vec) {
-        // size, data
-        writeBytes(buf, vec.size());
+        const uint64_t len = static_cast<uint64_t>(vec.size());
+        writeBytes(buf, len);
         for (const auto &item : vec) {
             writeBytes(buf, item);
         }
@@ -82,11 +142,14 @@ namespace Bess::Core::Utils {
 
     template <typename T>
     inline void readBytes(Buffer &buf, std::vector<T> &vec) {
-        // size, data
-        size_t n = 0;
-        readBytes(buf, n);
-
-        vec.resize(n);
+        uint64_t len = 0;
+        readBytes(buf, len);
+        // Guard against bogus lengths before resizing (each element is >= 1 byte).
+        if (len > buf.remaining()) {
+            throw std::out_of_range(
+                "Corrupt vector length exceeds remaining buffer bytes");
+        }
+        vec.resize(static_cast<size_t>(len));
         for (auto &item : vec) {
             readBytes(buf, item);
         }
@@ -94,8 +157,8 @@ namespace Bess::Core::Utils {
 
     template <typename T>
     inline void writeBytes(Buffer &buf, const OrderedSet<T> &set) {
-        // size, data
-        writeBytes(buf, set.size());
+        const uint64_t len = static_cast<uint64_t>(set.size());
+        writeBytes(buf, len);
         for (const auto &item : set) {
             writeBytes(buf, item);
         }
@@ -103,12 +166,14 @@ namespace Bess::Core::Utils {
 
     template <typename T>
     inline void readBytes(Buffer &buf, OrderedSet<T> &set) {
-        // size, data
-        size_t n = 0;
-        readBytes(buf, n);
-
+        uint64_t len = 0;
+        readBytes(buf, len);
+        if (len > buf.remaining()) {
+            throw std::out_of_range(
+                "Corrupt set length exceeds remaining buffer bytes");
+        }
         set.clear();
-        for (size_t i = 0; i < n; ++i) {
+        for (uint64_t i = 0; i < len; ++i) {
             T item;
             readBytes(buf, item);
             set.insert(item);

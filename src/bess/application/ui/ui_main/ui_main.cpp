@@ -2,7 +2,9 @@
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
 #include "bess_core/scene_driver.h"
+#include "bess_core/scene_v2/scene_driver.h"
 #include "bess_core/settings/viewport_theme.h"
+#include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "common/logger.h"
 #include "common/types.h"
 #include "debug_panel.h"
@@ -453,18 +455,42 @@ namespace Bess::UI {
         }
 
         if (ImGui::BeginMenu("Edit")) {
-            auto &session =
-                *GAppContext::getInstance().getSubSystem<ProjectSession>();
+            auto &appCtx = GAppContext::getInstance();
+            auto sessionPtr = appCtx.getSubSystem<ProjectSession>();
+            auto &session = *sessionPtr;
+            auto actionSys =
+                appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
+                    ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
+                    : nullptr;
+            auto activeV2 = session.scenesV2().getActiveScene();
+            auto v2State = activeV2 ? activeV2->getSceneState() : nullptr;
+
+            Core::ActionSystem::ActionExecCtx projCtx;
+            projCtx.projCtx.projSession = sessionPtr;
+            const auto sceneCtx = Core::ActionSystem::ActionExecCtx::forScene(
+                sessionPtr,
+                v2State.get(),
+                activeV2 ? activeV2->getSceneId() : UUID::null);
+
+            const bool canUndoV2 =
+                actionSys && actionSys->canExecute("proj.undo", projCtx);
+            const bool canRedoV2 =
+                actionSys && actionSys->canExecute("proj.redo", projCtx);
 
             if (ImGui::MenuItemEx("Undo",
                                   Icons::CodIcons::DISCARD,
                                   "Ctrl+Z",
                                   false,
-                                  session.canUndo())) {
-                const auto result = session.undo();
-                if (!result) {
-                    getState()._internalData.statusMessage =
-                        std::format("Could not undo: {}", result.status.msg());
+                                  canUndoV2 || session.canUndo())) {
+                if (canUndoV2) {
+                    actionSys->executeAction("proj.undo", projCtx);
+                } else {
+                    const auto result = session.undo();
+                    if (!result) {
+                        getState()._internalData.statusMessage =
+                            std::format("Could not undo: {}",
+                                        result.status.msg());
+                    }
                 }
             }
 
@@ -472,12 +498,47 @@ namespace Bess::UI {
                                   Icons::CodIcons::REDO,
                                   "Ctrl+Shift+Z",
                                   false,
-                                  session.canRedo())) {
-                const auto result = session.redo();
-                if (!result) {
-                    getState()._internalData.statusMessage =
-                        std::format("Could not redo: {}", result.status.msg());
+                                  canRedoV2 || session.canRedo())) {
+                if (canRedoV2) {
+                    actionSys->executeAction("proj.redo", projCtx);
+                } else {
+                    const auto result = session.redo();
+                    if (!result) {
+                        getState()._internalData.statusMessage =
+                            std::format("Could not redo: {}",
+                                        result.status.msg());
+                    }
                 }
+            }
+
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+
+            const bool canCut =
+                actionSys && v2State &&
+                actionSys->canExecute("scene.cut", sceneCtx);
+            const bool canCopy =
+                actionSys && v2State &&
+                actionSys->canExecute("scene.copy", sceneCtx);
+            const bool canPaste =
+                actionSys && v2State &&
+                actionSys->canExecute("scene.paste", sceneCtx);
+            const bool canDup =
+                actionSys && v2State &&
+                actionSys->canExecute("scene.duplicate", sceneCtx);
+
+            if (ImGui::MenuItem("Cut", "Ctrl+X", false, canCut)) {
+                actionSys->executeAction("scene.cut", sceneCtx);
+            }
+            if (ImGui::MenuItem("Copy", "Ctrl+C", false, canCopy)) {
+                actionSys->executeAction("scene.copy", sceneCtx);
+            }
+            if (ImGui::MenuItem("Paste", "Ctrl+V", false, canPaste)) {
+                actionSys->executeAction("scene.paste", sceneCtx);
+            }
+            if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, canDup)) {
+                actionSys->executeAction("scene.duplicate", sceneCtx);
             }
 
             ImGui::Spacing();
@@ -1207,6 +1268,12 @@ namespace Bess::UI {
         const auto sceneDriver = currentSceneDriver();
         const auto activeScene =
             sceneDriver ? sceneDriver->getActiveScene() : nullptr;
+        const auto session =
+            GAppContext::getInstance().hasSubSystem<ProjectSession>()
+                ? GAppContext::getInstance().getSubSystem<ProjectSession>()
+                : nullptr;
+        const auto activeSceneV2 =
+            session ? session->scenesV2().getActiveScene() : nullptr;
 
         if (!activeScene) {
             clearSceneViewportTargets();
@@ -1235,6 +1302,9 @@ namespace Bess::UI {
 
             if (!sceneBelongsToDriver(sceneDriver, panel->getAttachedScene())) {
                 panel->setAttachedScene(activeScene);
+            }
+            if (activeSceneV2 && panel->getAttachedSceneV2() != activeSceneV2) {
+                panel->setAttachedSceneV2(activeSceneV2);
             }
         }
 

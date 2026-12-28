@@ -78,6 +78,10 @@ namespace Bess::Core::Canvas {
             return m_registry;
         }
 
+        const entt::registry &getRegistry() const {
+            return m_registry;
+        }
+
       private:
         void attachIndexHooks();
         void detachIndexHooks();

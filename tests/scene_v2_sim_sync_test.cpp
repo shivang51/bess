@@ -1,4 +1,5 @@
 #include "bess_core/g_app_context.h"
+#include "bess_core/project_session/project_archive_service.h"
 #include "bess_core/project_session/project_session.h"
 #include "bess_core/project_session/project_transaction_v2.h"
 #include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
@@ -11,6 +12,8 @@
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/entt_systems.h"
 #include "bess_core/scene_v2/node_ui_registry.h"
+#include "bess_core/scene_v2/scene_binary_serializer.h"
+#include "bess_core/scene_v2/scene_clipboard.h"
 #include "bess_core/scene_v2/scene_ui_system.h"
 #include "bess_core/scene_v2/slot_ops.h"
 #include "bess_core/style/bess_theme.h"
@@ -18,6 +21,7 @@
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/events.h"
+#include "component_catalog.h"
 #include "dig_sim_driver.h"
 #include "event_dispatcher.h"
 #include "math_sim_driver.h"
@@ -25,6 +29,8 @@
 
 #include <gtest/gtest.h>
 
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -3283,4 +3289,714 @@ TEST_F(SceneV2SimSyncTest, FormatPortStateModes) {
     PortState none{};
     none.signalKind = Bess::SimEngine::SignalKind::none;
     EXPECT_EQ(formatPortState(none, PortStateFormat::verbose), "--");
+}
+
+namespace {
+    struct ArchiveTestTempDir {
+        std::filesystem::path path;
+        ArchiveTestTempDir() {
+            path = std::filesystem::temp_directory_path() /
+                   ("bess_v2_archive_test_" +
+                    std::to_string(static_cast<uint64_t>(Bess::UUID{})));
+            std::filesystem::create_directories(path);
+        }
+        ~ArchiveTestTempDir() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    };
+
+    struct TestMigratableComp {
+        int32_t value = 0;
+        std::string tag;
+    };
+
+    REFLECT_BYTES(TestMigratableComp, value, tag)
+} // namespace
+
+TEST_F(SceneV2SimSyncTest,
+       BinaryArchiveSaveLoadRoundTripPreservesSceneV2AndSimulation) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace ConnsV2 = Bess::Core::Canvas::ConnectionsV2;
+    namespace SlotsV2 = Bess::Core::Canvas::SlotsV2;
+
+    ArchiveTestTempDir tmp;
+    const auto filePath = tmp.path / "circuit_v2.bproj";
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto andDef = catalog.getComponentDefinition("TestArchiveAndGate");
+    if (!andDef) {
+        auto regDef = makeDigitalDef("TestArchiveAndGate", 2, 1);
+        regDef->setInputSlotsInfo({SlotsGroupType::input, true, 2, {}, {}});
+        regDef->setSimFn([](const std::shared_ptr<DigCompSimData> &state) {
+            bool allHigh = !state->inputStates.empty();
+            for (const auto &in : state->inputStates) {
+                if (in.getLogicState() != LogicState::high) {
+                    allHigh = false;
+                    break;
+                }
+            }
+            if (state->outputStates.empty()) {
+                state->outputStates.resize(1);
+            }
+            state->outputStates[0] = PortState::digital(
+                allHigh ? LogicState::high : LogicState::low);
+            state->simDependants = true;
+            return state;
+        });
+        catalog.registerComponent(regDef);
+        andDef = regDef;
+    }
+
+    auto inpDef = catalog.getComponentDefinition("Digital Input");
+    auto outDef = catalog.getComponentDefinition("Digital Output");
+    ASSERT_NE(inpDef, nullptr);
+    ASSERT_NE(outDef, nullptr);
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto txn = session->getSubSystem<Bess::ProjectTxV2>();
+    auto archive =
+        session->getSubSystem<Bess::Core::ProjectArchiveService>();
+    ASSERT_NE(txn, nullptr);
+    ASSERT_NE(archive, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(
+        session, &state, scene->getSceneId());
+
+    const UUID inpId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = inpDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID gateId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(220.f, 40.f, 0.f),
+                               .compDef = andDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID outId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(460.f, 40.f, 0.f),
+                               .compDef = outDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(inpId, UUID::null);
+    ASSERT_NE(gateId, UUID::null);
+    ASSERT_NE(outId, UUID::null);
+
+    // Rename gate, grow AND gate 2 -> 3 inputs, and toggle Digital Input HIGH.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.rename_entity",
+                                   execCtx,
+                                   Actions::RenameEntityPayload{
+                                       .entityId = gateId,
+                                       .name = "MainAND3",
+                                   })
+                    .ok);
+    ASSERT_TRUE(actions
+                    .executeAction("scene.resize_port_side",
+                                   execCtx,
+                                   Actions::ResizePortSidePayload{
+                                       .entityId = gateId,
+                                       .direction = PortDirection::input,
+                                       .delta = 1,
+                                   })
+                    .ok);
+    ASSERT_TRUE(actions
+                    .executeAction("sim.toggle_input",
+                                   execCtx,
+                                   Actions::ToggleInputPayload{
+                                       .entityId = inpId,
+                                       .portIdx = 0,
+                                   })
+                    .ok);
+
+    const auto inpOuts = SlotsV2::collectOrderedPorts(
+        state, reg, state.findEntity(inpId), PortDirection::output);
+    const auto gateIns = SlotsV2::collectOrderedPorts(
+        state, reg, state.findEntity(gateId), PortDirection::input);
+    const auto gateOuts = SlotsV2::collectOrderedPorts(
+        state, reg, state.findEntity(gateId), PortDirection::output);
+    const auto outIns = SlotsV2::collectOrderedPorts(
+        state, reg, state.findEntity(outId), PortDirection::input);
+    ASSERT_EQ(inpOuts.size(), 1u);
+    ASSERT_EQ(gateIns.size(), 3u);
+    ASSERT_EQ(gateOuts.size(), 1u);
+    ASSERT_EQ(outIns.size(), 1u);
+
+    const UUID inpOutId = reg.get<ECS::Comps::Id>(inpOuts[0]).id;
+    const UUID gateIn0 = reg.get<ECS::Comps::Id>(gateIns[0]).id;
+    const UUID gateIn1 = reg.get<ECS::Comps::Id>(gateIns[1]).id;
+    const UUID gateIn2 = reg.get<ECS::Comps::Id>(gateIns[2]).id;
+    const UUID gateOutId = reg.get<ECS::Comps::Id>(gateOuts[0]).id;
+    const UUID outInId = reg.get<ECS::Comps::Id>(outIns[0]).id;
+
+    // Connect Input -> Gate in0 (with custom segments), branch via nested joints
+    // to Gate in1 and in2, and connect Gate out -> Output.
+    const UUID mainWireId = ConnsV2::connectPortEntities(
+        *session, scene->getSceneId(), inpOutId, gateIn0);
+    ASSERT_NE(mainWireId, UUID::null);
+    auto &mainConn = reg.get<ECS::Comps::Connection>(state.findEntity(mainWireId));
+    mainConn.hasCustomSegments = true;
+    mainConn.segments = {
+        {ECS::Comps::WireSegOrientation::horizontal, 55.f},
+        {ECS::Comps::WireSegOrientation::vertical, 30.f},
+        {ECS::Comps::WireSegOrientation::horizontal, 90.f},
+    };
+    mainConn.useCustomColor = true;
+    mainConn.customColor = {0.2f, 0.8f, 0.4f, 1.f};
+    ASSERT_TRUE(ConnsV2::ensureConnectionRoute(
+        state, reg, state.findEntity(mainWireId)));
+
+    const auto [joint1Id, branch1Id] = ConnsV2::createJointAndConnect(
+        *session, scene->getSceneId(), mainWireId, 0u, 0.5f, gateIn1);
+    ASSERT_NE(joint1Id, UUID::null);
+    ASSERT_NE(branch1Id, UUID::null);
+
+    const auto [joint2Id, branch2Id] = ConnsV2::createJointAndConnect(
+        *session, scene->getSceneId(), branch1Id, 0u, 0.5f, gateIn2);
+    ASSERT_NE(joint2Id, UUID::null);
+    ASSERT_NE(branch2Id, UUID::null);
+
+    const UUID outWireId = ConnsV2::connectPortEntities(
+        *session, scene->getSceneId(), gateOutId, outInId);
+    ASSERT_NE(outWireId, UUID::null);
+
+    const UUID probeId =
+        actions
+            .executeAction("scene.add_probe",
+                           execCtx,
+                           Actions::AddProbePayload{
+                               .pos = glm::vec3(500.f, 120.f, 0.f),
+                               .name = "OutProbe",
+                               .probedPortId = outInId,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(probeId, UUID::null);
+
+    // Save project as versioned binary archive.
+    EXPECT_TRUE(session->dirty());
+    ASSERT_TRUE(session->saveAs(filePath));
+    EXPECT_FALSE(session->dirty());
+    EXPECT_TRUE(archive->isBinaryArchiveFile(filePath));
+
+    // Editing marks the project dirty; undoing back to the save point clears
+    // it, while clearing history on a dirty project keeps it dirty.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.rename_entity",
+                                   execCtx,
+                                   Actions::RenameEntityPayload{
+                                       .entityId = gateId,
+                                       .name = "TempName",
+                                   })
+                    .ok);
+    EXPECT_TRUE(session->dirty());
+    txn->undo();
+    EXPECT_FALSE(session->dirty());
+    txn->redo();
+    EXPECT_TRUE(session->dirty());
+    session->clearHist();
+    EXPECT_TRUE(session->dirty());
+
+    // Starting a new project should clear Scene V2 back to an empty registry.
+    ASSERT_TRUE(session->newProj("Fresh"));
+    auto freshScene = session->scenesV2().getActiveScene();
+    ASSERT_NE(freshScene, nullptr);
+    EXPECT_EQ(freshScene->getSceneState()->getRegistry().storage<entt::entity>().free_list(),
+              0u);
+
+    // Load binary archive back and verify full Scene V2 + SimEngine fidelity.
+    ASSERT_TRUE(session->load(filePath));
+    EXPECT_FALSE(session->dirty());
+    EXPECT_FALSE(txn->canUndo());
+
+    auto loadedScene = session->scenesV2().getActiveScene();
+    ASSERT_NE(loadedScene, nullptr);
+    ASSERT_NE(loadedScene->getSceneState(), nullptr);
+    auto &loadedState = *loadedScene->getSceneState();
+    auto &loadedReg = loadedState.getRegistry();
+
+    const entt::entity loadedGate = loadedState.findEntity(gateId);
+    ASSERT_TRUE(loadedGate != entt::null && loadedReg.valid(loadedGate));
+    EXPECT_EQ(loadedReg.get<ECS::Comps::Label>(loadedGate).text, "MainAND3");
+
+    const auto &loadedGateHandle =
+        loadedReg.get<ECS::Comps::SimEngineHandle>(loadedGate);
+    ASSERT_NE(loadedGateHandle.def, nullptr);
+    EXPECT_EQ(loadedGateHandle.def->getInputPortDescriptor().portCount(), 3u);
+    EXPECT_EQ(SlotsV2::collectOrderedPorts(
+                  loadedState, loadedReg, loadedGate, PortDirection::input)
+                  .size(),
+              3u);
+
+    const entt::entity loadedWire = loadedState.findEntity(mainWireId);
+    ASSERT_TRUE(loadedWire != entt::null);
+    const auto &loadedConn = loadedReg.get<ECS::Comps::Connection>(loadedWire);
+    EXPECT_TRUE(loadedConn.hasCustomSegments);
+    EXPECT_EQ(loadedConn.segments.size(), 3u);
+    EXPECT_TRUE(loadedConn.useCustomColor);
+    EXPECT_NEAR(loadedConn.customColor.g, 0.8f, 0.001f);
+    EXPECT_TRUE(loadedConn.joints.contains(joint1Id));
+
+    const entt::entity loadedJoint2 = loadedState.findEntity(joint2Id);
+    ASSERT_TRUE(loadedJoint2 != entt::null);
+    EXPECT_EQ(
+        loadedReg.get<ECS::Comps::ConnectionJoint>(loadedJoint2).hostConnectionId,
+        branch1Id);
+
+    const entt::entity loadedProbe = loadedState.findEntity(probeId);
+    ASSERT_TRUE(loadedProbe != entt::null);
+    EXPECT_EQ(loadedReg.get<ECS::Comps::PortProbe>(loadedProbe).probedPortId,
+              outInId);
+
+    // Verify simulation starts stopped on load, and once started propagates
+    // HIGH from the loaded Digital Input through the 3-input AND gate to
+    // Digital Output.
+    EXPECT_EQ(session->sim().getSimulationState(), SimulationState::stopped);
+    session->sim().setSimulationState(SimulationState::running);
+
+    ECS::Systems::SimSyncSystem syncSys;
+    const entt::entity loadedOutPort = loadedState.findEntity(outInId);
+    ASSERT_TRUE(loadedOutPort != entt::null);
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    LogicState observed = LogicState::unknown;
+    while (std::chrono::steady_clock::now() < deadline) {
+        syncSys.sync(loadedReg, session->sim(), &loadedState);
+        if (const auto *outCache =
+                loadedReg.try_get<ECS::Comps::PortStateCache>(loadedOutPort)) {
+            observed = outCache->state.getLogicState();
+            if (observed == LogicState::high) {
+                break;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    session->sim().setSimulationState(SimulationState::stopped);
+    EXPECT_EQ(observed, LogicState::high);
+}
+
+TEST_F(SceneV2SimSyncTest,
+       BinaryArchiveDetectsCorruptionSkipsUnknownsAndRunsMigrators) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+
+    ArchiveTestTempDir tmp;
+    const auto validPath = tmp.path / "valid.bproj";
+    const auto corruptPath = tmp.path / "corrupt.bproj";
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto archive =
+        session->getSubSystem<Bess::Core::ProjectArchiveService>();
+    ASSERT_NE(archive, nullptr);
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto inpDef = catalog.getComponentDefinition("Digital Input");
+    ASSERT_NE(inpDef, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(
+        session, &state, scene->getSceneId());
+
+    const UUID inpId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(10.f, 20.f, 0.f),
+                               .compDef = inpDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(inpId, UUID::null);
+    ASSERT_TRUE(session->saveAs(validPath));
+
+    // Corrupted payload bytes should fail CRC32 and leave the live scene intact.
+    Bess::Core::Utils::Buffer raw;
+    ASSERT_TRUE(archive->readFile(validPath, raw, 1024 * 1024));
+    ASSERT_GT(raw.size(), Bess::Core::ProjectArchiveService::kHeaderSize + 4);
+    raw.bytes()[raw.size() - 1] ^= 0xFF;
+    ASSERT_TRUE(archive->writeFile(corruptPath, raw, 1024 * 1024));
+
+    const auto badStatus = session->load(corruptPath);
+    EXPECT_FALSE(badStatus);
+    EXPECT_EQ(badStatus.err(), Bess::Err::parse);
+    EXPECT_TRUE(session->scenesV2()
+                    .getActiveScene()
+                    ->getSceneState()
+                    ->findEntity(inpId) != entt::null);
+
+    // Unknown components (e.g. from an unloaded plugin) are skipped while
+    // surrounding known components on the same entity still load.
+    Bess::Core::Utils::Buffer customSceneBuf;
+    const uint64_t sceneUuid = static_cast<uint64_t>(Bess::UUID{});
+    const uint64_t entUuid = static_cast<uint64_t>(Bess::UUID{});
+    Bess::Core::Utils::writeBytes(customSceneBuf, sceneUuid);
+    Bess::Core::Utils::writeBytes(customSceneBuf, std::string("components"));
+    Bess::Core::Utils::writeBytes(customSceneBuf, uint32_t{1});
+    Bess::Core::Utils::writeBytes(customSceneBuf, entUuid);
+    Bess::Core::Utils::writeBytes(customSceneBuf, uint16_t{3});
+
+    // core.Id
+    {
+        Bess::Core::Utils::Buffer idBuf;
+        ECS::Comps::Id idComp{Bess::UUID(entUuid)};
+        ECS::Comps::writeBytes(idBuf, idComp);
+        Bess::Core::Utils::writeBytes(customSceneBuf, std::string("core.Id"));
+        Bess::Core::Utils::writeBytes(customSceneBuf, uint16_t{1});
+        Bess::Core::Utils::writeBytes(
+            customSceneBuf, static_cast<uint32_t>(idBuf.size()));
+        customSceneBuf.write(idBuf.bytes(), idBuf.size());
+    }
+    // Unloaded plugin component (must be skipped cleanly).
+    {
+        const std::array<char, 7> dummyPayload{'P', 'L', 'U', 'G', 'I', 'N', '!'};
+        Bess::Core::Utils::writeBytes(
+            customSceneBuf, std::string("unloaded_plugin.FutureData"));
+        Bess::Core::Utils::writeBytes(customSceneBuf, uint16_t{9});
+        Bess::Core::Utils::writeBytes(
+            customSceneBuf, static_cast<uint32_t>(dummyPayload.size()));
+        customSceneBuf.write(dummyPayload.data(), dummyPayload.size());
+    }
+    // core.Label
+    {
+        Bess::Core::Utils::Buffer lblBuf;
+        ECS::Comps::Label lblComp{"SurvivedUnknownComp"};
+        ECS::Comps::writeBytes(lblBuf, lblComp);
+        Bess::Core::Utils::writeBytes(customSceneBuf,
+                                      std::string("core.Label"));
+        Bess::Core::Utils::writeBytes(customSceneBuf, uint16_t{1});
+        Bess::Core::Utils::writeBytes(
+            customSceneBuf, static_cast<uint32_t>(lblBuf.size()));
+        customSceneBuf.write(lblBuf.bytes(), lblBuf.size());
+    }
+
+    auto scratchScene = std::make_shared<Bess::Core::Canvas::ComponentsScene>();
+    scratchScene->init();
+    ASSERT_TRUE(Bess::Core::Canvas::SceneBinarySerializer::decodeScene(
+        customSceneBuf, *scratchScene, nullptr));
+    const entt::entity decodedEnt =
+        scratchScene->getSceneState()->findEntity(Bess::UUID(entUuid));
+    ASSERT_TRUE(decodedEnt != entt::null);
+    EXPECT_EQ(scratchScene->getSceneState()
+                  ->getRegistry()
+                  .get<ECS::Comps::Label>(decodedEnt)
+                  .text,
+              "SurvivedUnknownComp");
+    scratchScene->destroy();
+
+    // Schema migrators upgrade older component payloads in place.
+    const uint32_t migTid = ECS::Comps::registerComponent<TestMigratableComp>(
+        "test.MigratableComp", true, 1, true);
+    ASSERT_TRUE(ECS::Comps::setComponentMigrationFn(
+        "test.MigratableComp",
+        2,
+        [](Bess::Core::Utils::Buffer &buf, uint16_t storedVer, void *ptr) {
+            if (storedVer != 1) {
+                return false;
+            }
+            auto *comp = static_cast<TestMigratableComp *>(ptr);
+            Bess::Core::Utils::readBytes(buf, comp->value);
+            comp->tag = "migrated-from-v1";
+            return true;
+        }));
+
+    Bess::Core::Utils::Buffer v1Payload;
+    Bess::Core::Utils::writeBytes(v1Payload, int32_t{42});
+    TestMigratableComp migrated{};
+    EXPECT_TRUE(
+        ECS::Comps::readBytesVersionedByTId(migTid, v1Payload, 1, &migrated));
+    EXPECT_EQ(migrated.value, 42);
+    EXPECT_EQ(migrated.tag, "migrated-from-v1");
+    EXPECT_EQ(v1Payload.remaining(), 0u);
+}
+
+TEST_F(SceneV2SimSyncTest,
+       CopyPasteCutDuplicatePreservesInternalTopologyAndIsUndoable) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace ConnsV2 = Bess::Core::Canvas::ConnectionsV2;
+    namespace SlotsV2 = Bess::Core::Canvas::SlotsV2;
+
+    Bess::Core::Canvas::SceneClipboardV2::instance().clear();
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto txn = session->getSubSystem<Bess::ProjectTxV2>();
+    ASSERT_NE(txn, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(
+        session, &state, scene->getSceneId());
+
+    auto inpDef = makeDigitalDef("ClipInp", 0, 1);
+    inpDef->setBehaviorType(ComponentBehaviorType::input);
+    auto gateDef = makeDigitalDef("ClipGate", 2, 1);
+    gateDef->setInputSlotsInfo({SlotsGroupType::input, true, 2, {}, {}});
+    auto outDef = makeDigitalDef("ClipOut", 1, 0);
+    outDef->setBehaviorType(ComponentBehaviorType::output);
+
+    const UUID inpId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = inpDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID gateId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(200.f, 0.f, 0.f),
+                               .compDef = gateDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID outId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(420.f, 0.f, 0.f),
+                               .compDef = outDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(inpId, UUID::null);
+    ASSERT_NE(gateId, UUID::null);
+    ASSERT_NE(outId, UUID::null);
+
+    // Grow gate to 3 inputs and set input HIGH.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.resize_port_side",
+                                   execCtx,
+                                   Actions::ResizePortSidePayload{
+                                       .entityId = gateId,
+                                       .direction = PortDirection::input,
+                                       .delta = 1,
+                                   })
+                    .ok);
+    ASSERT_TRUE(actions
+                    .executeAction("sim.toggle_input",
+                                   execCtx,
+                                   Actions::ToggleInputPayload{
+                                       .entityId = inpId,
+                                       .portIdx = 0,
+                                   })
+                    .ok);
+
+    const auto inpOuts = SlotsV2::collectOrderedPorts(
+        state, reg, state.findEntity(inpId), PortDirection::output);
+    const auto gateIns = SlotsV2::collectOrderedPorts(
+        state, reg, state.findEntity(gateId), PortDirection::input);
+    const auto gateOuts = SlotsV2::collectOrderedPorts(
+        state, reg, state.findEntity(gateId), PortDirection::output);
+    const auto outIns = SlotsV2::collectOrderedPorts(
+        state, reg, state.findEntity(outId), PortDirection::input);
+
+    const UUID inpOutId = reg.get<ECS::Comps::Id>(inpOuts[0]).id;
+    const UUID gateIn0 = reg.get<ECS::Comps::Id>(gateIns[0]).id;
+    const UUID gateIn1 = reg.get<ECS::Comps::Id>(gateIns[1]).id;
+    const UUID gateOutId = reg.get<ECS::Comps::Id>(gateOuts[0]).id;
+    const UUID outInId = reg.get<ECS::Comps::Id>(outIns[0]).id;
+
+    // Internal wire + joint branch between Input and Gate, plus external wire
+    // from Gate -> Output (Output will remain unselected!).
+    const UUID internalWire = ConnsV2::connectPortEntities(
+        *session, scene->getSceneId(), inpOutId, gateIn0);
+    ASSERT_NE(internalWire, UUID::null);
+    const auto [jointId, branchWire] = ConnsV2::createJointAndConnect(
+        *session, scene->getSceneId(), internalWire, 0u, 0.5f, gateIn1);
+    ASSERT_NE(jointId, UUID::null);
+    ASSERT_NE(branchWire, UUID::null);
+
+    const UUID externalWire = ConnsV2::connectPortEntities(
+        *session, scene->getSceneId(), gateOutId, outInId);
+    ASSERT_NE(externalWire, UUID::null);
+
+    const UUID probeId =
+        actions
+            .executeAction("scene.add_probe",
+                           execCtx,
+                           Actions::AddProbePayload{
+                               .pos = glm::vec3(100.f, 80.f, 0.f),
+                               .name = "ClipProbe",
+                               .probedPortId = gateOutId,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(probeId, UUID::null);
+
+    // Select Input, Gate, and Probe (leaving Output unselected).
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(inpId));
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(gateId));
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(probeId));
+
+    // Copy, then delete originals to prove clipboard is self-contained.
+    ASSERT_TRUE(actions.executeAction("scene.copy", execCtx).ok);
+    ASSERT_TRUE(actions.executeAction("scene.del_sel", execCtx).ok);
+    EXPECT_TRUE(state.findEntity(inpId) == entt::null);
+    EXPECT_TRUE(state.findEntity(gateId) == entt::null);
+
+    const size_t entitiesBeforePaste =
+        reg.storage<entt::entity>().free_list();
+
+    // Paste into the scene.
+    const auto pasteRes = actions.executeAction("scene.paste", execCtx);
+    ASSERT_TRUE(pasteRes.ok);
+    const auto pastedRoots = pasteRes.valueOr(std::vector<UUID>{});
+    // Input + Gate + Probe + internalWire + branchWire + joint = 6 root ents.
+    EXPECT_EQ(pastedRoots.size(), 6u);
+
+    entt::entity pastedInp = entt::null;
+    entt::entity pastedGate = entt::null;
+    entt::entity pastedProbe = entt::null;
+    size_t pastedConns = 0;
+    size_t pastedJoints = 0;
+    for (const UUID &rid : pastedRoots) {
+        EXPECT_NE(rid, inpId);
+        EXPECT_NE(rid, gateId);
+        EXPECT_NE(rid, probeId);
+        const entt::entity e = state.findEntity(rid);
+        ASSERT_TRUE(e != entt::null && reg.valid(e));
+        EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(e));
+        if (const auto *h = reg.try_get<ECS::Comps::SimEngineHandle>(e);
+            h && h->def) {
+            if (h->def->getName() == "ClipInp") {
+                pastedInp = e;
+            } else if (h->def->getName() == "ClipGate") {
+                pastedGate = e;
+            }
+        } else if (reg.all_of<ECS::Comps::PortProbe>(e)) {
+            pastedProbe = e;
+        } else if (reg.all_of<ECS::Comps::Connection>(e)) {
+            ++pastedConns;
+        } else if (reg.all_of<ECS::Comps::ConnectionJoint>(e)) {
+            ++pastedJoints;
+        }
+    }
+
+    ASSERT_TRUE(pastedInp != entt::null);
+    ASSERT_TRUE(pastedGate != entt::null);
+    ASSERT_TRUE(pastedProbe != entt::null);
+    EXPECT_EQ(pastedConns, 2u);  // internalWire + branchWire (external stripped)
+    EXPECT_EQ(pastedJoints, 1u); // joint preserved
+
+    // Verify resized 3-input gate, HIGH input state, probe attachment, and
+    // stripped external wire on gate's output port.
+    const auto &pastedGateHandle =
+        reg.get<ECS::Comps::SimEngineHandle>(pastedGate);
+    ASSERT_NE(pastedGateHandle.def, nullptr);
+    EXPECT_EQ(pastedGateHandle.def->getInputPortDescriptor().portCount(), 3u);
+
+    const auto pastedGateOuts = SlotsV2::collectOrderedPorts(
+        state, reg, pastedGate, PortDirection::output);
+    ASSERT_EQ(pastedGateOuts.size(), 1u);
+    const UUID pastedGateOutId = reg.get<ECS::Comps::Id>(pastedGateOuts[0]).id;
+    EXPECT_TRUE(reg.get<ECS::Comps::PortConnections>(pastedGateOuts[0])
+                    .connections.empty());
+    EXPECT_EQ(reg.get<ECS::Comps::PortProbe>(pastedProbe).probedPortId,
+              pastedGateOutId);
+
+    const auto &pastedInpHandle =
+        reg.get<ECS::Comps::SimEngineHandle>(pastedInp);
+    const PortRef pastedInpRef{
+        .componentId = pastedInpHandle.simId,
+        .direction = PortDirection::output,
+        .signalKind = SignalKind::digital,
+        .index = 0,
+    };
+    EXPECT_EQ(session->sim().getPortState(pastedInpRef).getLogicState(),
+              LogicState::high);
+    EXPECT_NEAR(reg.get<ECS::Comps::Transform>(pastedInp).position.x,
+                28.f,
+                0.01f);
+
+    const UUID pastedInpId = reg.get<ECS::Comps::Id>(pastedInp).id;
+    const UUID pastedGateId = reg.get<ECS::Comps::Id>(pastedGate).id;
+
+    // Ctrl+D should use its own local clipboard instead of wiping Ctrl+C.
+    const size_t clipCountBeforeDup =
+        Bess::Core::Canvas::SceneClipboardV2::instance().entityCount();
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(pastedInp);
+    const auto dupRes = actions.executeAction("scene.duplicate", execCtx);
+    ASSERT_TRUE(dupRes.ok);
+    EXPECT_EQ(Bess::Core::Canvas::SceneClipboardV2::instance().entityCount(),
+              clipCountBeforeDup);
+
+    // Undo duplicate, then undo paste -> back to exact entity count before paste.
+    txn->undo();
+    txn->undo();
+    EXPECT_EQ(reg.storage<entt::entity>().free_list(), entitiesBeforePaste);
+
+    // Redo paste and verify restored sim input state, parent handles, and caches.
+    txn->redo();
+    EXPECT_GT(reg.storage<entt::entity>().free_list(), entitiesBeforePaste);
+    const entt::entity redoneInp = state.findEntity(pastedInpId);
+    const entt::entity redoneGate = state.findEntity(pastedGateId);
+    ASSERT_TRUE(redoneInp != entt::null && reg.valid(redoneInp));
+    ASSERT_TRUE(redoneGate != entt::null && reg.valid(redoneGate));
+    EXPECT_EQ(
+        session->sim()
+            .getPortState(PortRef{
+                .componentId =
+                    reg.get<ECS::Comps::SimEngineHandle>(redoneInp).simId,
+                .direction = PortDirection::output,
+                .signalKind = SignalKind::digital,
+                .index = 0,
+            })
+            .getLogicState(),
+        LogicState::high);
+    const auto redoneGateIns = SlotsV2::collectOrderedPorts(
+        state, reg, redoneGate, PortDirection::input);
+    ASSERT_EQ(redoneGateIns.size(), 3u);
+    EXPECT_EQ(reg.get<ECS::Comps::Parent>(redoneGateIns[0]).entId, redoneGate);
+    EXPECT_TRUE(reg.all_of<ECS::Comps::PortStateCache>(redoneGateIns[0]));
+
+    // Copying a bare wire without its endpoint nodes is refused and leaves the
+    // existing clipboard intact.
+    entt::entity loneWire = entt::null;
+    for (const UUID &rid : pastedRoots) {
+        const entt::entity e = state.findEntity(rid);
+        if (e != entt::null && reg.all_of<ECS::Comps::Connection>(e)) {
+            loneWire = e;
+            break;
+        }
+    }
+    ASSERT_TRUE(loneWire != entt::null);
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(loneWire);
+    EXPECT_FALSE(actions.executeAction("scene.copy", execCtx).ok);
+    EXPECT_EQ(Bess::Core::Canvas::SceneClipboardV2::instance().entityCount(),
+              clipCountBeforeDup);
+
+    reg.clear<ECS::Comps::Selected>();
+    for (const UUID &rid : pastedRoots) {
+        const entt::entity e = state.findEntity(rid);
+        if (e != entt::null && reg.valid(e)) {
+            reg.emplace<ECS::Comps::Selected>(e);
+        }
+    }
+    ASSERT_TRUE(actions.executeAction("scene.cut", execCtx).ok);
+    EXPECT_EQ(reg.storage<entt::entity>().free_list(), entitiesBeforePaste);
+    ASSERT_TRUE(actions.executeAction("scene.paste", execCtx).ok);
+    EXPECT_GT(reg.storage<entt::entity>().free_list(), entitiesBeforePaste);
 }
