@@ -5,6 +5,7 @@
 #include "common/sub_system.h"
 
 #include <algorithm>
+#include <atomic>
 #include <vector>
 
 namespace Bess::Core {
@@ -95,6 +96,14 @@ namespace Bess::Core {
         void setActiveSceneId(const UUID &id) {
             std::scoped_lock lock(m_scenesMutex);
             m_activeSceneId = id;
+        }
+
+        bool getIsPaused() const {
+            return m_isPaused.load(std::memory_order_relaxed);
+        }
+
+        void setIsPaused(bool paused) {
+            m_isPaused.store(paused, std::memory_order_relaxed);
         }
 
         std::shared_ptr<Core::Canvas::ISceneBase>
@@ -192,6 +201,7 @@ namespace Bess::Core {
         HashMap<UUID, std::shared_ptr<Core::Canvas::ISceneBase>> m_sceneMap;
         UUID m_rootSceneId = UUID::null;
         UUID m_activeSceneId = UUID::null;
+        std::atomic<bool> m_isPaused{false};
 
         mutable std::mutex m_scenesMutex;
     };

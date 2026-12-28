@@ -3,6 +3,7 @@
 #include "bess_core/project_session/project_transaction_v2.h"
 #include "bess_core/scene_v2/connection_ops.h"
 #include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/scene_v2/layout_ops.h"
 #include "bess_core/scene_v2/module_ops.h"
 #include "bess_core/scene_v2/scene_clipboard.h"
 #include "bess_core/scene_v2/slot_ops.h"
@@ -3082,6 +3083,67 @@ namespace Bess::Core::ActionSystem {
                 },
         };
         registerAction(std::move(setImageStyleAction));
+
+        ActionDesc autoLayoutAction{
+            .name = "scene.auto_layout",
+            .description =
+                "Arranges simulated components in the active scene by signal "
+                "rank",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    if (!ctx.sceneCtx.state || !ctx.resolveSession()) {
+                        return false;
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    auto view = reg.view<Canvas::ECS::Comps::SimEngineHandle,
+                                         Canvas::ECS::Comps::Transform,
+                                         Canvas::ECS::Comps::Id>(
+                        entt::exclude<Canvas::ECS::Comps::Parent>);
+                    size_t count = 0;
+                    for (const entt::entity ent : view) {
+                        if (view.get<Canvas::ECS::Comps::SimEngineHandle>(ent)
+                                .simId != UUID::null) {
+                            if (++count >= 2) {
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    if (!ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context for scene.auto_layout");
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+
+                    Canvas::LayoutV2::HierarchicalLayoutOptions opts{};
+                    if (const auto *payload =
+                            ctx.getPayload<Actions::AutoLayoutPayload>()) {
+                        opts = payload->options;
+                    }
+
+                    auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                    const auto res = Canvas::LayoutV2::applyHierarchicalLayout(
+                        *ctx.sceneCtx.state,
+                        sess->sim(),
+                        &txnScope.ctx(),
+                        opts);
+                    if (res.applied && !txnScope.ctx().currentChanges.empty()) {
+                        txnScope.commit();
+                    }
+                    return ActionResult::success(res);
+                },
+        };
+        registerAction(std::move(autoLayoutAction));
 
         registerAction(Actions::AddCompAction());
     }

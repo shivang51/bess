@@ -85,8 +85,15 @@ namespace Bess::UI {
 
         auto session = GAppContext::getInstance()
                            .getSubSystem<Bess::ProjectSession>();
-        auto sceneDriver = session->getSubSystem<SceneDriver>();
-        auto driverV2 = session->getSubSystem<Core::SceneDriverV2>();
+        if (!session) {
+            return;
+        }
+        auto sceneDriver = session->hasSubSystem<SceneDriver>()
+                               ? session->getSubSystem<SceneDriver>()
+                               : nullptr;
+        auto driverV2 = session->hasSubSystem<Core::SceneDriverV2>()
+                            ? session->getSubSystem<Core::SceneDriverV2>()
+                            : nullptr;
         if (driverV2) {
             const auto activeV2 = driverV2->getActiveScene();
             if (activeV2 && m_attachedSceneV2 != activeV2) {
@@ -98,11 +105,13 @@ namespace Bess::UI {
                 m_viewportCtx->selBoxCtx.queueSelInNextFrame = false;
             }
         }
-        const auto activeScene = sceneDriver->getActiveScene();
-        if (!m_attachedScene ||
-            sceneDriver->getSceneWithId(m_attachedScene->getSceneId()) !=
-                m_attachedScene) {
-            setAttachedScene(activeScene);
+        if (sceneDriver) {
+            const auto activeScene = sceneDriver->getActiveScene();
+            if (!m_attachedScene ||
+                sceneDriver->getSceneWithId(m_attachedScene->getSceneId()) !=
+                    m_attachedScene) {
+                setAttachedScene(activeScene);
+            }
         }
 
         if (!m_camera) {
@@ -111,17 +120,17 @@ namespace Bess::UI {
                                          m_viewportCtx->transform.size.y);
         }
 
-        if (m_viewportCtx->updateSceneId != UUID::null) {
+        if (sceneDriver && m_viewportCtx->updateSceneId != UUID::null) {
             setAttachedScene(
                 sceneDriver->getSceneWithId(m_viewportCtx->updateSceneId));
             m_viewportCtx->updateSceneId = UUID::null;
         }
 
-        if (!m_attachedScene) {
-            setAttachedScene(activeScene);
+        if (sceneDriver && !m_attachedScene) {
+            setAttachedScene(sceneDriver->getActiveScene());
         }
 
-        if (!m_attachedScene) {
+        if (!m_attachedSceneV2 && !m_attachedScene) {
             return;
         }
 
@@ -145,7 +154,7 @@ namespace Bess::UI {
         m_camera->update(ts);
         m_viewportCtx->isFocused = m_isViewportHovered;
 
-        if (m_viewportCtx->isFocused && m_attachedScene &&
+        if (sceneDriver && m_viewportCtx->isFocused && m_attachedScene &&
             m_attachedScene != sceneDriver->getActiveScene()) {
             sceneDriver->setActiveScene(m_attachedScene->getSceneId());
             m_viewportCtx->inputCtx.pickingId = PickingId::invalid();
@@ -162,7 +171,9 @@ namespace Bess::UI {
                 m_pickingTexture ? m_pickingTexture->getHandle() : 0,
         };
 
-        if (!sceneDriver->getIsPaused()) {
+        const bool isPaused = (driverV2 && driverV2->getIsPaused()) ||
+                              (sceneDriver && sceneDriver->getIsPaused());
+        if (!isPaused) {
             const auto &mousePos = m_viewportCtx->inputCtx.mousePos;
             const auto &viewportSize = m_viewportCtx->transform.size;
             const bool mouseInside = mousePos.x >= 0.f && mousePos.y >= 0.f &&
@@ -182,11 +193,8 @@ namespace Bess::UI {
             }
         }
 
-        if (m_nextSceneId != UUID::null) {
-            auto scene = GAppContext::getInstance()
-                             .getSubSystem<Bess::ProjectSession>()
-                             ->getSubSystem<SceneDriver>()
-                             ->setActiveScene(m_nextSceneId);
+        if (sceneDriver && m_nextSceneId != UUID::null) {
+            auto scene = sceneDriver->setActiveScene(m_nextSceneId);
             setAttachedScene(scene);
             m_nextSceneId = UUID::null;
         }
@@ -217,11 +225,20 @@ namespace Bess::UI {
     }
 
     void SceneViewportPanel::onBeforeDraw() {
-
-        auto sceneDriver = GAppContext::getInstance()
-                               .getSubSystem<Bess::ProjectSession>()
-                               ->getSubSystem<SceneDriver>();
-        if (!sceneDriver->getIsPaused()) {
+        auto &appCtx = GAppContext::getInstance();
+        auto session = appCtx.hasSubSystem<Bess::ProjectSession>()
+                           ? appCtx.getSubSystem<Bess::ProjectSession>()
+                           : nullptr;
+        auto driverV2 =
+            (session && session->hasSubSystem<Core::SceneDriverV2>())
+                ? session->getSubSystem<Core::SceneDriverV2>()
+                : nullptr;
+        auto sceneDriver = (session && session->hasSubSystem<SceneDriver>())
+                               ? session->getSubSystem<SceneDriver>()
+                               : nullptr;
+        const bool isPaused = (driverV2 && driverV2->getIsPaused()) ||
+                              (sceneDriver && sceneDriver->getIsPaused());
+        if (!isPaused) {
             renderAttachedScene();
         }
 
@@ -234,12 +251,6 @@ namespace Bess::UI {
     void SceneViewportPanel::onDraw() {
         if (!m_wasRendered)
             return;
-
-        auto sceneDriver = GAppContext::getInstance()
-                               .getSubSystem<Bess::ProjectSession>()
-                               ->getSubSystem<SceneDriver>();
-
-        const auto scene = sceneDriver->getActiveScene();
 
         const auto viewportPanelSizeRaw = ImGui::GetContentRegionAvail();
         const glm::vec2 viewportPanelSize = {
@@ -487,11 +498,6 @@ namespace Bess::UI {
                     Icons::FontAwesomeIcons::FA_WAVE_SQUARE);
         ImGui::SameLine();
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
-
-        const auto &sceneDriver = Proj::scenes();
-
-        const auto &rootScene =
-            sceneDriver.getSceneWithId(sceneDriver.getRootSceneId());
 
         bool isSchematicMode = m_viewportCtx->isSchematicMode();
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 4.f);

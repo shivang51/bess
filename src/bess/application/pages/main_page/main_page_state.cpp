@@ -3,6 +3,8 @@
 #include "bess_core/g_app_context.h"
 #include "bess_core/scene/scene.h"
 #include "bess_core/scene_driver.h"
+#include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/scene_v2/layout_ops.h"
 #include "bess_core/scene_v2/scene_driver.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
@@ -453,13 +455,67 @@ namespace Bess::Pages {
     HierarchicalSceneLayoutResult
     MainPageState::applyHierarchicalLayoutToActiveScene() {
         HierarchicalSceneLayoutResult result;
+        auto &appCtx = Bess::GAppContext::getInstance();
+        auto projectCtx = appCtx.getSubSystem<Bess::ProjectSession>();
+        if (!projectCtx) {
+            return result;
+        }
+
+        if (auto activeV2 = projectCtx->scenesV2().getActiveScene();
+            activeV2 && activeV2->getSceneState()) {
+            auto &v2State = *activeV2->getSceneState();
+            const auto &v2Reg = v2State.getRegistry();
+            auto simView =
+                v2Reg.view<Core::Canvas::ECS::Comps::SimEngineHandle,
+                           Core::Canvas::ECS::Comps::Transform,
+                           Core::Canvas::ECS::Comps::Id>(
+                    entt::exclude<Core::Canvas::ECS::Comps::Parent>);
+            const bool v2HasSimNodes = simView.begin() != simView.end();
+
+            const auto v1Active = projectCtx->scenes().getActiveScene();
+            const bool v1HasComps =
+                v1Active && !v1Active->getState().getAllComponents().empty();
+
+            if (v2HasSimNodes || !v1HasComps) {
+                Core::Canvas::LayoutV2::HierarchicalLayoutResult v2Res;
+                if (appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()) {
+                    auto actionSys =
+                        appCtx
+                            .getSubSystem<Core::ActionSystem::ActionSubSystem>();
+                    const auto execCtx =
+                        Core::ActionSystem::ActionExecCtx::forScene(
+                            projectCtx, &v2State, activeV2->getSceneId());
+                    const auto actionRes =
+                        actionSys->executeAction("scene.auto_layout", execCtx);
+                    if (actionRes.ok) {
+                        v2Res = actionRes.valueOr(v2Res);
+                    }
+                } else if (auto txn =
+                               projectCtx->getSubSystem<ProjectTxV2>()) {
+                    auto txnScope = txn->beginScope(activeV2->getSceneId());
+                    v2Res = Core::Canvas::LayoutV2::applyHierarchicalLayout(
+                        v2State, projectCtx->sim(), &txnScope.ctx());
+                    if (v2Res.applied &&
+                        !txnScope.ctx().currentChanges.empty()) {
+                        txnScope.commit();
+                    }
+                } else {
+                    v2Res = Core::Canvas::LayoutV2::applyHierarchicalLayout(
+                        v2State, projectCtx->sim(), nullptr);
+                }
+
+                result.laidOutNodes = v2Res.laidOutNodes;
+                result.uniqueEdges = v2Res.uniqueEdges;
+                result.applied = v2Res.applied;
+                return result;
+            }
+        }
+
         const auto activeScene = sess().scenes().getActiveScene();
         if (!activeScene) {
             return result;
         }
 
-        auto &appCtx = Bess::GAppContext::getInstance();
-        auto projectCtx = appCtx.getSubSystem<Bess::ProjectSession>();
         auto &state = activeScene->getState();
         std::unordered_map<UUID, glm::vec3> before;
         before.reserve(state.getAllComponents().size());

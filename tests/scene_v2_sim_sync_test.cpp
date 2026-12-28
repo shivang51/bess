@@ -12,6 +12,7 @@
 #include "bess_core/scene_v2/connection_ops.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/entt_systems.h"
+#include "bess_core/scene_v2/layout_ops.h"
 #include "bess_core/scene_v2/module_ops.h"
 #include "bess_core/scene_v2/node_ui_registry.h"
 #include "bess_core/scene_v2/scene_binary_serializer.h"
@@ -6554,4 +6555,305 @@ TEST_F(SceneV2SimSyncTest,
                     origZImage);
     EXPECT_FLOAT_EQ(reg.get<ECS::Comps::Transform>(entGroup).position.z,
                     origZGroup);
+}
+
+TEST_F(SceneV2SimSyncTest,
+       HierarchicalAutoLayoutOrdersRanksHandlesCyclesClearsBendsAndUndoes) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace ConnsV2 = Bess::Core::Canvas::ConnectionsV2;
+    namespace SlotsV2 = Bess::Core::Canvas::SlotsV2;
+    namespace LayoutV2 = Bess::Core::Canvas::LayoutV2;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    const UUID sceneId = scene->getSceneId();
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto inpDef = catalog.getComponentDefinition("Digital Input");
+    auto notDef = getOrRegisterTestNotDef();
+    auto orDef = getOrRegisterTestAndDef();
+    auto outDef = catalog.getComponentDefinition("Digital Output");
+    ASSERT_NE(inpDef, nullptr);
+    ASSERT_NE(notDef, nullptr);
+    ASSERT_NE(orDef, nullptr);
+    ASSERT_NE(outDef, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(session, &state, sceneId);
+
+    auto addNode = [&](const std::shared_ptr<Bess::SimEngine::Drivers::CompDef> &def,
+                       float x,
+                       float y,
+                       float z = 0.f) {
+        return actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(x, y, z),
+                               .compDef = def,
+                           })
+            .valueOr(UUID::null);
+    };
+    auto portId = [&](const UUID &nodeId, PortDirection dir, size_t idx) {
+        const auto ports = SlotsV2::collectOrderedPorts(
+            state, reg, state.findEntity(nodeId), dir);
+        return reg.get<ECS::Comps::Id>(ports.at(idx)).id;
+    };
+
+    const UUID inpId = addNode(inpDef, 400.f, 100.f, 0.25f);
+    const UUID outId = addNode(outDef, -400.f, 200.f, 0.f);
+    ASSERT_NE(inpId, UUID::null);
+    ASSERT_NE(outId, UUID::null);
+
+    // Disconnected graph: auto-layout reports applied=false and leaves nodes.
+    ASSERT_TRUE(actions.canExecute("scene.auto_layout", execCtx));
+    const auto disconnectedAct =
+        actions.executeAction("scene.auto_layout", execCtx);
+    ASSERT_TRUE(disconnectedAct.ok);
+    const auto disconnectedRes =
+        disconnectedAct.valueOr(LayoutV2::HierarchicalLayoutResult{});
+    EXPECT_FALSE(disconnectedRes.applied);
+    EXPECT_EQ(disconnectedRes.laidOutNodes, 2u);
+    EXPECT_EQ(disconnectedRes.uniqueEdges, 0u);
+    EXPECT_FLOAT_EQ(
+        reg.get<ECS::Comps::Transform>(state.findEntity(inpId)).position.x,
+        400.f);
+
+    // Build a scrambled 3-stage pipeline: Digital Input -> NOT -> Digital Output.
+    const UUID notId = addNode(notDef, 0.f, -50.f, 0.10f);
+    ASSERT_NE(notId, UUID::null);
+
+    const UUID conn1Id = ConnsV2::connectPortEntities(
+        *session,
+        sceneId,
+        portId(inpId, PortDirection::output, 0),
+        portId(notId, PortDirection::input, 0));
+    const UUID conn2Id = ConnsV2::connectPortEntities(
+        *session,
+        sceneId,
+        portId(notId, PortDirection::output, 0),
+        portId(outId, PortDirection::input, 0));
+    ASSERT_NE(conn1Id, UUID::null);
+    ASSERT_NE(conn2Id, UUID::null);
+
+    // Add a manual bend on conn1 to verify auto-layout clears and undoes it.
+    {
+        auto &conn1 =
+            reg.get<ECS::Comps::Connection>(state.findEntity(conn1Id));
+        conn1.hasCustomSegments = true;
+        conn1.segments = {ECS::Comps::WireSegment{
+            .orientation = ECS::Comps::WireSegOrientation::horizontal,
+            .delta = 40.f}};
+    }
+
+    const auto actRes = actions.executeAction("scene.auto_layout", execCtx);
+    ASSERT_TRUE(actRes.ok);
+    const auto layoutRes = actRes.valueOr(LayoutV2::HierarchicalLayoutResult{});
+    EXPECT_TRUE(layoutRes.applied);
+    EXPECT_EQ(layoutRes.laidOutNodes, 3u);
+    EXPECT_EQ(layoutRes.uniqueEdges, 2u);
+
+    const auto &inpTf =
+        reg.get<ECS::Comps::Transform>(state.findEntity(inpId));
+    const auto &notTf =
+        reg.get<ECS::Comps::Transform>(state.findEntity(notId));
+    const auto &outTf =
+        reg.get<ECS::Comps::Transform>(state.findEntity(outId));
+    EXPECT_LT(inpTf.position.x, notTf.position.x);
+    EXPECT_LT(notTf.position.x, outTf.position.x);
+    EXPECT_FLOAT_EQ(inpTf.position.z, 0.25f);
+    EXPECT_FLOAT_EQ(notTf.position.z, 0.10f);
+    EXPECT_FLOAT_EQ(outTf.position.z, 0.f);
+    {
+        const auto &conn1 =
+            reg.get<ECS::Comps::Connection>(state.findEntity(conn1Id));
+        EXPECT_FALSE(conn1.hasCustomSegments);
+        EXPECT_TRUE(conn1.segments.empty());
+    }
+
+    // Single Undo restores original scrambled coordinates and custom bend.
+    txn->undo();
+    EXPECT_FLOAT_EQ(
+        reg.get<ECS::Comps::Transform>(state.findEntity(inpId)).position.x,
+        400.f);
+    EXPECT_FLOAT_EQ(
+        reg.get<ECS::Comps::Transform>(state.findEntity(notId)).position.x,
+        0.f);
+    EXPECT_FLOAT_EQ(
+        reg.get<ECS::Comps::Transform>(state.findEntity(outId)).position.x,
+        -400.f);
+    {
+        const auto &conn1 =
+            reg.get<ECS::Comps::Connection>(state.findEntity(conn1Id));
+        EXPECT_TRUE(conn1.hasCustomSegments);
+        EXPECT_EQ(conn1.segments.size(), 1u);
+    }
+
+    // Redo reapplies the ranked layout cleanly.
+    txn->redo();
+    EXPECT_LT(
+        reg.get<ECS::Comps::Transform>(state.findEntity(inpId)).position.x,
+        reg.get<ECS::Comps::Transform>(state.findEntity(notId)).position.x);
+    EXPECT_LT(
+        reg.get<ECS::Comps::Transform>(state.findEntity(notId)).position.x,
+        reg.get<ECS::Comps::Transform>(state.findEntity(outId)).position.x);
+    EXPECT_FALSE(
+        reg.get<ECS::Comps::Connection>(state.findEntity(conn1Id))
+            .hasCustomSegments);
+
+    // Cyclic feedback loop (OR <-> NOT driven by an input placed to the right).
+    const UUID cycInp = addNode(inpDef, 900.f, 0.f);
+    const UUID cycOr = addNode(orDef, -100.f, 0.f);
+    const UUID cycNot = addNode(notDef, -300.f, 0.f);
+    ASSERT_NE(cycInp, UUID::null);
+    ASSERT_NE(cycOr, UUID::null);
+    ASSERT_NE(cycNot, UUID::null);
+    ASSERT_NE(ConnsV2::connectPortEntities(
+                  *session,
+                  sceneId,
+                  portId(cycInp, PortDirection::output, 0),
+                  portId(cycOr, PortDirection::input, 0)),
+              UUID::null);
+    ASSERT_NE(ConnsV2::connectPortEntities(
+                  *session,
+                  sceneId,
+                  portId(cycOr, PortDirection::output, 0),
+                  portId(cycNot, PortDirection::input, 0)),
+              UUID::null);
+    ASSERT_NE(ConnsV2::connectPortEntities(
+                  *session,
+                  sceneId,
+                  portId(cycNot, PortDirection::output, 0),
+                  portId(cycOr, PortDirection::input, 1)),
+              UUID::null);
+
+    const auto cycAct = actions.executeAction("scene.auto_layout", execCtx);
+    ASSERT_TRUE(cycAct.ok);
+    const auto cycRes = cycAct.valueOr(LayoutV2::HierarchicalLayoutResult{});
+    EXPECT_TRUE(cycRes.applied);
+    EXPECT_LT(
+        reg.get<ECS::Comps::Transform>(state.findEntity(cycInp)).position.x,
+        reg.get<ECS::Comps::Transform>(state.findEntity(cycOr)).position.x);
+    EXPECT_LT(
+        reg.get<ECS::Comps::Transform>(state.findEntity(cycInp)).position.x,
+        reg.get<ECS::Comps::Transform>(state.findEntity(cycNot)).position.x);
+}
+
+TEST_F(SceneV2SimSyncTest, HierarchicalAutoLayoutInsideModulePinsBoundaryNodes) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace ConnsV2 = Bess::Core::Canvas::ConnectionsV2;
+    namespace SlotsV2 = Bess::Core::Canvas::SlotsV2;
+    namespace LayoutV2 = Bess::Core::Canvas::LayoutV2;
+
+    auto &rootState = *scene->getSceneState();
+    auto &rootReg = rootState.getRegistry();
+    const UUID rootSceneId = scene->getSceneId();
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto inpDef = catalog.getComponentDefinition("Digital Input");
+    auto notDef = getOrRegisterTestNotDef();
+    auto outDef = catalog.getComponentDefinition("Digital Output");
+    ASSERT_NE(inpDef, nullptr);
+    ASSERT_NE(notDef, nullptr);
+    ASSERT_NE(outDef, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto rootCtx =
+        ActionSys::ActionExecCtx::forScene(session, &rootState, rootSceneId);
+
+    auto addNode = [&](const std::shared_ptr<Bess::SimEngine::Drivers::CompDef> &def,
+                       float x,
+                       float y) {
+        return actions
+            .executeAction(Actions::AddCompAction::Name,
+                           rootCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(x, y, 0.f),
+                               .compDef = def,
+                           })
+            .valueOr(UUID::null);
+    };
+    auto portId = [&](const UUID &nodeId, PortDirection dir, size_t idx) {
+        const auto ports = SlotsV2::collectOrderedPorts(
+            rootState, rootReg, rootState.findEntity(nodeId), dir);
+        return rootReg.get<ECS::Comps::Id>(ports.at(idx)).id;
+    };
+
+    const UUID inpId = addNode(inpDef, -200.f, 0.f);
+    const UUID notId = addNode(notDef, 0.f, 0.f);
+    const UUID outId = addNode(outDef, 200.f, 0.f);
+    ASSERT_NE(ConnsV2::connectPortEntities(
+                  *session,
+                  rootSceneId,
+                  portId(inpId, PortDirection::output, 0),
+                  portId(notId, PortDirection::input, 0)),
+              UUID::null);
+    ASSERT_NE(ConnsV2::connectPortEntities(
+                  *session,
+                  rootSceneId,
+                  portId(notId, PortDirection::output, 0),
+                  portId(outId, PortDirection::input, 0)),
+              UUID::null);
+
+    rootReg.clear<ECS::Comps::Selected>();
+    rootReg.emplace<ECS::Comps::Selected>(rootState.findEntity(notId));
+    const UUID modId =
+        actions
+            .executeAction("scene.create_module_from_selection",
+                           rootCtx,
+                           Actions::CreateModuleFromSelectionPayload{
+                               .name = "InvMod",
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(modId, UUID::null);
+
+    const UUID innerSceneId =
+        rootReg.get<ECS::Comps::Module>(rootState.findEntity(modId))
+            .innerSceneId;
+    auto innerScene = session->scenesV2().getSceneWithId(innerSceneId);
+    ASSERT_NE(innerScene, nullptr);
+    ASSERT_NE(innerScene->getSceneState(), nullptr);
+
+    auto &innerState = *innerScene->getSceneState();
+    auto &innerReg = innerState.getRegistry();
+
+    entt::entity bndInEnt = entt::null;
+    entt::entity bndOutEnt = entt::null;
+    const entt::entity innerNotEnt = innerState.findEntity(notId);
+    ASSERT_TRUE(innerNotEnt != entt::null);
+
+    innerReg.view<ECS::Comps::ModuleBoundary>().each(
+        [&](entt::entity ent, const ECS::Comps::ModuleBoundary &bnd) {
+            if (bnd.role == ECS::Comps::ModuleBoundaryRole::input) {
+                bndInEnt = ent;
+            } else {
+                bndOutEnt = ent;
+            }
+        });
+    ASSERT_TRUE(bndInEnt != entt::null);
+    ASSERT_TRUE(bndOutEnt != entt::null);
+
+    // Scramble boundary and inner node X positions backwards.
+    innerReg.get<ECS::Comps::Transform>(bndOutEnt).position = {-300.f, 0.f, 0.f};
+    innerReg.get<ECS::Comps::Transform>(innerNotEnt).position = {0.f, 0.f, 0.f};
+    innerReg.get<ECS::Comps::Transform>(bndInEnt).position = {300.f, 0.f, 0.f};
+
+    auto innerCtx =
+        ActionSys::ActionExecCtx::forScene(session, &innerState, innerSceneId);
+    const auto res = actions.executeAction("scene.auto_layout", innerCtx);
+    ASSERT_TRUE(res.ok);
+    const auto layoutRes = res.valueOr(LayoutV2::HierarchicalLayoutResult{});
+    EXPECT_TRUE(layoutRes.applied);
+
+    const float xIn = innerReg.get<ECS::Comps::Transform>(bndInEnt).position.x;
+    const float xNot =
+        innerReg.get<ECS::Comps::Transform>(innerNotEnt).position.x;
+    const float xOut =
+        innerReg.get<ECS::Comps::Transform>(bndOutEnt).position.x;
+    EXPECT_LT(xIn, xNot);
+    EXPECT_LT(xNot, xOut);
 }

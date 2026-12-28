@@ -130,9 +130,22 @@ namespace Bess::UI {
 
         std::shared_ptr<SceneDriver> currentSceneDriver() {
             auto &appCtx = Bess::GAppContext::getInstance();
-            auto projectCtx = appCtx.getSubSystem<Bess::ProjectSession>();
-            return projectCtx ? projectCtx->getSubSystem<SceneDriver>()
-                              : nullptr;
+            auto projectCtx = appCtx.hasSubSystem<Bess::ProjectSession>()
+                                  ? appCtx.getSubSystem<Bess::ProjectSession>()
+                                  : nullptr;
+            return (projectCtx && projectCtx->hasSubSystem<SceneDriver>())
+                       ? projectCtx->getSubSystem<SceneDriver>()
+                       : nullptr;
+        }
+
+        std::shared_ptr<Core::SceneDriverV2> currentSceneDriverV2() {
+            auto &appCtx = Bess::GAppContext::getInstance();
+            auto projectCtx = appCtx.hasSubSystem<Bess::ProjectSession>()
+                                  ? appCtx.getSubSystem<Bess::ProjectSession>()
+                                  : nullptr;
+            return (projectCtx && projectCtx->hasSubSystem<Core::SceneDriverV2>())
+                       ? projectCtx->getSubSystem<Core::SceneDriverV2>()
+                       : nullptr;
         }
 
         bool
@@ -142,11 +155,20 @@ namespace Bess::UI {
                    sceneDriver->getSceneWithId(scene->getSceneId()) == scene;
         }
 
+        bool sceneBelongsToDriverV2(
+            const std::shared_ptr<Core::SceneDriverV2> &driverV2,
+            const std::shared_ptr<Core::Canvas::ISceneBase> &sceneV2) {
+            return driverV2 && sceneV2 &&
+                   driverV2->getSceneWithId(sceneV2->getSceneId()) == sceneV2;
+        }
+
         bool isUsableSceneViewportPanel(
             const std::shared_ptr<SceneViewportPanel> &panel) {
             return panel && panel->getVisible() &&
-                   sceneBelongsToDriver(currentSceneDriver(),
-                                        panel->getAttachedScene());
+                   (sceneBelongsToDriverV2(currentSceneDriverV2(),
+                                           panel->getAttachedSceneV2()) ||
+                    sceneBelongsToDriver(currentSceneDriver(),
+                                         panel->getAttachedScene()));
         }
 
         std::shared_ptr<SceneViewportPanel>
@@ -1310,14 +1332,11 @@ namespace Bess::UI {
         const auto sceneDriver = currentSceneDriver();
         const auto activeScene =
             sceneDriver ? sceneDriver->getActiveScene() : nullptr;
-        const auto session =
-            GAppContext::getInstance().hasSubSystem<ProjectSession>()
-                ? GAppContext::getInstance().getSubSystem<ProjectSession>()
-                : nullptr;
+        const auto driverV2 = currentSceneDriverV2();
         const auto activeSceneV2 =
-            session ? session->scenesV2().getActiveScene() : nullptr;
+            driverV2 ? driverV2->getActiveScene() : nullptr;
 
-        if (!activeScene) {
+        if (!activeSceneV2 && !activeScene) {
             clearSceneViewportTargets();
             return;
         }
@@ -1342,11 +1361,14 @@ namespace Bess::UI {
                 preferredPanel = panel;
             }
 
-            if (!sceneBelongsToDriver(sceneDriver, panel->getAttachedScene())) {
-                panel->setAttachedScene(activeScene);
-            }
-            if (activeSceneV2 && panel->getAttachedSceneV2() != activeSceneV2) {
+            if (activeSceneV2 &&
+                !sceneBelongsToDriverV2(driverV2,
+                                        panel->getAttachedSceneV2())) {
                 panel->setAttachedSceneV2(activeSceneV2);
+            }
+            if (activeScene &&
+                !sceneBelongsToDriver(sceneDriver, panel->getAttachedScene())) {
+                panel->setAttachedScene(activeScene);
             }
         }
 
