@@ -19,7 +19,7 @@ namespace Bess::Core {
 
     using ViewportUpdateContext = ::Bess::Canvas::ViewportUpdateContext;
 
-    class ViewportClient {
+    class BESS_API ViewportClient {
       public:
         ViewportClient() = default;
 
@@ -32,6 +32,11 @@ namespace Bess::Core {
         void attachScene(const std::shared_ptr<Canvas::ISceneBase> &scene);
 
         void update(TimeMs ts, const ViewportUpdateContext &ctx);
+
+        static size_t selectEntitiesInWorldBox(Canvas::ISceneState &sceneState,
+                                               const glm::vec2 &worldMin,
+                                               const glm::vec2 &worldMax,
+                                               bool additive);
 
       private:
         void updateHoverState(const ViewportUpdateContext &ctx);
@@ -77,6 +82,7 @@ namespace Bess::Core {
         struct SelBoxInteraction {
             glm::vec2 startPos{0.f};
             glm::vec2 endPos{0.f};
+            bool isAdditive = false;
         };
 
         struct ConnectWireInteraction {
@@ -141,13 +147,10 @@ namespace Bess::Core {
                                                JointSlideInteraction,
                                                ImageResizeInteraction>;
 
-        ActiveInteraction m_interaction = IdleInteraction{};
+        void commitSelBoxSelection(const SelBoxInteraction &selBox,
+                                   const ViewportUpdateContext &ctx);
 
-        // Async GPU readback handoff for completed marquee box selections.
-        bool m_shouldInitSelBoxReadback = false;
-        bool m_awaitingSelBoxReadback = false;
-        glm::vec2 m_lastSelBoxStart{0.f};
-        glm::vec2 m_lastSelBoxEnd{0.f};
+        ActiveInteraction m_interaction = IdleInteraction{};
 
         FrameState m_frameState = {};
 

@@ -169,59 +169,16 @@ namespace Bess::UI {
                                      mousePos.x < viewportSize.x &&
                                      mousePos.y < viewportSize.y;
 
-            bool requestedReadback = false;
-            if (m_viewportCtx->selBoxCtx.queueSelInNextFrame && m_ownsPointer &&
-                mouseInside && m_pickingTexture && ctx.renderer) {
-
-                const uint32_t width =
-                    viewportSize.x > 1.f ? static_cast<uint32_t>(viewportSize.x)
-                                         : 1u;
-                const uint32_t height =
-                    viewportSize.y > 1.f ? static_cast<uint32_t>(viewportSize.y)
-                                         : 1u;
-
-                const auto &selCtx = m_viewportCtx->selBoxCtx;
-                const float minX = std::min(selCtx.start.x, selCtx.end.x);
-                const float minY = std::min(selCtx.start.y, selCtx.end.y);
-                const float maxX = std::max(selCtx.start.x, selCtx.end.x);
-                const float maxY = std::max(selCtx.start.y, selCtx.end.y);
-
-                const auto x0 = static_cast<uint32_t>(std::clamp(
-                    std::floor(minX), 0.f, static_cast<float>(width - 1u)));
-                const auto y0 = static_cast<uint32_t>(std::clamp(
-                    std::floor(minY), 0.f, static_cast<float>(height - 1u)));
-                const auto x1 = static_cast<uint32_t>(
-                    std::clamp(std::ceil(maxX),
-                               static_cast<float>(x0 + 1u),
-                               static_cast<float>(width)));
-                const auto y1 = static_cast<uint32_t>(
-                    std::clamp(std::ceil(maxY),
-                               static_cast<float>(y0 + 1u),
-                               static_cast<float>(height)));
-
-                Core::Renderer::TextureReadbackRegion readbackRegion{
-                    .texture = m_pickingTexture->getHandle(),
-                    .x = x0,
-                    .y = y0,
-                    .width = x1 - x0,
-                    .height = y1 - y0};
-
-                ctx.renderer->requestPickingIds(readbackRegion);
-                requestedReadback = true;
-                m_viewportCtx->selBoxCtx.queueSelInNextFrame = false;
-            }
-
             m_client.update(ts, ctx);
 
-            if (!requestedReadback && m_ownsPointer && mouseInside &&
-                m_pickingTexture && ctx.renderer) {
+            if (m_ownsPointer && mouseInside && m_pickingTexture &&
+                ctx.renderer) {
                 ctx.renderer->requestPickingId(
                     m_pickingTexture->getHandle(),
                     static_cast<uint32_t>(mousePos.x),
                     static_cast<uint32_t>(mousePos.y));
             } else if (!m_ownsPointer) {
                 m_viewportCtx->inputCtx.pickingId = PickingId::invalid();
-                m_viewportCtx->selBoxCtx.queueSelInNextFrame = false;
             }
         }
 

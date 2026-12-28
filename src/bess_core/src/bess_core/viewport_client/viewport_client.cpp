@@ -129,14 +129,78 @@ namespace Bess::Core {
             trigger.scope = ActionSystem::ActionScope::scene;
             return trigger;
         }
+
+        bool aabbIntersects(const glm::vec2 &minA,
+                            const glm::vec2 &maxA,
+                            const glm::vec2 &minB,
+                            const glm::vec2 &maxB) {
+            return minA.x <= maxB.x && maxA.x >= minB.x && minA.y <= maxB.y &&
+                   maxA.y >= minB.y;
+        }
+
+        bool segmentIntersectsAabb(const glm::vec2 &p0,
+                                   const glm::vec2 &p1,
+                                   const glm::vec2 &boxMin,
+                                   const glm::vec2 &boxMax) {
+            const glm::vec2 d = p1 - p0;
+            float tMin = 0.f;
+            float tMax = 1.f;
+
+            auto clipAxis = [&](float p, float delta, float lo, float hi) {
+                if (std::abs(delta) < 1e-6f) {
+                    return p >= lo && p <= hi;
+                }
+                float t0 = (lo - p) / delta;
+                float t1 = (hi - p) / delta;
+                if (t0 > t1) {
+                    std::swap(t0, t1);
+                }
+                tMin = std::max(tMin, t0);
+                tMax = std::min(tMax, t1);
+                return tMin <= tMax;
+            };
+
+            return clipAxis(p0.x, d.x, boxMin.x, boxMax.x) &&
+                   clipAxis(p0.y, d.y, boxMin.y, boxMax.y);
+        }
+
+        bool routeIntersectsAabb(const std::vector<glm::vec2> &points,
+                                 Canvas::ECS::Comps::WireRouteMode mode,
+                                 const glm::vec2 &boxMin,
+                                 const glm::vec2 &boxMax) {
+            if (points.size() < 2) {
+                return false;
+            }
+            if (mode == Canvas::ECS::Comps::WireRouteMode::bezier &&
+                points.size() == 4) {
+                constexpr int kSamples = 24;
+                glm::vec2 prev = points.front();
+                for (int i = 1; i <= kSamples; ++i) {
+                    const float t = static_cast<float>(i) /
+                                    static_cast<float>(kSamples);
+                    const glm::vec2 cur =
+                        Canvas::ConnectionsV2::evalRoutePoint(points, mode, 0, t);
+                    if (segmentIntersectsAabb(prev, cur, boxMin, boxMax)) {
+                        return true;
+                    }
+                    prev = cur;
+                }
+                return false;
+            }
+            for (size_t i = 0; i + 1 < points.size(); ++i) {
+                if (segmentIntersectsAabb(
+                        points[i], points[i + 1], boxMin, boxMax)) {
+                    return true;
+                }
+            }
+            return false;
+        }
     } // namespace
 
     void ViewportClient::init() {
         m_prevFrameState = {};
         m_frameState = {};
         m_interaction = IdleInteraction{};
-        m_shouldInitSelBoxReadback = false;
-        m_awaitingSelBoxReadback = false;
     }
 
     void ViewportClient::shutdown() {
@@ -147,8 +211,6 @@ namespace Bess::Core {
         m_attachedScene = nullptr;
         m_prevFrameState = {};
         m_interaction = IdleInteraction{};
-        m_shouldInitSelBoxReadback = false;
-        m_awaitingSelBoxReadback = false;
     }
 
     void ViewportClient::destroy() {
@@ -175,10 +237,96 @@ namespace Bess::Core {
         m_prevFrameState = {};
         m_frameState = {};
         m_interaction = IdleInteraction{};
-        m_shouldInitSelBoxReadback = false;
-        m_awaitingSelBoxReadback = false;
         m_attachedScene = scene;
         m_animSystem.attachToScene(scene);
+    }
+
+    size_t ViewportClient::selectEntitiesInWorldBox(
+        Canvas::ISceneState &sceneState,
+        const glm::vec2 &worldMin,
+        const glm::vec2 &worldMax,
+        bool additive) {
+        auto &reg = sceneState.getRegistry();
+        const glm::vec2 boxMin = glm::min(worldMin, worldMax);
+        const glm::vec2 boxMax = glm::max(worldMin, worldMax);
+
+        if (!additive) {
+            reg.clear<Canvas::ECS::Comps::Selected>();
+        }
+
+        size_t matched = 0;
+        auto rootView = reg.view<Canvas::ECS::Comps::Id>(
+            entt::exclude<Canvas::ECS::Comps::Parent>);
+        for (const entt::entity ent : rootView) {
+            if (!isSelectableEntity(reg, ent)) {
+                continue;
+            }
+
+            bool hit = false;
+            if (const auto *conn =
+                    reg.try_get<Canvas::ECS::Comps::Connection>(ent)) {
+                if (Canvas::ConnectionsV2::ensureConnectionRoute(
+                        sceneState, reg, ent)) {
+                    const auto &cache =
+                        reg.get<Canvas::ECS::Comps::ConnectionRouteCache>(ent);
+                    hit = routeIntersectsAabb(
+                        cache.points, conn->routeMode, boxMin, boxMax);
+                }
+            } else if (reg.all_of<Canvas::ECS::Comps::ConnectionJoint>(ent)) {
+                const glm::vec3 jPos =
+                    Canvas::ConnectionsV2::getJointWorldPos(sceneState, reg, ent);
+                const glm::vec2 p{jPos.x, jPos.y};
+                constexpr float kJointHitRadius = 5.f;
+                hit = aabbIntersects(p - glm::vec2(kJointHitRadius),
+                                     p + glm::vec2(kJointHitRadius),
+                                     boxMin,
+                                     boxMax);
+            } else if (const auto *tf =
+                           reg.try_get<Canvas::ECS::Comps::Transform>(ent)) {
+                const glm::vec2 center{tf->position.x, tf->position.y};
+                const glm::vec2 half =
+                    glm::abs(glm::vec2(tf->scale.x, tf->scale.y)) * 0.5f;
+                const glm::vec2 entMin = center - half;
+                const glm::vec2 entMax = center + half;
+                if (aabbIntersects(entMin, entMax, boxMin, boxMax)) {
+                    if (reg.all_of<Canvas::ECS::Comps::GroupNode>(ent)) {
+                        // A box dragged strictly inside a group's body selects
+                        // only the nodes inside, not the backdrop frame itself.
+                        const bool strictlyInsideBody =
+                            boxMin.x > entMin.x + 4.f &&
+                            boxMax.x < entMax.x - 4.f &&
+                            boxMin.y > entMin.y + 22.f &&
+                            boxMax.y < entMax.y - 4.f;
+                        hit = !strictlyInsideBody;
+                    } else {
+                        hit = true;
+                    }
+                }
+            }
+
+            if (hit) {
+                reg.emplace_or_replace<Canvas::ECS::Comps::Selected>(ent);
+                ++matched;
+            }
+        }
+
+        return matched;
+    }
+
+    void ViewportClient::commitSelBoxSelection(
+        const SelBoxInteraction &selBox, const ViewportUpdateContext &ctx) {
+        if (!m_attachedScene || !m_attachedScene->getSceneState() ||
+            !ctx.camera) {
+            return;
+        }
+        constexpr float kMinSelBoxDragPx = 3.f;
+        if (glm::length(selBox.endPos - selBox.startPos) < kMinSelBoxDragPx) {
+            return;
+        }
+        const glm::vec2 w0 = ctx.camera->toWorldPos(selBox.startPos);
+        const glm::vec2 w1 = ctx.camera->toWorldPos(selBox.endPos);
+        selectEntitiesInWorldBox(
+            *m_attachedScene->getSceneState(), w0, w1, selBox.isAdditive);
     }
 
     ActionSystem::ActionResult
@@ -215,13 +363,45 @@ namespace Bess::Core {
                     uiSys->clearFocus();
                 }
             }
+            if (auto *selBox = std::get_if<SelBoxInteraction>(&m_interaction)) {
+                const auto inpSub =
+                    GAppContext::getInstance().getSubSystem<InputSubSystem>();
+                if (inpSub && inpSub->isMouseBtnPressed(MouseButton::left) &&
+                    ctx.viewportCtx) {
+                    const glm::vec2 vpSize = ctx.viewportCtx->transform.size;
+                    selBox->endPos = {
+                        std::clamp(ctx.viewportCtx->inputCtx.mousePos.x,
+                                   0.f,
+                                   std::max(1.f, vpSize.x)),
+                        std::clamp(ctx.viewportCtx->inputCtx.mousePos.y,
+                                   0.f,
+                                   std::max(1.f, vpSize.y)),
+                    };
+                    auto &selBoxCtx = ctx.viewportCtx->selBoxCtx;
+                    selBoxCtx.start = selBox->startPos;
+                    selBoxCtx.end = selBox->endPos;
+                    selBoxCtx.draw =
+                        glm::length(selBox->endPos - selBox->startPos) >= 3.f;
+                    return;
+                }
+                commitSelBoxSelection(*selBox, ctx);
+                if (ctx.viewportCtx) {
+                    ctx.viewportCtx->selBoxCtx.draw = false;
+                    ctx.viewportCtx->inputCtx.pickingId = PickingId::invalid();
+                }
+                m_interaction = IdleInteraction{};
+                return;
+            }
             if (std::holds_alternative<ConnectWireInteraction>(m_interaction) ||
                 std::holds_alternative<ProbeAttachInteraction>(m_interaction)) {
                 cancelConnectionPreview(ctx);
             } else {
                 m_interaction = IdleInteraction{};
             }
-            ctx.viewportCtx->inputCtx.pickingId = PickingId::invalid();
+            if (ctx.viewportCtx) {
+                ctx.viewportCtx->selBoxCtx.draw = false;
+                ctx.viewportCtx->inputCtx.pickingId = PickingId::invalid();
+            }
             return;
         }
 
@@ -239,23 +419,6 @@ namespace Bess::Core {
         const auto &pickingId = ctx.viewportCtx->inputCtx.pickingId;
         m_frameState.pickingId = pickingId;
 
-        if (pickingResult.ids.size() > 1 && m_awaitingSelBoxReadback) {
-            HashSet<uint32_t> selectedRuntimeIds;
-            auto &reg = m_attachedScene->getSceneState()->getRegistry();
-            for (const auto id : pickingResult.ids) {
-                const auto ent = (entt::entity)id.runtimeId;
-                if (isSelectableEntity(reg, ent)) {
-                    selectedRuntimeIds.insert(id.runtimeId);
-                }
-            }
-
-            for (const auto &runtimeId : selectedRuntimeIds) {
-                const auto ent = (entt::entity)runtimeId;
-                reg.emplace_or_replace<Canvas::ECS::Comps::Selected>(ent);
-            }
-            m_awaitingSelBoxReadback = false;
-        }
-
         updateHoverState(ctx);
         handelInput(ctx);
 
@@ -270,20 +433,22 @@ namespace Bess::Core {
         m_prevFrameState = m_frameState;
         m_frameState = {};
 
-        if (m_shouldInitSelBoxReadback) {
-            auto &selBoxCtx = ctx.viewportCtx->selBoxCtx;
-            selBoxCtx.queueSelInNextFrame = true;
-            selBoxCtx.draw = false;
-            selBoxCtx.start = m_lastSelBoxStart;
-            selBoxCtx.end = m_lastSelBoxEnd;
-            m_shouldInitSelBoxReadback = false;
-            m_awaitingSelBoxReadback = true;
-        } else if (const auto *selBox =
-                       std::get_if<SelBoxInteraction>(&m_interaction)) {
-            auto &selBoxCtx = ctx.viewportCtx->selBoxCtx;
-            selBoxCtx.draw = true;
-            selBoxCtx.start = selBox->startPos;
-            selBoxCtx.end = selBox->endPos;
+        if (auto *selBox = std::get_if<SelBoxInteraction>(&m_interaction)) {
+            const auto inpSub =
+                GAppContext::getInstance().getSubSystem<InputSubSystem>();
+            if (inpSub && !inpSub->isMouseBtnPressed(MouseButton::left)) {
+                commitSelBoxSelection(*selBox, ctx);
+                ctx.viewportCtx->selBoxCtx.draw = false;
+                m_interaction = IdleInteraction{};
+            } else {
+                auto &selBoxCtx = ctx.viewportCtx->selBoxCtx;
+                selBoxCtx.start = selBox->startPos;
+                selBoxCtx.end = selBox->endPos;
+                selBoxCtx.draw =
+                    glm::length(selBox->endPos - selBox->startPos) >= 3.f;
+            }
+        } else if (ctx.viewportCtx) {
+            ctx.viewportCtx->selBoxCtx.draw = false;
         }
     }
 
@@ -843,6 +1008,7 @@ namespace Bess::Core {
             auto &selBox = m_interaction.emplace<SelBoxInteraction>();
             selBox.startPos = mousePos;
             selBox.endPos = mousePos;
+            selBox.isAdditive = inputSubSystem->isCtrlPressed();
         } else if (isDragable) {
             const glm::vec2 mouseWorld =
                 ctx.camera->toWorldPos(ctx.viewportCtx->inputCtx.mousePos);
@@ -1306,7 +1472,14 @@ namespace Bess::Core {
 
         if (action == MouseButtonAction::press) {
             if (!isEntValid) {
-                reg.clear<Canvas::ECS::Comps::Selected>();
+                if (!isCtrlPressed) {
+                    reg.clear<Canvas::ECS::Comps::Selected>();
+                }
+                const glm::vec2 mousePos = ctx.viewportCtx->inputCtx.mousePos;
+                auto &selBox = m_interaction.emplace<SelBoxInteraction>();
+                selBox.startPos = mousePos;
+                selBox.endPos = mousePos;
+                selBox.isAdditive = isCtrlPressed;
             } else if (isSelectableEntity(reg, entity)) {
                 if (isCtrlPressed) {
                     const bool isSelected =
@@ -1542,9 +1715,9 @@ namespace Bess::Core {
             }
 
             if (auto *selBox = std::get_if<SelBoxInteraction>(&m_interaction)) {
-                m_shouldInitSelBoxReadback = true;
-                m_lastSelBoxStart = selBox->startPos;
-                m_lastSelBoxEnd = selBox->endPos;
+                selBox->endPos = ctx.viewportCtx->inputCtx.mousePos;
+                commitSelBoxSelection(*selBox, ctx);
+                ctx.viewportCtx->selBoxCtx.draw = false;
                 m_interaction = IdleInteraction{};
                 return;
             }
@@ -1589,6 +1762,14 @@ namespace Bess::Core {
             (std::holds_alternative<ConnectWireInteraction>(m_interaction) ||
              std::holds_alternative<ProbeAttachInteraction>(m_interaction))) {
             cancelConnectionPreview(ctx);
+            return;
+        }
+        if (action == MouseButtonAction::press &&
+            std::holds_alternative<SelBoxInteraction>(m_interaction)) {
+            m_interaction = IdleInteraction{};
+            if (ctx.viewportCtx) {
+                ctx.viewportCtx->selBoxCtx.draw = false;
+            }
             return;
         }
     }

@@ -22,6 +22,7 @@
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
+#include "bess_core/viewport_client/viewport_client.h"
 #include "common/events.h"
 #include "component_catalog.h"
 #include "dig_module_def.h"
@@ -6006,4 +6007,159 @@ TEST_F(SceneV2SimSyncTest,
     ASSERT_NE(modId, UUID::null);
     const entt::entity modEnt = state.findEntity(modId);
     ASSERT_TRUE(modEnt != entt::null && reg.all_of<ECS::Comps::Module>(modEnt));
+}
+
+TEST_F(SceneV2SimSyncTest,
+       MarqueeWorldBoxSelectsNodesWiresJointsAndRespectsGroupInterior) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace ConnsV2 = Bess::Core::Canvas::ConnectionsV2;
+    namespace SlotsV2 = Bess::Core::Canvas::SlotsV2;
+    using Bess::Core::ViewportClient;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto digInpDef = catalog.getComponentDefinition("Digital Input");
+    auto digOutDef = catalog.getComponentDefinition("Digital Output");
+    ASSERT_NE(digInpDef, nullptr);
+    ASSERT_NE(digOutDef, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    const UUID sceneId = scene->getSceneId();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(session, &state, sceneId);
+
+    const UUID inpId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = digInpDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID outId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(300.f, 0.f, 0.f),
+                               .compDef = digOutDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID farOutId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(900.f, 500.f, 0.f),
+                               .compDef = digOutDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID textId =
+        actions
+            .executeAction("scene.add_text",
+                           execCtx,
+                           Actions::AddTextPayload{
+                               .pos = glm::vec3(0.f, 200.f, 0.f),
+                               .text = "BoxText",
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(inpId, UUID::null);
+    ASSERT_NE(outId, UUID::null);
+    ASSERT_NE(farOutId, UUID::null);
+    ASSERT_NE(textId, UUID::null);
+
+    const UUID inpOutPort =
+        reg.get<ECS::Comps::Id>(SlotsV2::collectOrderedPorts(
+                                    state, reg, state.findEntity(inpId), PortDirection::output)[0])
+            .id;
+    const UUID outInPort =
+        reg.get<ECS::Comps::Id>(SlotsV2::collectOrderedPorts(
+                                    state, reg, state.findEntity(outId), PortDirection::input)[0])
+            .id;
+    const UUID farInPort =
+        reg.get<ECS::Comps::Id>(SlotsV2::collectOrderedPorts(
+                                    state, reg, state.findEntity(farOutId), PortDirection::input)[0])
+            .id;
+
+    const UUID wireId =
+        ConnsV2::connectPortEntities(*session, sceneId, inpOutPort, outInPort);
+    ASSERT_NE(wireId, UUID::null);
+    ASSERT_TRUE(
+        ConnsV2::ensureConnectionRoute(state, reg, state.findEntity(wireId)));
+
+    const auto [jointId, branchWireId] = ConnsV2::createJointAndConnect(
+        *session, sceneId, wireId, 0u, 0.5f, farInPort);
+    ASSERT_NE(jointId, UUID::null);
+    ASSERT_NE(branchWireId, UUID::null);
+
+    // 1. Single-component marquee box selects that single node reliably.
+    const size_t hit1 = ViewportClient::selectEntitiesInWorldBox(
+        state, {-40.f, -40.f}, {40.f, 40.f}, false);
+    EXPECT_GE(hit1, 1u);
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(inpId)));
+    EXPECT_FALSE(reg.all_of<ECS::Comps::Selected>(state.findEntity(outId)));
+    EXPECT_FALSE(reg.all_of<ECS::Comps::Selected>(state.findEntity(farOutId)));
+
+    // 2. Additive marquee box keeps prior selection and adds TextNode.
+    const size_t hitAdd = ViewportClient::selectEntitiesInWorldBox(
+        state, {-50.f, 170.f}, {50.f, 230.f}, true);
+    EXPECT_EQ(hitAdd, 1u);
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(inpId)));
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(textId)));
+    EXPECT_FALSE(reg.all_of<ECS::Comps::Selected>(state.findEntity(outId)));
+
+    // 3. Multi-entity box across wire & joint selects nodes, wire, and joint,
+    // excluding farOutId.
+    const glm::vec3 jointPos =
+        ConnsV2::getJointWorldPos(state, reg, state.findEntity(jointId));
+    const size_t hitMid = ViewportClient::selectEntitiesInWorldBox(
+        state,
+        {jointPos.x - 15.f, jointPos.y - 15.f},
+        {jointPos.x + 15.f, jointPos.y + 15.f},
+        false);
+    EXPECT_GE(hitMid, 2u);
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(wireId)));
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(jointId)));
+    EXPECT_FALSE(reg.all_of<ECS::Comps::Selected>(state.findEntity(farOutId)));
+
+    // 4. Bezier wire intersection works cleanly too.
+    reg.get<ECS::Comps::Connection>(state.findEntity(wireId)).routeMode =
+        ECS::Comps::WireRouteMode::bezier;
+    reg.get<ECS::Comps::ConnectionRouteCache>(state.findEntity(wireId)).valid =
+        false;
+    ViewportClient::selectEntitiesInWorldBox(
+        state, {120.f, -80.f}, {180.f, 80.f}, false);
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(wireId)));
+
+    // 5. GroupNode: box strictly inside group body selects inner node only;
+    // box crossing group header selects the GroupNode as well.
+    const UUID groupId =
+        actions
+            .executeAction("scene.add_group",
+                           execCtx,
+                           Actions::AddGroupPayload{
+                               .name = "WrapGroup",
+                               .memberIds = {inpId, outId},
+                               .wrapSelectionIfEmpty = false,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(groupId, UUID::null);
+    auto &grpTf = reg.get<ECS::Comps::Transform>(state.findEntity(groupId));
+    grpTf.position = {150.f, 0.f, -0.70f};
+    grpTf.scale = {520.f, 220.f};
+
+    // Strictly inside body (x in [-110..410], y in [-110..110], header [-110..-88]):
+    ViewportClient::selectEntitiesInWorldBox(
+        state, {-40.f, -40.f}, {40.f, 40.f}, false);
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(inpId)));
+    EXPECT_FALSE(reg.all_of<ECS::Comps::Selected>(state.findEntity(groupId)));
+
+    // Crossing the top header bar selects the GroupNode.
+    ViewportClient::selectEntitiesInWorldBox(
+        state, {100.f, -120.f}, {200.f, -95.f}, false);
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(groupId)));
 }
