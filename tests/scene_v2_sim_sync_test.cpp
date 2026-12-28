@@ -11,6 +11,7 @@
 #include "bess_core/scene_v2/connection_ops.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/entt_systems.h"
+#include "bess_core/scene_v2/module_ops.h"
 #include "bess_core/scene_v2/node_ui_registry.h"
 #include "bess_core/scene_v2/scene_binary_serializer.h"
 #include "bess_core/scene_v2/scene_clipboard.h"
@@ -22,6 +23,7 @@
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/events.h"
 #include "component_catalog.h"
+#include "dig_module_def.h"
 #include "dig_sim_driver.h"
 #include "event_dispatcher.h"
 #include "math_sim_driver.h"
@@ -3648,6 +3650,8 @@ TEST_F(SceneV2SimSyncTest,
     const uint64_t entUuid = static_cast<uint64_t>(Bess::UUID{});
     Bess::Core::Utils::writeBytes(customSceneBuf, sceneUuid);
     Bess::Core::Utils::writeBytes(customSceneBuf, std::string("components"));
+    Bess::Core::Utils::writeBytes(customSceneBuf, uint64_t{0});
+    Bess::Core::Utils::writeBytes(customSceneBuf, uint64_t{0});
     Bess::Core::Utils::writeBytes(customSceneBuf, uint32_t{1});
     Bess::Core::Utils::writeBytes(customSceneBuf, entUuid);
     Bess::Core::Utils::writeBytes(customSceneBuf, uint16_t{3});
@@ -3999,4 +4003,1000 @@ TEST_F(SceneV2SimSyncTest,
     EXPECT_EQ(reg.storage<entt::entity>().free_list(), entitiesBeforePaste);
     ASSERT_TRUE(actions.executeAction("scene.paste", execCtx).ok);
     EXPECT_GT(reg.storage<entt::entity>().free_list(), entitiesBeforePaste);
+}
+
+namespace {
+    std::shared_ptr<Bess::SimEngine::Drivers::CompDef> getOrRegisterTestNotDef() {
+        auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+        if (auto def = catalog.getComponentDefinition("TestModuleNotGate")) {
+            return def;
+        }
+        auto regDef = makeDigitalDef("TestModuleNotGate", 1, 1);
+        regDef->setSimFn([](const std::shared_ptr<DigCompSimData> &state) {
+            const bool isHigh = !state->inputStates.empty() &&
+                                state->inputStates[0].getLogicState() ==
+                                    LogicState::high;
+            if (state->outputStates.empty()) {
+                state->outputStates.resize(1);
+            }
+            state->outputStates[0] = PortState::digital(
+                isHigh ? LogicState::low : LogicState::high);
+            state->simDependants = true;
+            return state;
+        });
+        catalog.registerComponent(regDef);
+        return regDef;
+    }
+
+    std::shared_ptr<Bess::SimEngine::Drivers::CompDef> getOrRegisterTestAndDef() {
+        auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+        if (auto def = catalog.getComponentDefinition("TestModuleAndGate")) {
+            return def;
+        }
+        auto regDef = makeDigitalDef("TestModuleAndGate", 2, 1);
+        regDef->setInputSlotsInfo({SlotsGroupType::input, true, 2, {}, {}});
+        regDef->setSimFn([](const std::shared_ptr<DigCompSimData> &state) {
+            bool allHigh = !state->inputStates.empty();
+            for (const auto &in : state->inputStates) {
+                if (in.getLogicState() != LogicState::high) {
+                    allHigh = false;
+                    break;
+                }
+            }
+            if (state->outputStates.empty()) {
+                state->outputStates.resize(1);
+            }
+            state->outputStates[0] = PortState::digital(
+                allHigh ? LogicState::high : LogicState::low);
+            state->simDependants = true;
+            return state;
+        });
+        catalog.registerComponent(regDef);
+        return regDef;
+    }
+
+    LogicState waitForPortLogicState(Bess::ProjectSession &session,
+                                     Bess::Core::Canvas::ISceneState &state,
+                                     const UUID &portEntityId,
+                                     LogicState expected,
+                                     int timeoutMs = 500) {
+        auto &sim = session.sim();
+        auto &reg = state.getRegistry();
+        const bool wasRunning =
+            sim.getSimulationState() == SimulationState::running;
+        if (!wasRunning) {
+            sim.setSimulationState(SimulationState::running);
+        }
+
+        ECS::Systems::SimSyncSystem syncSys;
+        const entt::entity portEnt = state.findEntity(portEntityId);
+        LogicState observed = LogicState::unknown;
+        const auto deadline = std::chrono::steady_clock::now() +
+                              std::chrono::milliseconds(timeoutMs);
+        while (std::chrono::steady_clock::now() < deadline) {
+            syncSys.invalidate();
+            syncSys.sync(reg, sim, &state);
+            if (portEnt != entt::null && reg.valid(portEnt)) {
+                if (const auto *cache =
+                        reg.try_get<ECS::Comps::PortStateCache>(portEnt)) {
+                    observed = cache->state.getLogicState();
+                    if (observed == expected) {
+                        break;
+                    }
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+
+        if (!wasRunning) {
+            sim.setSimulationState(SimulationState::stopped);
+        }
+        return observed;
+    }
+} // namespace
+
+TEST_F(SceneV2SimSyncTest, ModuleCreateNavigateResizeAndPropagateSignalEndToEnd) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace ConnsV2 = Bess::Core::Canvas::ConnectionsV2;
+    namespace SlotsV2 = Bess::Core::Canvas::SlotsV2;
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto inpDef = catalog.getComponentDefinition("Digital Input");
+    auto outDef = catalog.getComponentDefinition("Digital Output");
+    auto notDef = getOrRegisterTestNotDef();
+    ASSERT_NE(inpDef, nullptr);
+    ASSERT_NE(outDef, nullptr);
+    ASSERT_NE(notDef, nullptr);
+
+    auto &rootState = *scene->getSceneState();
+    auto &rootReg = rootState.getRegistry();
+    const UUID rootSceneId = scene->getSceneId();
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto rootCtx =
+        ActionSys::ActionExecCtx::forScene(session, &rootState, rootSceneId);
+
+    // Create empty module and verify scene hierarchy metadata.
+    const UUID modId =
+        actions
+            .executeAction("scene.create_module",
+                           rootCtx,
+                           Actions::CreateModulePayload{
+                               .pos = glm::vec3(120.f, 40.f, 0.f),
+                               .name = "InverterMod",
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(modId, UUID::null);
+
+    const entt::entity modEnt = rootState.findEntity(modId);
+    ASSERT_TRUE(modEnt != entt::null && rootReg.valid(modEnt));
+    ASSERT_TRUE(rootReg.all_of<ECS::Comps::Module>(modEnt));
+    const auto modComp = rootReg.get<ECS::Comps::Module>(modEnt);
+    ASSERT_NE(modComp.innerSceneId, UUID::null);
+    ASSERT_NE(modComp.inputEntityId, UUID::null);
+    ASSERT_NE(modComp.outputEntityId, UUID::null);
+
+    auto innerScene = session->scenesV2().getSceneForModule(modId);
+    ASSERT_NE(innerScene, nullptr);
+    EXPECT_EQ(innerScene->getSceneId(), modComp.innerSceneId);
+    EXPECT_EQ(innerScene->getParentSceneId(), rootSceneId);
+    EXPECT_EQ(innerScene->getModuleEntityId(), modId);
+    EXPECT_FALSE(innerScene->isRootScene());
+
+    // Enter -> verify breadcrumb path -> Exit -> Re-enter via open_scene.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.enter_module",
+                                   rootCtx,
+                                   Actions::EnterModulePayload{
+                                       .moduleEntityId = modId,
+                                   })
+                    .ok);
+    EXPECT_EQ(session->scenesV2().getActiveSceneId(), modComp.innerSceneId);
+    const auto breadcrumb =
+        session->scenesV2().getScenePathToRoot(modComp.innerSceneId);
+    ASSERT_EQ(breadcrumb.size(), 2u);
+    EXPECT_EQ(breadcrumb[0], rootSceneId);
+    EXPECT_EQ(breadcrumb[1], modComp.innerSceneId);
+
+    auto &innerState = *innerScene->getSceneState();
+    auto &innerReg = innerState.getRegistry();
+    auto innerCtx = ActionSys::ActionExecCtx::forScene(
+        session, &innerState, modComp.innerSceneId);
+
+    ASSERT_TRUE(actions.executeAction("scene.exit_module", innerCtx).ok);
+    EXPECT_EQ(session->scenesV2().getActiveSceneId(), rootSceneId);
+    ASSERT_TRUE(actions
+                    .executeAction("scene.open_scene",
+                                   rootCtx,
+                                   Actions::OpenScenePayload{
+                                       .sceneId = modComp.innerSceneId,
+                                   })
+                    .ok);
+    EXPECT_EQ(session->scenesV2().getActiveSceneId(), modComp.innerSceneId);
+
+    // Module boundaries cannot be deleted or copied.
+    const entt::entity bndInEnt = innerState.findEntity(modComp.inputEntityId);
+    const entt::entity bndOutEnt = innerState.findEntity(modComp.outputEntityId);
+    ASSERT_TRUE(bndInEnt != entt::null && bndOutEnt != entt::null);
+    innerReg.clear<ECS::Comps::Selected>();
+    innerReg.emplace<ECS::Comps::Selected>(bndInEnt);
+    innerReg.emplace<ECS::Comps::Selected>(bndOutEnt);
+    EXPECT_FALSE(actions.executeAction("scene.copy", innerCtx).ok);
+    (void)actions.executeAction("scene.del_sel", innerCtx);
+    EXPECT_TRUE(innerState.findEntity(modComp.inputEntityId) != entt::null);
+    EXPECT_TRUE(innerState.findEntity(modComp.outputEntityId) != entt::null);
+
+    // Growing inner Module Input / Output mirrors onto the enclosing Module.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.resize_port_side",
+                                   innerCtx,
+                                   Actions::ResizePortSidePayload{
+                                       .entityId = modComp.inputEntityId,
+                                       .direction = PortDirection::output,
+                                       .delta = 1,
+                                   })
+                    .ok);
+    EXPECT_EQ(SlotsV2::collectOrderedPorts(
+                  innerState, innerReg, bndInEnt, PortDirection::output)
+                  .size(),
+              2u);
+    EXPECT_EQ(SlotsV2::collectOrderedPorts(
+                  rootState, rootReg, modEnt, PortDirection::input)
+                  .size(),
+              2u);
+    EXPECT_EQ(session->sim()
+                  .getComponentDefinition(
+                      rootReg.get<ECS::Comps::SimEngineHandle>(modEnt).simId)
+                  ->getInputPortDescriptor()
+                  .portCount(),
+              2u);
+
+    ASSERT_TRUE(actions
+                    .executeAction("scene.resize_port_side",
+                                   innerCtx,
+                                   Actions::ResizePortSidePayload{
+                                       .entityId = modComp.outputEntityId,
+                                       .direction = PortDirection::input,
+                                       .delta = 1,
+                                   })
+                    .ok);
+    EXPECT_EQ(SlotsV2::collectOrderedPorts(
+                  rootState, rootReg, modEnt, PortDirection::output)
+                  .size(),
+              2u);
+
+    // Renaming a boundary port updates the matching outer Module port and is
+    // undoable across both scenes.
+    const auto bndInPorts = SlotsV2::collectOrderedPorts(
+        innerState, innerReg, bndInEnt, PortDirection::output);
+    const auto outerModInPorts = SlotsV2::collectOrderedPorts(
+        rootState, rootReg, modEnt, PortDirection::input);
+    const UUID bndInPort0Id = innerReg.get<ECS::Comps::Id>(bndInPorts[0]).id;
+    const std::string origOuterLbl =
+        rootReg.get<ECS::Comps::Label>(outerModInPorts[0]).text;
+
+    ASSERT_TRUE(actions
+                    .executeAction("scene.rename_entity",
+                                   innerCtx,
+                                   Actions::RenameEntityPayload{
+                                       .entityId = bndInPort0Id,
+                                       .name = "CLK",
+                                   })
+                    .ok);
+    EXPECT_EQ(rootReg.get<ECS::Comps::Label>(outerModInPorts[0]).text, "CLK");
+    txn->undo();
+    EXPECT_EQ(rootReg.get<ECS::Comps::Label>(outerModInPorts[0]).text,
+              origOuterLbl);
+    txn->redo();
+    EXPECT_EQ(rootReg.get<ECS::Comps::Label>(outerModInPorts[0]).text, "CLK");
+
+    // Shrinking mirrors onto outer Module and supports Undo/Redo.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.resize_port_side",
+                                   innerCtx,
+                                   Actions::ResizePortSidePayload{
+                                       .entityId = modComp.inputEntityId,
+                                       .direction = PortDirection::output,
+                                       .delta = -1,
+                                   })
+                    .ok);
+    EXPECT_EQ(SlotsV2::collectOrderedPorts(
+                  rootState, rootReg, modEnt, PortDirection::input)
+                  .size(),
+              1u);
+    txn->undo();
+    EXPECT_EQ(SlotsV2::collectOrderedPorts(
+                  rootState, rootReg, modEnt, PortDirection::input)
+                  .size(),
+              2u);
+    txn->redo();
+    EXPECT_EQ(SlotsV2::collectOrderedPorts(
+                  rootState, rootReg, modEnt, PortDirection::input)
+                  .size(),
+              1u);
+
+    ASSERT_TRUE(actions
+                    .executeAction("scene.resize_port_side",
+                                   innerCtx,
+                                   Actions::ResizePortSidePayload{
+                                       .entityId = modComp.outputEntityId,
+                                       .direction = PortDirection::input,
+                                       .delta = -1,
+                                   })
+                    .ok);
+    EXPECT_EQ(SlotsV2::collectOrderedPorts(
+                  rootState, rootReg, modEnt, PortDirection::output)
+                  .size(),
+              1u);
+
+    // Wire Module Input -> NOT -> Module Output inside innerScene.
+    const UUID notId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           innerCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = notDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(notId, UUID::null);
+    const entt::entity notEnt = innerState.findEntity(notId);
+    const UUID notInId =
+        innerReg
+            .get<ECS::Comps::Id>(SlotsV2::collectOrderedPorts(
+                innerState, innerReg, notEnt, PortDirection::input)[0])
+            .id;
+    const UUID notOutId =
+        innerReg
+            .get<ECS::Comps::Id>(SlotsV2::collectOrderedPorts(
+                innerState, innerReg, notEnt, PortDirection::output)[0])
+            .id;
+    const UUID bndOutPort0Id =
+        innerReg
+            .get<ECS::Comps::Id>(SlotsV2::collectOrderedPorts(
+                innerState, innerReg, bndOutEnt, PortDirection::input)[0])
+            .id;
+
+    ASSERT_NE(ConnsV2::connectPortEntities(
+                  *session, modComp.innerSceneId, bndInPort0Id, notInId),
+              UUID::null);
+    ASSERT_NE(ConnsV2::connectPortEntities(
+                  *session, modComp.innerSceneId, notOutId, bndOutPort0Id),
+              UUID::null);
+
+    // Wire Digital Input -> InverterMod -> Digital Output in rootScene.
+    const UUID extInpId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           rootCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(-120.f, 40.f, 0.f),
+                               .compDef = inpDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID extOutId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           rootCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(360.f, 40.f, 0.f),
+                               .compDef = outDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(extInpId, UUID::null);
+    ASSERT_NE(extOutId, UUID::null);
+
+    const UUID extInpPortId =
+        rootReg
+            .get<ECS::Comps::Id>(SlotsV2::collectOrderedPorts(
+                rootState, rootReg, rootState.findEntity(extInpId), PortDirection::output)[0])
+            .id;
+    const UUID modIn0Id =
+        rootReg
+            .get<ECS::Comps::Id>(SlotsV2::collectOrderedPorts(
+                rootState, rootReg, modEnt, PortDirection::input)[0])
+            .id;
+    const UUID modOut0Id =
+        rootReg
+            .get<ECS::Comps::Id>(SlotsV2::collectOrderedPorts(
+                rootState, rootReg, modEnt, PortDirection::output)[0])
+            .id;
+    const UUID extOutPortId =
+        rootReg
+            .get<ECS::Comps::Id>(SlotsV2::collectOrderedPorts(
+                rootState, rootReg, rootState.findEntity(extOutId), PortDirection::input)[0])
+            .id;
+
+    ASSERT_NE(ConnsV2::connectPortEntities(
+                  *session, rootSceneId, extInpPortId, modIn0Id),
+              UUID::null);
+    ASSERT_NE(ConnsV2::connectPortEntities(
+                  *session, rootSceneId, modOut0Id, extOutPortId),
+              UUID::null);
+
+    // Input LOW -> NOT -> Output HIGH; toggle Input HIGH -> Output LOW.
+    EXPECT_EQ(waitForPortLogicState(
+                  *session, rootState, extOutPortId, LogicState::high),
+              LogicState::high);
+    ASSERT_TRUE(actions
+                    .executeAction("sim.toggle_input",
+                                   rootCtx,
+                                   Actions::ToggleInputPayload{
+                                       .entityId = extInpId,
+                                       .portIdx = 0,
+                                   })
+                    .ok);
+    EXPECT_EQ(waitForPortLogicState(
+                  *session, rootState, extOutPortId, LogicState::low),
+              LogicState::low);
+
+    // Deleting an internal wire attached to Module Input must never auto-shrink
+    // the module's public pin count, and shrinking without allowDisconnect must
+    // refuse when the outer Module pin is still wired.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.resize_port_side",
+                                   innerCtx,
+                                   Actions::ResizePortSidePayload{
+                                       .entityId = modComp.inputEntityId,
+                                       .direction = PortDirection::output,
+                                       .delta = 1,
+                                   })
+                    .ok);
+    const UUID bndInPort1Id =
+        innerReg
+            .get<ECS::Comps::Id>(SlotsV2::collectOrderedPorts(
+                innerState, innerReg, bndInEnt, PortDirection::output)[1])
+            .id;
+    const UUID modIn1Id =
+        rootReg
+            .get<ECS::Comps::Id>(SlotsV2::collectOrderedPorts(
+                rootState, rootReg, modEnt, PortDirection::input)[1])
+            .id;
+    const UUID extraNotId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           innerCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 80.f, 0.f),
+                               .compDef = notDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(extraNotId, UUID::null);
+    const UUID extraNotInId =
+        innerReg
+            .get<ECS::Comps::Id>(SlotsV2::collectOrderedPorts(
+                innerState, innerReg, innerState.findEntity(extraNotId), PortDirection::input)[0])
+            .id;
+    const UUID innerPin1Wire = ConnsV2::connectPortEntities(
+        *session, modComp.innerSceneId, bndInPort1Id, extraNotInId);
+    ASSERT_NE(innerPin1Wire, UUID::null);
+    const UUID outerPin1Wire = ConnsV2::connectPortEntities(
+        *session, rootSceneId, extInpPortId, modIn1Id);
+    ASSERT_NE(outerPin1Wire, UUID::null);
+
+    // Delete inner wire -> pin 1 must stay on both Module Input and outer Module.
+    innerReg.clear<ECS::Comps::Selected>();
+    innerReg.emplace<ECS::Comps::Selected>(innerState.findEntity(innerPin1Wire));
+    ASSERT_TRUE(actions.executeAction("scene.del_sel", innerCtx).ok);
+    EXPECT_EQ(SlotsV2::collectOrderedPorts(
+                  innerState, innerReg, bndInEnt, PortDirection::output)
+                  .size(),
+              2u);
+    EXPECT_EQ(SlotsV2::collectOrderedPorts(
+                  rootState, rootReg, modEnt, PortDirection::input)
+                  .size(),
+              2u);
+    EXPECT_TRUE(rootState.findEntity(outerPin1Wire) != entt::null);
+
+    // Non-forced shrink must refuse while outer Module pin 1 is wired.
+    EXPECT_FALSE(actions
+                     .executeAction("scene.resize_port_side",
+                                    innerCtx,
+                                    Actions::ResizePortSidePayload{
+                                        .entityId = modComp.inputEntityId,
+                                        .direction = PortDirection::output,
+                                        .delta = -1,
+                                        .allowDisconnect = false,
+                                    })
+                     .ok);
+    EXPECT_TRUE(rootState.findEntity(outerPin1Wire) != entt::null);
+
+    // Forced shrink removes pin 1 + outer wire, and Undo restores both cleanly.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.resize_port_side",
+                                   innerCtx,
+                                   Actions::ResizePortSidePayload{
+                                       .entityId = modComp.inputEntityId,
+                                       .direction = PortDirection::output,
+                                       .delta = -1,
+                                       .allowDisconnect = true,
+                                   })
+                    .ok);
+    EXPECT_EQ(SlotsV2::collectOrderedPorts(
+                  rootState, rootReg, modEnt, PortDirection::input)
+                  .size(),
+              1u);
+    EXPECT_TRUE(rootState.findEntity(outerPin1Wire) == entt::null);
+    txn->undo();
+    EXPECT_EQ(SlotsV2::collectOrderedPorts(
+                  rootState, rootReg, modEnt, PortDirection::input)
+                  .size(),
+              2u);
+    EXPECT_TRUE(rootState.findEntity(outerPin1Wire) != entt::null);
+}
+
+TEST_F(SceneV2SimSyncTest,
+       ConvertSelectionToModulePreservesBoundaryWiresAndIsUndoable) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace ConnsV2 = Bess::Core::Canvas::ConnectionsV2;
+    namespace SlotsV2 = Bess::Core::Canvas::SlotsV2;
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto inpDef = catalog.getComponentDefinition("Digital Input");
+    auto outDef = catalog.getComponentDefinition("Digital Output");
+    auto andDef = getOrRegisterTestAndDef();
+    auto notDef = getOrRegisterTestNotDef();
+    ASSERT_NE(inpDef, nullptr);
+    ASSERT_NE(outDef, nullptr);
+    ASSERT_NE(andDef, nullptr);
+    ASSERT_NE(notDef, nullptr);
+
+    auto &rootState = *scene->getSceneState();
+    auto &rootReg = rootState.getRegistry();
+    const UUID rootSceneId = scene->getSceneId();
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto rootCtx =
+        ActionSys::ActionExecCtx::forScene(session, &rootState, rootSceneId);
+
+    auto addNode = [&](const std::shared_ptr<Bess::SimEngine::Drivers::CompDef> &def,
+                       float x,
+                       float y) {
+        return actions
+            .executeAction(Actions::AddCompAction::Name,
+                           rootCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(x, y, 0.f),
+                               .compDef = def,
+                           })
+            .valueOr(UUID::null);
+    };
+
+    const UUID inpAId = addNode(inpDef, -220.f, -60.f);
+    const UUID inpBId = addNode(inpDef, -220.f, 60.f);
+    const UUID andId = addNode(andDef, 0.f, 0.f);
+    const UUID notId = addNode(notDef, 160.f, 0.f);
+    const UUID out1Id = addNode(outDef, 360.f, -50.f);
+    const UUID out2Id = addNode(outDef, 360.f, 50.f);
+    ASSERT_NE(inpAId, UUID::null);
+    ASSERT_NE(inpBId, UUID::null);
+    ASSERT_NE(andId, UUID::null);
+    ASSERT_NE(notId, UUID::null);
+    ASSERT_NE(out1Id, UUID::null);
+    ASSERT_NE(out2Id, UUID::null);
+
+    auto portId = [&](const UUID &nodeId, PortDirection dir, size_t idx) {
+        const auto ports = SlotsV2::collectOrderedPorts(
+            rootState, rootReg, rootState.findEntity(nodeId), dir);
+        return rootReg.get<ECS::Comps::Id>(ports.at(idx)).id;
+    };
+
+    const UUID inpAPort = portId(inpAId, PortDirection::output, 0);
+    const UUID inpBPort = portId(inpBId, PortDirection::output, 0);
+    const UUID andIn0 = portId(andId, PortDirection::input, 0);
+    const UUID andIn1 = portId(andId, PortDirection::input, 1);
+    const UUID andOut0 = portId(andId, PortDirection::output, 0);
+    const UUID notIn0 = portId(notId, PortDirection::input, 0);
+    const UUID notOut0 = portId(notId, PortDirection::output, 0);
+    const UUID out1In0 = portId(out1Id, PortDirection::input, 0);
+    const UUID out2In0 = portId(out2Id, PortDirection::input, 0);
+
+    ASSERT_NE(ConnsV2::connectPortEntities(*session, rootSceneId, inpAPort, andIn0),
+              UUID::null);
+    ASSERT_NE(ConnsV2::connectPortEntities(*session, rootSceneId, inpBPort, andIn1),
+              UUID::null);
+    ASSERT_NE(ConnsV2::connectPortEntities(*session, rootSceneId, andOut0, notIn0),
+              UUID::null);
+    ASSERT_NE(ConnsV2::connectPortEntities(*session, rootSceneId, notOut0, out1In0),
+              UUID::null);
+    ASSERT_NE(ConnsV2::connectPortEntities(*session, rootSceneId, notOut0, out2In0),
+              UUID::null);
+
+    // Drive A=1, B=1 -> NAND outputs LOW on both fan-out outputs.
+    ASSERT_TRUE(actions
+                    .executeAction("sim.toggle_input",
+                                   rootCtx,
+                                   Actions::ToggleInputPayload{
+                                       .entityId = inpAId,
+                                       .portIdx = 0,
+                                   })
+                    .ok);
+    ASSERT_TRUE(actions
+                    .executeAction("sim.toggle_input",
+                                   rootCtx,
+                                   Actions::ToggleInputPayload{
+                                       .entityId = inpBId,
+                                       .portIdx = 0,
+                                   })
+                    .ok);
+    EXPECT_EQ(waitForPortLogicState(*session, rootState, out1In0, LogicState::low),
+              LogicState::low);
+    EXPECT_EQ(waitForPortLogicState(*session, rootState, out2In0, LogicState::low),
+              LogicState::low);
+
+    // Select AND + NOT and convert into a module.
+    rootReg.clear<ECS::Comps::Selected>();
+    rootReg.emplace<ECS::Comps::Selected>(rootState.findEntity(andId));
+    rootReg.emplace<ECS::Comps::Selected>(rootState.findEntity(notId));
+
+    const UUID modId =
+        actions
+            .executeAction("scene.create_module_from_selection",
+                           rootCtx,
+                           Actions::CreateModuleFromSelectionPayload{
+                               .name = "NANDMod",
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(modId, UUID::null);
+
+    EXPECT_TRUE(rootState.findEntity(andId) == entt::null);
+    EXPECT_TRUE(rootState.findEntity(notId) == entt::null);
+    const entt::entity modEnt = rootState.findEntity(modId);
+    ASSERT_TRUE(modEnt != entt::null && rootReg.valid(modEnt));
+    EXPECT_TRUE(rootReg.all_of<ECS::Comps::Selected>(modEnt));
+
+    // Fan-out on NOT.out0 -> {out1, out2} should collapse into 1 output pin;
+    // two distinct drivers A, B produce 2 input pins.
+    EXPECT_EQ(SlotsV2::collectOrderedPorts(
+                  rootState, rootReg, modEnt, PortDirection::input)
+                  .size(),
+              2u);
+    EXPECT_EQ(SlotsV2::collectOrderedPorts(
+                  rootState, rootReg, modEnt, PortDirection::output)
+                  .size(),
+              1u);
+
+    const UUID innerSceneId = rootReg.get<ECS::Comps::Module>(modEnt).innerSceneId;
+    auto innerScene = session->scenesV2().getSceneWithId(innerSceneId);
+    ASSERT_NE(innerScene, nullptr);
+    EXPECT_TRUE(innerScene->getSceneState()->findEntity(andId) != entt::null);
+    EXPECT_TRUE(innerScene->getSceneState()->findEntity(notId) != entt::null);
+
+    // Verify NAND behavior through the wrapped module.
+    EXPECT_EQ(waitForPortLogicState(*session, rootState, out1In0, LogicState::low),
+              LogicState::low);
+    ASSERT_TRUE(actions
+                    .executeAction("sim.toggle_input",
+                                   rootCtx,
+                                   Actions::ToggleInputPayload{
+                                       .entityId = inpAId,
+                                       .portIdx = 0,
+                                   })
+                    .ok);
+    EXPECT_EQ(waitForPortLogicState(*session, rootState, out1In0, LogicState::high),
+              LogicState::high);
+    EXPECT_EQ(waitForPortLogicState(*session, rootState, out2In0, LogicState::high),
+              LogicState::high);
+
+    // Restore inpA HIGH (toggle_input is live-sim, not a transaction), then
+    // undo create_module_from_selection in a single undo step.
+    ASSERT_TRUE(actions
+                    .executeAction("sim.toggle_input",
+                                   rootCtx,
+                                   Actions::ToggleInputPayload{
+                                       .entityId = inpAId,
+                                       .portIdx = 0,
+                                   })
+                    .ok);
+    txn->undo();
+
+    EXPECT_TRUE(rootState.findEntity(modId) == entt::null);
+    EXPECT_EQ(session->scenesV2().getSceneWithId(innerSceneId), nullptr);
+    EXPECT_TRUE(rootState.findEntity(andId) != entt::null);
+    EXPECT_TRUE(rootState.findEntity(notId) != entt::null);
+
+    // Verify original restored wires simulate properly (A=1,B=1 -> LOW; toggle A -> HIGH).
+    EXPECT_EQ(waitForPortLogicState(*session, rootState, out1In0, LogicState::low),
+              LogicState::low);
+    session->sim().setOutputPortState(
+        rootReg.get<ECS::Comps::SimEngineHandle>(rootState.findEntity(inpAId)).simId,
+        0,
+        PortState::digital(LogicState::low));
+    EXPECT_EQ(waitForPortLogicState(*session, rootState, out1In0, LogicState::high),
+              LogicState::high);
+    session->sim().setOutputPortState(
+        rootReg.get<ECS::Comps::SimEngineHandle>(rootState.findEntity(inpAId)).simId,
+        0,
+        PortState::digital(LogicState::high));
+    EXPECT_EQ(waitForPortLogicState(*session, rootState, out1In0, LogicState::low),
+              LogicState::low);
+
+    // Redo create_module_from_selection and confirm wrapped simulation works again.
+    txn->redo();
+    EXPECT_TRUE(rootState.findEntity(modId) != entt::null);
+    EXPECT_NE(session->scenesV2().getSceneWithId(innerSceneId), nullptr);
+    EXPECT_TRUE(rootState.findEntity(andId) == entt::null);
+    session->sim().setOutputPortState(
+        rootReg.get<ECS::Comps::SimEngineHandle>(rootState.findEntity(inpAId)).simId,
+        0,
+        PortState::digital(LogicState::low));
+    EXPECT_EQ(waitForPortLogicState(*session, rootState, out1In0, LogicState::high),
+              LogicState::high);
+    EXPECT_EQ(waitForPortLogicState(*session, rootState, out2In0, LogicState::high),
+              LogicState::high);
+}
+
+TEST_F(SceneV2SimSyncTest, NestedModulesCloneSaveLoadAndDeleteUndo) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace ConnsV2 = Bess::Core::Canvas::ConnectionsV2;
+    namespace SlotsV2 = Bess::Core::Canvas::SlotsV2;
+
+    Bess::Core::Canvas::SceneClipboardV2::instance().clear();
+
+    ArchiveTestTempDir tmp;
+    const auto filePath = tmp.path / "nested_modules.bproj";
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto inpDef = catalog.getComponentDefinition("Digital Input");
+    auto outDef = catalog.getComponentDefinition("Digital Output");
+    auto notDef = getOrRegisterTestNotDef();
+    ASSERT_NE(inpDef, nullptr);
+    ASSERT_NE(outDef, nullptr);
+    ASSERT_NE(notDef, nullptr);
+
+    auto &rootState = *scene->getSceneState();
+    auto &rootReg = rootState.getRegistry();
+    const UUID rootSceneId = scene->getSceneId();
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto rootCtx =
+        ActionSys::ActionExecCtx::forScene(session, &rootState, rootSceneId);
+
+    // Level 1: OuterMod in rootScene.
+    const UUID outerModId =
+        actions
+            .executeAction("scene.create_module",
+                           rootCtx,
+                           Actions::CreateModulePayload{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .name = "OuterMod",
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(outerModId, UUID::null);
+    const auto outerModComp =
+        rootReg.get<ECS::Comps::Module>(rootState.findEntity(outerModId));
+    auto outerInnerScene =
+        session->scenesV2().getSceneWithId(outerModComp.innerSceneId);
+    ASSERT_NE(outerInnerScene, nullptr);
+    auto &outerInnerState = *outerInnerScene->getSceneState();
+    auto &outerInnerReg = outerInnerState.getRegistry();
+    auto outerInnerCtx = ActionSys::ActionExecCtx::forScene(
+        session, &outerInnerState, outerModComp.innerSceneId);
+
+    // Level 2: InnerMod inside OuterMod.
+    const UUID innerModId =
+        actions
+            .executeAction("scene.create_module",
+                           outerInnerCtx,
+                           Actions::CreateModulePayload{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .name = "InnerMod",
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(innerModId, UUID::null);
+    const auto innerModComp = outerInnerReg.get<ECS::Comps::Module>(
+        outerInnerState.findEntity(innerModId));
+    auto deepScene =
+        session->scenesV2().getSceneWithId(innerModComp.innerSceneId);
+    ASSERT_NE(deepScene, nullptr);
+    auto &deepState = *deepScene->getSceneState();
+    auto &deepReg = deepState.getRegistry();
+    auto deepCtx = ActionSys::ActionExecCtx::forScene(
+        session, &deepState, innerModComp.innerSceneId);
+
+    // Verify 3-level breadcrumb path: root -> outerInner -> deep.
+    const auto path =
+        session->scenesV2().getScenePathToRoot(innerModComp.innerSceneId);
+    ASSERT_EQ(path.size(), 3u);
+    EXPECT_EQ(path[0], rootSceneId);
+    EXPECT_EQ(path[1], outerModComp.innerSceneId);
+    EXPECT_EQ(path[2], innerModComp.innerSceneId);
+
+    auto firstPort = [](Bess::Core::Canvas::ISceneState &st,
+                        const UUID &nodeId,
+                        PortDirection dir) {
+        auto &r = st.getRegistry();
+        const auto ports = SlotsV2::collectOrderedPorts(
+            st, r, st.findEntity(nodeId), dir);
+        return r.get<ECS::Comps::Id>(ports.at(0)).id;
+    };
+
+    // Deep level: Module Input -> NOT -> Module Output.
+    const UUID notId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           deepCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = notDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(notId, UUID::null);
+    ASSERT_NE(ConnsV2::connectPortEntities(
+                  *session,
+                  innerModComp.innerSceneId,
+                  firstPort(deepState, innerModComp.inputEntityId, PortDirection::output),
+                  firstPort(deepState, notId, PortDirection::input)),
+              UUID::null);
+    ASSERT_NE(ConnsV2::connectPortEntities(
+                  *session,
+                  innerModComp.innerSceneId,
+                  firstPort(deepState, notId, PortDirection::output),
+                  firstPort(deepState, innerModComp.outputEntityId, PortDirection::input)),
+              UUID::null);
+
+    // Middle level: Outer Module Input -> InnerMod -> Outer Module Output.
+    ASSERT_NE(ConnsV2::connectPortEntities(
+                  *session,
+                  outerModComp.innerSceneId,
+                  firstPort(outerInnerState, outerModComp.inputEntityId, PortDirection::output),
+                  firstPort(outerInnerState, innerModId, PortDirection::input)),
+              UUID::null);
+    ASSERT_NE(ConnsV2::connectPortEntities(
+                  *session,
+                  outerModComp.innerSceneId,
+                  firstPort(outerInnerState, innerModId, PortDirection::output),
+                  firstPort(outerInnerState, outerModComp.outputEntityId, PortDirection::input)),
+              UUID::null);
+
+    // Root level: Digital Input -> OuterMod -> Digital Output.
+    const UUID inp1Id =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           rootCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(-200.f, 0.f, 0.f),
+                               .compDef = inpDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID out1Id =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           rootCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(200.f, 0.f, 0.f),
+                               .compDef = outDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID out1In0 = firstPort(rootState, out1Id, PortDirection::input);
+    ASSERT_NE(ConnsV2::connectPortEntities(
+                  *session,
+                  rootSceneId,
+                  firstPort(rootState, inp1Id, PortDirection::output),
+                  firstPort(rootState, outerModId, PortDirection::input)),
+              UUID::null);
+    ASSERT_NE(ConnsV2::connectPortEntities(
+                  *session,
+                  rootSceneId,
+                  firstPort(rootState, outerModId, PortDirection::output),
+                  out1In0),
+              UUID::null);
+
+    // Nested module propagates signal end-to-end.
+    EXPECT_EQ(waitForPortLogicState(*session, rootState, out1In0, LogicState::high),
+              LogicState::high);
+    ASSERT_TRUE(actions
+                    .executeAction("sim.toggle_input",
+                                   rootCtx,
+                                   Actions::ToggleInputPayload{
+                                       .entityId = inp1Id,
+                                       .portIdx = 0,
+                                   })
+                    .ok);
+    EXPECT_EQ(waitForPortLogicState(*session, rootState, out1In0, LogicState::low),
+              LogicState::low);
+
+    // Copy OuterMod, delete it (tearing down both nested scenes), then undo
+    // deletion and verify nested simulation still works.
+    rootReg.clear<ECS::Comps::Selected>();
+    rootReg.emplace<ECS::Comps::Selected>(rootState.findEntity(outerModId));
+    ASSERT_TRUE(actions.executeAction("scene.copy", rootCtx).ok);
+
+    ASSERT_TRUE(actions.executeAction("scene.del_sel", rootCtx).ok);
+    EXPECT_TRUE(rootState.findEntity(outerModId) == entt::null);
+    EXPECT_EQ(session->scenesV2().getSceneWithId(outerModComp.innerSceneId),
+              nullptr);
+    EXPECT_EQ(session->scenesV2().getSceneWithId(innerModComp.innerSceneId),
+              nullptr);
+
+    txn->undo();
+    EXPECT_TRUE(rootState.findEntity(outerModId) != entt::null);
+    EXPECT_NE(session->scenesV2().getSceneWithId(outerModComp.innerSceneId),
+              nullptr);
+    EXPECT_NE(session->scenesV2().getSceneWithId(innerModComp.innerSceneId),
+              nullptr);
+
+    // Toggle inp1 LOW -> restored OuterMod propagates HIGH.
+    ASSERT_TRUE(actions
+                    .executeAction("sim.toggle_input",
+                                   rootCtx,
+                                   Actions::ToggleInputPayload{
+                                       .entityId = inp1Id,
+                                       .portIdx = 0,
+                                   })
+                    .ok);
+    EXPECT_EQ(waitForPortLogicState(*session, rootState, out1In0, LogicState::high),
+              LogicState::high);
+
+    // Paste deep-cloned nested module and verify independent simulation.
+    const auto pasteRes = actions.executeAction("scene.paste", rootCtx);
+    ASSERT_TRUE(pasteRes.ok);
+    const auto pastedIds = pasteRes.valueOr(std::vector<UUID>{});
+    ASSERT_EQ(pastedIds.size(), 1u);
+    const UUID clonedModId = pastedIds[0];
+    EXPECT_NE(clonedModId, outerModId);
+    const auto clonedModComp =
+        rootReg.get<ECS::Comps::Module>(rootState.findEntity(clonedModId));
+    EXPECT_NE(clonedModComp.innerSceneId, outerModComp.innerSceneId);
+    EXPECT_NE(session->scenesV2().getSceneWithId(clonedModComp.innerSceneId),
+              nullptr);
+
+    const UUID inp2Id =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           rootCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(-200.f, 180.f, 0.f),
+                               .compDef = inpDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID out2Id =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           rootCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(200.f, 180.f, 0.f),
+                               .compDef = outDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID out2In0 = firstPort(rootState, out2Id, PortDirection::input);
+    ASSERT_NE(ConnsV2::connectPortEntities(
+                  *session,
+                  rootSceneId,
+                  firstPort(rootState, inp2Id, PortDirection::output),
+                  firstPort(rootState, clonedModId, PortDirection::input)),
+              UUID::null);
+    ASSERT_NE(ConnsV2::connectPortEntities(
+                  *session,
+                  rootSceneId,
+                  firstPort(rootState, clonedModId, PortDirection::output),
+                  out2In0),
+              UUID::null);
+
+    // Drive inp2 HIGH while inp1 stays LOW -> out1 HIGH, out2 LOW!
+    ASSERT_TRUE(actions
+                    .executeAction("sim.toggle_input",
+                                   rootCtx,
+                                   Actions::ToggleInputPayload{
+                                       .entityId = inp2Id,
+                                       .portIdx = 0,
+                                   })
+                    .ok);
+    EXPECT_EQ(waitForPortLogicState(*session, rootState, out1In0, LogicState::high),
+              LogicState::high);
+    EXPECT_EQ(waitForPortLogicState(*session, rootState, out2In0, LogicState::low),
+              LogicState::low);
+
+    // Save project to binary archive, reset, reload, and verify both nested
+    // modules still simulate independently.
+    ASSERT_TRUE(session->saveAs(filePath));
+    ASSERT_TRUE(session->newProj("ResetBeforeLoad"));
+    ASSERT_TRUE(session->load(filePath));
+
+    auto loadedRoot = session->scenesV2().getActiveScene();
+    ASSERT_NE(loadedRoot, nullptr);
+    EXPECT_EQ(session->scenesV2().getScenes().size(), 5u);
+    auto &loadedRootState = *loadedRoot->getSceneState();
+    auto &loadedRootReg = loadedRootState.getRegistry();
+
+    const entt::entity loadedOuterMod = loadedRootState.findEntity(outerModId);
+    const entt::entity loadedClonedMod = loadedRootState.findEntity(clonedModId);
+    ASSERT_TRUE(loadedOuterMod != entt::null);
+    ASSERT_TRUE(loadedClonedMod != entt::null);
+
+    const auto loadedOuterInnerId =
+        loadedRootReg.get<ECS::Comps::Module>(loadedOuterMod).innerSceneId;
+    EXPECT_EQ(session->scenesV2().getScenePathToRoot(innerModComp.innerSceneId).size(),
+              3u);
+    EXPECT_EQ(session->scenesV2().getSceneWithId(loadedOuterInnerId)->getParentSceneId(),
+              loadedRoot->getSceneId());
+
+    EXPECT_EQ(waitForPortLogicState(
+                  *session, loadedRootState, out1In0, LogicState::high),
+              LogicState::high);
+    EXPECT_EQ(waitForPortLogicState(
+                  *session, loadedRootState, out2In0, LogicState::low),
+              LogicState::low);
+
+    // Toggle inp1 HIGH on loaded scene -> out1 flips LOW, proving callbacks
+    // were rebound through both nested levels on load.
+    auto loadedRootCtx = ActionSys::ActionExecCtx::forScene(
+        session, &loadedRootState, loadedRoot->getSceneId());
+    ASSERT_TRUE(actions
+                    .executeAction("sim.toggle_input",
+                                   loadedRootCtx,
+                                   Actions::ToggleInputPayload{
+                                       .entityId = inp1Id,
+                                       .portIdx = 0,
+                                   })
+                    .ok);
+    EXPECT_EQ(waitForPortLogicState(
+                  *session, loadedRootState, out1In0, LogicState::low),
+              LogicState::low);
 }

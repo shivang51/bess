@@ -1,8 +1,11 @@
 #include "bess_core/scene_v2/scene_clipboard.h"
 #include "bess_core/project_session/project_transaction_v2.h"
+#include "bess_core/scene_v2/components_scene.h"
 #include "bess_core/scene_v2/connection_ops.h"
 #include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/scene_v2/module_ops.h"
 #include "common/logger.h"
+#include "dig_module_def.h"
 #include "simulation_engine.h"
 
 #include <algorithm>
@@ -51,6 +54,38 @@ namespace Bess::Core::Canvas {
             }
             set = std::move(remapped);
         }
+
+        void rollbackInnerSceneRecursive(ProjectSession &session,
+                                         const UUID &sceneId,
+                                         OrderedSet<UUID> &visited) {
+            if (sceneId == UUID::null || visited.contains(sceneId)) {
+                return;
+            }
+            visited.insert(sceneId);
+            auto &driver = session.scenesV2();
+            auto &sim = session.sim();
+            if (const auto scn = driver.getSceneWithId(sceneId);
+                scn && scn->getSceneState()) {
+                const auto &reg = scn->getSceneState()->getRegistry();
+                std::vector<UUID> nestedScenes;
+                reg.view<ECS::Comps::Module>().each(
+                    [&](const ECS::Comps::Module &mod) {
+                        if (mod.innerSceneId != UUID::null) {
+                            nestedScenes.push_back(mod.innerSceneId);
+                        }
+                    });
+                for (const UUID &nestedId : nestedScenes) {
+                    rollbackInnerSceneRecursive(session, nestedId, visited);
+                }
+                reg.view<ECS::Comps::SimEngineHandle>().each(
+                    [&](const ECS::Comps::SimEngineHandle &handle) {
+                        if (handle.simId != UUID::null) {
+                            sim.deleteComponent(handle.simId);
+                        }
+                    });
+            }
+            driver.removeScene(sceneId, true);
+        }
     } // namespace
 
     SceneClipboardV2 &SceneClipboardV2::instance() {
@@ -80,16 +115,17 @@ namespace Bess::Core::Canvas {
         const auto &reg = sceneState.getRegistry();
         OrderedSet<UUID> copiedIds;
 
-        // Seed from selected top-level items (nodes, probes, etc.) and their
-        // children. Skip bare ports, wires, and joints here so we never paste
-        // disconnected orphans; valid internal wires/joints get pulled in next.
+        // Seed from selected top-level items (nodes, modules, probes, etc.).
+        // Skip bare ports, wires, joints, and module boundary portals so paste
+        // never produces disconnected orphans or duplicate module boundaries.
         reg.view<ECS::Comps::Selected, ECS::Comps::Id>().each(
             [&](entt::entity ent,
                 const ECS::Comps::Selected &,
                 const ECS::Comps::Id &id) {
                 if (reg.any_of<ECS::Comps::Port,
                                ECS::Comps::Connection,
-                               ECS::Comps::ConnectionJoint>(ent)) {
+                               ECS::Comps::ConnectionJoint,
+                               ECS::Comps::ModuleBoundary>(ent)) {
                     return;
                 }
                 collectWithDescendants(sceneState, reg, id.id, copiedIds);
@@ -99,10 +135,8 @@ namespace Bess::Core::Canvas {
             return 0;
         }
 
-        clear();
-
-        // Pull in any wire whose endpoints are both inside the copied subgraph,
-        // repeating until nested joints and their branch wires stabilize.
+        // Pull in internal wires and nested joints whose endpoints stay inside
+        // the copied subgraph.
         bool changed = true;
         while (changed) {
             changed = false;
@@ -153,6 +187,33 @@ namespace Bess::Core::Canvas {
                 });
         }
 
+        return copyIds(session, sceneState, copiedIds);
+    }
+
+    size_t SceneClipboardV2::copyEntireScene(ProjectSession &session,
+                                             const ISceneState &sceneState) {
+        ECS::Comps::registerBuiltinComponents();
+        const auto &reg = sceneState.getRegistry();
+        OrderedSet<UUID> allIds;
+        reg.view<ECS::Comps::Id>().each(
+            [&](entt::entity, const ECS::Comps::Id &id) {
+                if (id.id != UUID::null) {
+                    allIds.insert(id.id);
+                }
+            });
+        if (allIds.empty()) {
+            clear();
+            return 0;
+        }
+        return copyIds(session, sceneState, allIds);
+    }
+
+    size_t SceneClipboardV2::copyIds(ProjectSession &session,
+                                     const ISceneState &sceneState,
+                                     const OrderedSet<UUID> &copiedIds) {
+        clear();
+
+        const auto &reg = sceneState.getRegistry();
         const auto &metas = ECS::Comps::getAllComponentMetas();
         const uint32_t idTid = ECS::Comps::getId<ECS::Comps::Id>();
         auto &sim = session.sim();
@@ -213,7 +274,13 @@ namespace Bess::Core::Canvas {
                 const auto liveDef = sim.getComponentDefinition(handle->simId);
                 const auto &effectiveDef = liveDef ? liveDef : handle->def;
                 if (effectiveDef) {
-                    entry.compDef = effectiveDef->clone();
+                    if (const auto modDef = std::dynamic_pointer_cast<
+                            ::Bess::SimEngine::ModuleDefinition>(effectiveDef)) {
+                        entry.compDef = modDef->shallowClone();
+                    } else {
+                        entry.compDef = effectiveDef->clone();
+                    }
+
                     if (effectiveDef->getBehaviorType() ==
                         ::Bess::SimEngine::ComponentBehaviorType::input) {
                         const auto outDesc =
@@ -233,6 +300,22 @@ namespace Bess::Core::Canvas {
                                 portIdx, sim.getPortState(ref));
                         }
                     }
+                }
+            }
+
+            // Recursively snapshot the module's inner scene so pasted modules
+            // remain self-contained even if the original is later deleted.
+            if (const auto *modComp = reg.try_get<ECS::Comps::Module>(ent);
+                modComp && modComp->innerSceneId != UUID::null) {
+                if (const auto innerScene =
+                        session.scenesV2().getSceneWithId(modComp->innerSceneId);
+                    innerScene && innerScene->getSceneState()) {
+                    entry.innerModuleClip =
+                        std::make_unique<SceneClipboardV2>();
+                    entry.innerModuleClip->copyEntireScene(
+                        session, *innerScene->getSceneState());
+                    entry.origModuleInputEntityId = modComp->inputEntityId;
+                    entry.origModuleOutputEntityId = modComp->outputEntityId;
                 }
             }
 
@@ -283,6 +366,27 @@ namespace Bess::Core::Canvas {
                             const UUID &sceneId,
                             ISceneState &sceneState,
                             std::optional<glm::vec2> targetPos) {
+        return pasteInternal(session,
+                             sceneId,
+                             sceneState,
+                             true,
+                             targetPos,
+                             true,
+                             UUID::null,
+                             UUID::null,
+                             nullptr);
+    }
+
+    std::vector<UUID> SceneClipboardV2::pasteInternal(
+        ProjectSession &session,
+        const UUID &sceneId,
+        ISceneState &sceneState,
+        bool applyOffset,
+        std::optional<glm::vec2> targetPos,
+        bool selectPasted,
+        const UUID &boundaryOwnerSceneOverride,
+        const UUID &boundaryOwnerModuleOverride,
+        HashMap<UUID, UUID> *outEntityIdMap) {
         if (m_entities.empty()) {
             return {};
         }
@@ -292,11 +396,14 @@ namespace Bess::Core::Canvas {
         auto &sim = session.sim();
 
         glm::vec2 delta{0.f, 0.f};
-        if (targetPos.has_value()) {
-            delta = *targetPos - m_anchorCenter;
-        } else {
-            ++m_pasteCount;
-            delta = glm::vec2(28.f, 28.f) * static_cast<float>(m_pasteCount);
+        if (applyOffset) {
+            if (targetPos.has_value()) {
+                delta = *targetPos - m_anchorCenter;
+            } else {
+                ++m_pasteCount;
+                delta =
+                    glm::vec2(28.f, 28.f) * static_cast<float>(m_pasteCount);
+            }
         }
 
         HashMap<UUID, UUID> entityIdMap;
@@ -320,25 +427,136 @@ namespace Bess::Core::Canvas {
         }
         TxnContext *txnCtx = txnScope ? &txnScope->ctx() : nullptr;
 
-        // Add simulation components first so we can bail out cleanly before
-        // touching the ECS if any driver refuses a component.
+        struct PastedModuleInfo {
+            UUID innerSceneId = UUID::null;
+            UUID inputEntityId = UUID::null;
+            UUID outputEntityId = UUID::null;
+        };
+        HashMap<UUID, PastedModuleInfo> pastedModules;
+
+        // Add simulation components first (recursively cloning inner module
+        // scenes before creating outer ModuleDefinitions) so we can bail out
+        // cleanly if a driver refuses any component.
         std::vector<UUID> createdSimIds;
+        std::vector<UUID> createdInnerScenes;
+        auto rollbackCreated = [&]() {
+            for (const UUID &simId : createdSimIds) {
+                sim.deleteComponent(simId);
+            }
+            OrderedSet<UUID> visitedRollback;
+            for (const UUID &innerId : createdInnerScenes) {
+                rollbackInnerSceneRecursive(session, innerId, visitedRollback);
+            }
+            if (txnScope) {
+                txnScope->cancel();
+            }
+        };
+
         for (const auto &entry : m_entities) {
             if (entry.origSimId == UUID::null || !entry.compDef) {
                 continue;
             }
+            const UUID newEntId = entityIdMap.at(entry.origId);
             const UUID newSimId = simIdMap.at(entry.origSimId);
+
+            if (const auto modDef = std::dynamic_pointer_cast<
+                    ::Bess::SimEngine::ModuleDefinition>(entry.compDef)) {
+                if (!entry.innerModuleClip) {
+                    rollbackCreated();
+                    return {};
+                }
+                auto innerScene = std::make_shared<ComponentsScene>();
+                innerScene->init();
+                innerScene->setParentSceneId(sceneId);
+                innerScene->setModuleEntityId(newEntId);
+                const UUID innerSceneId = innerScene->getSceneId();
+                session.scenesV2().registerScene(innerScene);
+                createdInnerScenes.push_back(innerSceneId);
+
+                if (txnCtx && txnCtx->started) {
+                    txnCtx->recordSceneOp(SceneTxnOp{
+                        .type = SceneOpType::registerScene,
+                        .sceneId = innerSceneId,
+                        .scene = innerScene,
+                    });
+                }
+
+                HashMap<UUID, UUID> innerEntityMap;
+                entry.innerModuleClip->pasteInternal(
+                    session,
+                    innerSceneId,
+                    *innerScene->getSceneState(),
+                    false,
+                    std::nullopt,
+                    false,
+                    sceneId,
+                    newEntId,
+                    &innerEntityMap);
+                if (!entry.innerModuleClip->empty() && innerEntityMap.empty()) {
+                    rollbackCreated();
+                    return {};
+                }
+
+                const UUID newInpEntId =
+                    remapOrNull(innerEntityMap, entry.origModuleInputEntityId);
+                const UUID newOutEntId =
+                    remapOrNull(innerEntityMap, entry.origModuleOutputEntityId);
+
+                auto &innerState = *innerScene->getSceneState();
+                auto &innerReg = innerState.getRegistry();
+                const entt::entity newInpEnt =
+                    innerState.findEntity(newInpEntId);
+                const entt::entity newOutEnt =
+                    innerState.findEntity(newOutEntId);
+                const UUID newInpSimId =
+                    (newInpEnt != entt::null && innerReg.valid(newInpEnt) &&
+                     innerReg.all_of<ECS::Comps::SimEngineHandle>(newInpEnt))
+                        ? innerReg.get<ECS::Comps::SimEngineHandle>(newInpEnt)
+                              .simId
+                        : UUID::null;
+                const UUID newOutSimId =
+                    (newOutEnt != entt::null && innerReg.valid(newOutEnt) &&
+                     innerReg.all_of<ECS::Comps::SimEngineHandle>(newOutEnt))
+                        ? innerReg.get<ECS::Comps::SimEngineHandle>(newOutEnt)
+                              .simId
+                        : UUID::null;
+
+                auto clonedModDef = modDef->shallowClone();
+                clonedModDef->setEngine(&sim);
+                clonedModDef->setInputId(newInpSimId);
+                clonedModDef->setOutputId(newOutSimId);
+
+                if (!sim.addComponentWithId(newSimId, clonedModDef, false)) {
+                    BESS_WARN("SceneClipboardV2::paste failed to add cloned "
+                              "module '{}'",
+                              clonedModDef->getName());
+                    rollbackCreated();
+                    return {};
+                }
+                createdSimIds.push_back(newSimId);
+
+                if (txnCtx && txnCtx->started) {
+                    txnCtx->recordSimOp(SimTxnOp{
+                        .type = SimOpType::addComp,
+                        .compId = newSimId,
+                        .def = clonedModDef->shallowClone(),
+                    });
+                }
+
+                pastedModules[newEntId] = PastedModuleInfo{
+                    .innerSceneId = innerSceneId,
+                    .inputEntityId = newInpEntId,
+                    .outputEntityId = newOutEntId,
+                };
+                continue;
+            }
+
             auto clonedDef = entry.compDef->clone();
             if (!sim.addComponentWithId(newSimId, clonedDef)) {
                 BESS_WARN("SceneClipboardV2::paste failed to add cloned sim "
                           "component '{}'",
                           entry.compDef->getName());
-                for (const UUID &simId : createdSimIds) {
-                    sim.deleteComponent(simId);
-                }
-                if (txnScope) {
-                    txnScope->cancel();
-                }
+                rollbackCreated();
                 return {};
             }
             createdSimIds.push_back(newSimId);
@@ -392,10 +610,9 @@ namespace Bess::Core::Canvas {
             }
         }
 
-        // Remap internal UUID/sim links, offset pasted roots, and drop any
-        // external links that pointed outside the copied subgraph.
+        // Remap internal UUID/sim links, offset pasted roots, update module
+        // links, and drop external links outside the copied subgraph.
         for (const auto &[newId, ent] : createdEntities) {
-            (void)newId;
             if (auto *parent = reg.try_get<ECS::Comps::Parent>(ent)) {
                 parent->parentId = remapOrNull(entityIdMap, parent->parentId);
                 parent->entId = sceneState.findEntity(parent->parentId);
@@ -444,6 +661,24 @@ namespace Bess::Core::Canvas {
                 handle->def = handle->simId != UUID::null
                                   ? sim.getComponentDefinition(handle->simId)
                                   : nullptr;
+            }
+
+            if (auto *modComp = reg.try_get<ECS::Comps::Module>(ent)) {
+                if (const auto it = pastedModules.find(newId);
+                    it != pastedModules.end()) {
+                    modComp->innerSceneId = it->second.innerSceneId;
+                    modComp->inputEntityId = it->second.inputEntityId;
+                    modComp->outputEntityId = it->second.outputEntityId;
+                }
+            }
+
+            if (auto *bnd = reg.try_get<ECS::Comps::ModuleBoundary>(ent)) {
+                if (boundaryOwnerSceneOverride != UUID::null) {
+                    bnd->ownerSceneId = boundaryOwnerSceneOverride;
+                }
+                if (boundaryOwnerModuleOverride != UUID::null) {
+                    bnd->ownerModuleId = boundaryOwnerModuleOverride;
+                }
             }
 
             if (auto *probe = reg.try_get<ECS::Comps::PortProbe>(ent)) {
@@ -511,19 +746,28 @@ namespace Bess::Core::Canvas {
             }
         }
 
+        for (const auto &[modEntId, _] : pastedModules) {
+            ModulesV2::bindModuleCallbacks(
+                session.scenesV2(), sim, sceneId, modEntId);
+        }
+
         if (txnScope) {
             txnScope->commit();
         }
 
-        // Select the pasted roots so they can be dragged into place right away.
-        reg.clear<ECS::Comps::Selected>();
-        for (const UUID &rootId : pastedRootIds) {
-            const entt::entity ent = sceneState.findEntity(rootId);
-            if (ent != entt::null && reg.valid(ent)) {
-                reg.emplace_or_replace<ECS::Comps::Selected>(ent);
+        if (selectPasted) {
+            reg.clear<ECS::Comps::Selected>();
+            for (const UUID &rootId : pastedRootIds) {
+                const entt::entity ent = sceneState.findEntity(rootId);
+                if (ent != entt::null && reg.valid(ent)) {
+                    reg.emplace_or_replace<ECS::Comps::Selected>(ent);
+                }
             }
         }
 
+        if (outEntityIdMap) {
+            *outEntityIdMap = std::move(entityIdMap);
+        }
         return pastedRootIds;
     }
 } // namespace Bess::Core::Canvas

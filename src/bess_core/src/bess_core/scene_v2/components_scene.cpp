@@ -932,10 +932,13 @@ namespace Bess::Core::Canvas {
             }
 
             const Renderer::Color headerColor =
-                handle->def
-                    ? ViewportTheme::getCompHeaderColor(
-                          handle->def->getGroupName())
-                    : Core::Renderer::Colors::gold;
+                reg.any_of<ECS::Comps::Module, ECS::Comps::ModuleBoundary>(
+                    entity)
+                    ? ViewportTheme::colors.moduleColor
+                    : (handle->def
+                           ? ViewportTheme::getCompHeaderColor(
+                                 handle->def->getGroupName())
+                           : Core::Renderer::Colors::gold);
             paintNodeBg(
                 pickingId, pos, drawScale, view, isSelected, headerColor);
 

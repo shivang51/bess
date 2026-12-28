@@ -95,9 +95,15 @@ namespace Bess::Core::Canvas::SceneBinarySerializer {
         ECS::Comps::registerBuiltinComponents();
 
         const uint64_t rawSceneId = static_cast<uint64_t>(scene.getSceneId());
+        const uint64_t rawParentSceneId =
+            static_cast<uint64_t>(scene.getParentSceneId());
+        const uint64_t rawModuleEntityId =
+            static_cast<uint64_t>(scene.getModuleEntityId());
         const std::string sceneType = "components";
         Utils::writeBytes(out, rawSceneId);
         Utils::writeBytes(out, sceneType);
+        Utils::writeBytes(out, rawParentSceneId);
+        Utils::writeBytes(out, rawModuleEntityId);
 
         const auto sceneState = scene.getSceneState();
         if (!sceneState) {
@@ -177,9 +183,13 @@ namespace Bess::Core::Canvas::SceneBinarySerializer {
         try {
             uint64_t rawSceneId = 0;
             std::string sceneType;
+            uint64_t rawParentSceneId = 0;
+            uint64_t rawModuleEntityId = 0;
             uint32_t entityCount = 0;
             Utils::readBytes(in, rawSceneId);
             Utils::readBytes(in, sceneType);
+            Utils::readBytes(in, rawParentSceneId);
+            Utils::readBytes(in, rawModuleEntityId);
             Utils::readBytes(in, entityCount);
 
             if (entityCount > in.remaining()) {
@@ -197,6 +207,10 @@ namespace Bess::Core::Canvas::SceneBinarySerializer {
             if (rawSceneId != 0) {
                 scene.setSceneId(UUID(rawSceneId));
             }
+            scene.setParentSceneId(
+                rawParentSceneId != 0 ? UUID(rawParentSceneId) : UUID::null);
+            scene.setModuleEntityId(
+                rawModuleEntityId != 0 ? UUID(rawModuleEntityId) : UUID::null);
 
             auto &state = *scene.getSceneState();
             auto &reg = state.getRegistry();

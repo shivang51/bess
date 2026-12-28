@@ -96,6 +96,9 @@ namespace Bess::Core::Canvas {
 
             provider.matches = [](const entt::registry &reg,
                                   entt::entity ent) -> bool {
+                if (reg.all_of<ECS::Comps::ModuleBoundary>(ent)) {
+                    return false;
+                }
                 const auto *handle =
                     reg.try_get<ECS::Comps::SimEngineHandle>(ent);
                 return handle && handle->simId != UUID::null && handle->def &&

@@ -5,6 +5,7 @@
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
 #include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/scene_v2/scene_base.h"
 #include "bess_core/utils/buffer.h"
 #include "common/bess_api.h"
 #include "common/bess_uuid.h"
@@ -55,6 +56,7 @@ namespace Bess {
     struct BESS_API TxnChange {
         ChangeType changeType = ChangeType::undefined;
         UUID entityId;
+        UUID sceneId = UUID::null; // Null inherits TxnEntry::sceneId.
         ComponentBytes before;
         ComponentBytes after;
         uint32_t typeId = 0;    // type id of the component
@@ -71,6 +73,7 @@ namespace Bess {
         TxnChange(TxnChange &&other) noexcept
             : changeType(other.changeType),
               entityId(other.entityId),
+              sceneId(other.sceneId),
               before(std::move(other.before)),
               after(std::move(other.after)),
               typeId(other.typeId),
@@ -83,6 +86,7 @@ namespace Bess {
             if (this != &other) {
                 changeType = other.changeType;
                 entityId = other.entityId;
+                sceneId = other.sceneId;
                 before = std::move(other.before);
                 after = std::move(other.after);
                 typeId = other.typeId;
@@ -112,9 +116,25 @@ namespace Bess {
         std::vector<std::pair<int, SimEngine::PortState>> initialOutputStates;
     };
 
+    enum class SceneOpType : uint8_t {
+        none = 0,
+        registerScene,
+        unregisterScene,
+        reparentScene,
+    };
+
+    struct BESS_API SceneTxnOp {
+        SceneOpType type = SceneOpType::none;
+        UUID sceneId = UUID::null;
+        std::shared_ptr<Core::Canvas::ISceneBase> scene = nullptr;
+        UUID prevParentSceneId = UUID::null;
+        UUID nextParentSceneId = UUID::null;
+    };
+
     struct BESS_API TxnEntry {
         std::vector<TxnChange> changes;
         std::vector<SimTxnOp> simOps;
+        std::vector<SceneTxnOp> sceneOps;
         UUID sceneId = UUID::null;
         uint64_t beforeVersion = 0;
         uint64_t afterVersion = 0;
@@ -125,23 +145,31 @@ namespace Bess {
     struct BESS_API TxnContext {
         std::vector<TxnChange> currentChanges;
         std::vector<SimTxnOp> currentSimOps;
+        std::vector<SceneTxnOp> currentSceneOps;
         bool started = false;
         UUID sceneId = UUID::null;
 
         template <typename T>
-        TxnChange initChange(const UUID entity, ChangeType changeType) {
+        TxnChange initChangeInScene(const UUID &targetSceneId,
+                                    const UUID entity,
+                                    ChangeType changeType) {
             auto session =
                 GAppContext::getInstance().getSubSystem<ProjectSession>().get();
 
-            entt::entity ent = getEntity(session, sceneId, entity);
+            const UUID resolvedScene =
+                targetSceneId != UUID::null ? targetSceneId : sceneId;
+            entt::entity ent = getEntity(session, resolvedScene, entity);
 
             TxnChange change;
             change.changeType = changeType;
             change.typeId = ::Bess::Core::Canvas::ECS::Comps::getId<T>();
             change.entityId = entity;
+            change.sceneId =
+                resolvedScene != sceneId ? resolvedScene : UUID::null;
 
             if (changeType == ChangeType::update) {
-                auto *comp = getRegistry(session, sceneId)->try_get<T>(ent);
+                auto *comp =
+                    getRegistry(session, resolvedScene)->try_get<T>(ent);
                 Core::Canvas::ECS::Comps::writeBytesByTid(
                     change.typeId, change.before.buffer, comp);
                 change.valPtr = comp;
@@ -150,7 +178,8 @@ namespace Bess {
             } else if (changeType == ChangeType::create) {
                 // No before state to capture for newly created components.
             } else if (changeType == ChangeType::remove) {
-                auto *comp = getRegistry(session, sceneId)->try_get<T>(ent);
+                auto *comp =
+                    getRegistry(session, resolvedScene)->try_get<T>(ent);
                 BESS_ASSERT(comp != nullptr,
                             "Component must exist for remove change");
                 Core::Canvas::ECS::Comps::writeBytesByTid(
@@ -158,6 +187,11 @@ namespace Bess {
             }
 
             return change;
+        }
+
+        template <typename T>
+        TxnChange initChange(const UUID entity, ChangeType changeType) {
+            return initChangeInScene<T>(sceneId, entity, changeType);
         }
 
         void submitChange(TxnChange &change);
@@ -169,19 +203,29 @@ namespace Bess {
                                 entt::registry &reg,
                                 entt::entity ent);
 
+        bool captureRemoveByTIdInScene(const UUID &targetSceneId,
+                                       uint32_t tid,
+                                       const UUID &entityId,
+                                       entt::registry &reg,
+                                       entt::entity ent);
+
         void recordSimOp(SimTxnOp op);
+
+        void recordSceneOp(SceneTxnOp op);
 
       private:
         friend class ProjectTxV2;
 
         std::vector<TxnChange> &changesTarget();
         std::vector<SimTxnOp> &simOpsTarget();
+        std::vector<SceneTxnOp> &sceneOpsTarget();
 
         void start(const UUID &scene) {
             started = true;
             sceneId = scene;
             currentChanges.clear();
             currentSimOps.clear();
+            currentSceneOps.clear();
             m_targetEntry = nullptr;
         }
 
@@ -190,6 +234,7 @@ namespace Bess {
             sceneId = UUID::null;
             currentChanges.clear();
             currentSimOps.clear();
+            currentSceneOps.clear();
             m_targetEntry = nullptr;
         }
 
@@ -239,6 +284,7 @@ namespace Bess {
             bool m_nestedInActive = false;
             size_t m_startChangeIdx = 0;
             size_t m_startSimOpIdx = 0;
+            size_t m_startSceneOpIdx = 0;
             int m_uncaughtExceptions = 0;
         };
 

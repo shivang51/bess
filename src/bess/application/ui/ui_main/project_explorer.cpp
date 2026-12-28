@@ -42,7 +42,12 @@ namespace Bess::UI {
             bool isSelected = false;
         };
 
-        const char *resolveSimIcon(const ECS::Comps::SimEngineHandle &handle) {
+        const char *resolveSimIcon(const entt::registry &reg,
+                                   entt::entity ent,
+                                   const ECS::Comps::SimEngineHandle &handle) {
+            if (reg.all_of<ECS::Comps::Module>(ent)) {
+                return Icons::FontAwesomeIcons::FA_CUBES;
+            }
             if (!handle.def) {
                 return Icons::FontAwesomeIcons::FA_MICROCHIP;
             }
@@ -98,6 +103,19 @@ namespace Bess::UI {
 
         auto &reg = sceneState->getRegistry();
         const UUID sceneId = activeScene->getSceneId();
+
+        if (!activeScene->isRootScene() && actionSys) {
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 4.f);
+            if (ImGui::SmallButton(
+                    std::format("{} Back to Parent",
+                                Icons::FontAwesomeIcons::FA_ARROW_UP)
+                        .c_str())) {
+                actionSys->executeAction(
+                    "scene.exit_module",
+                    Core::ActionSystem::ActionExecCtx::forScene(
+                        session, sceneState.get(), sceneId));
+            }
+        }
 
         ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x - 34.f);
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 4.f);
@@ -188,7 +206,7 @@ namespace Bess::UI {
                     .ent = ent,
                     .kind = ExplorerKind::simComp,
                     .displayLabel = std::format(
-                        " {}   {}", resolveSimIcon(*handle), baseName),
+                        " {}   {}", resolveSimIcon(reg, ent, *handle), baseName),
                     .searchText = lowerName,
                     .isSelected = isSelected,
                 });
@@ -352,6 +370,17 @@ namespace Bess::UI {
                 }
 
                 if (doubleClicked) {
+                    if (actionSys && reg.valid(row.ent) &&
+                        reg.all_of<ECS::Comps::Module>(row.ent)) {
+                        actionSys->executeAction(
+                            "scene.enter_module",
+                            Core::ActionSystem::ActionExecCtx::forScene(
+                                session, sceneState.get(), sceneId),
+                            Actions::EnterModulePayload{
+                                .moduleEntityId = row.id,
+                            });
+                        break;
+                    }
                     if (actionSys) {
                         actionSys->executeAction(
                             "scene.select_entities",
@@ -453,6 +482,17 @@ namespace Bess::UI {
                 if (auto viewportPanel =
                         UIMain::getActiveSceneViewportPanel()) {
                     viewportPanel->focusCameraOnSelected();
+                }
+            }
+
+            if (actionSys && activeScene && sceneState) {
+                const auto sceneCtx = Core::ActionSystem::ActionExecCtx::forScene(
+                    session, sceneState.get(), activeScene->getSceneId());
+                if (actionSys->canExecute("scene.create_module_from_selection",
+                                          sceneCtx) &&
+                    ImGui::MenuItem("Convert Selection to Module", "Ctrl+G")) {
+                    actionSys->executeAction(
+                        "scene.create_module_from_selection", sceneCtx);
                 }
             }
 

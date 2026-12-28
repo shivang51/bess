@@ -17,6 +17,9 @@ namespace Bess::SimEngine {
 
         std::shared_ptr<Drivers::CompDef> clone() const override;
 
+        // Copies the definition without spawning new boundary sim components.
+        std::shared_ptr<ModuleDefinition> shallowClone() const;
+
         typedef std::shared_ptr<Drivers::Digital::DigCompSimData>
             TDigSimFnDataPtr;
         TDigSimFnDataPtr simFunction(const TDigSimFnDataPtr &data);

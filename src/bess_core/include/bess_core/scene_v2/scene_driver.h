@@ -4,6 +4,9 @@
 #include "common/bess_uuid.h"
 #include "common/sub_system.h"
 
+#include <algorithm>
+#include <vector>
+
 namespace Bess::Core {
     namespace SimEngine {
         class SimulationEngine;
@@ -92,6 +95,79 @@ namespace Bess::Core {
         void setActiveSceneId(const UUID &id) {
             std::scoped_lock lock(m_scenesMutex);
             m_activeSceneId = id;
+        }
+
+        std::shared_ptr<Core::Canvas::ISceneBase>
+        getSceneForModule(const UUID &moduleEntityId) const {
+            if (moduleEntityId == UUID::null) {
+                return nullptr;
+            }
+            std::scoped_lock lock(m_scenesMutex);
+            for (const auto &scene : m_scenes) {
+                if (scene && scene->getModuleEntityId() == moduleEntityId) {
+                    return scene;
+                }
+            }
+            return nullptr;
+        }
+
+        // Walks parentSceneId links back to root, returning [root, ..., sceneId].
+        std::vector<UUID> getScenePathToRoot(const UUID &sceneId) const {
+            std::scoped_lock lock(m_scenesMutex);
+            std::vector<UUID> path;
+            UUID cur = sceneId;
+            OrderedSet<UUID> visited;
+            while (cur != UUID::null && !visited.contains(cur)) {
+                auto it = m_sceneMap.find(cur);
+                if (it == m_sceneMap.end() || !it->second) {
+                    break;
+                }
+                visited.insert(cur);
+                path.push_back(cur);
+                cur = it->second->getParentSceneId();
+            }
+            std::ranges::reverse(path);
+            return path;
+        }
+
+        void removeScene(const UUID &id, bool destroyScene = true) {
+            std::shared_ptr<Core::Canvas::ISceneBase> removed;
+            {
+                std::scoped_lock lock(m_scenesMutex);
+                auto it = m_sceneMap.find(id);
+                if (it == m_sceneMap.end()) {
+                    return;
+                }
+                removed = it->second;
+                m_sceneMap.erase(it);
+                std::erase_if(m_scenes, [&](const auto &s) {
+                    return !s || s->getSceneId() == id;
+                });
+
+                if (m_rootSceneId == id) {
+                    m_rootSceneId =
+                        m_scenes.empty() ? UUID::null
+                                         : m_scenes.front()->getSceneId();
+                }
+                if (m_activeSceneId == id) {
+                    const UUID parentId =
+                        removed ? removed->getParentSceneId() : UUID::null;
+                    if (parentId != UUID::null &&
+                        m_sceneMap.contains(parentId)) {
+                        m_activeSceneId = parentId;
+                    } else if (m_rootSceneId != UUID::null &&
+                               m_sceneMap.contains(m_rootSceneId)) {
+                        m_activeSceneId = m_rootSceneId;
+                    } else {
+                        m_activeSceneId =
+                            m_scenes.empty() ? UUID::null
+                                             : m_scenes.front()->getSceneId();
+                    }
+                }
+            }
+            if (destroyScene && removed) {
+                removed->destroy();
+            }
         }
 
         void clearScenes() {

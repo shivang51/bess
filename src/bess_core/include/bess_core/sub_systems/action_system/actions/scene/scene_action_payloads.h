@@ -69,4 +69,21 @@ namespace Bess::Core::ActionSystem::Actions {
     struct BESS_API PasteEntitiesPayload {
         std::optional<glm::vec2> targetPos;
     };
+
+    struct BESS_API CreateModulePayload {
+        glm::vec3 pos{0.f};
+        std::string name = "New Module";
+    };
+
+    struct BESS_API CreateModuleFromSelectionPayload {
+        std::string name = "New Module";
+    };
+
+    struct BESS_API EnterModulePayload {
+        UUID moduleEntityId = UUID::null;
+    };
+
+    struct BESS_API OpenScenePayload {
+        UUID sceneId = UUID::null;
+    };
 } // namespace Bess::Core::ActionSystem::Actions

@@ -8,6 +8,8 @@
 #include "bess_core/scene_driver.h"
 #include "bess_core/scene_v2/components_scene.h"
 #include "bess_core/scene_v2/scene_driver.h"
+#include "bess_core/sub_systems/action_system/action_sub_system.h"
+#include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "bess_wgpu/wgpu_texture.h"
 #include "common/bess_uuid.h"
 #include "common/helpers.h"
@@ -88,6 +90,11 @@ namespace Bess::UI {
             const auto activeV2 = driverV2->getActiveScene();
             if (activeV2 && m_attachedSceneV2 != activeV2) {
                 setAttachedSceneV2(activeV2);
+                m_viewportCtx->inputCtx.pickingId = PickingId::invalid();
+                m_viewportCtx->connDrawCtx.reset();
+                m_viewportCtx->drawMode = Core::Viewport::ViewportDrawMode::none;
+                m_viewportCtx->selBoxCtx.draw = false;
+                m_viewportCtx->selBoxCtx.queueSelInNextFrame = false;
             }
         }
         const auto activeScene = sceneDriver->getActiveScene();
@@ -430,42 +437,86 @@ namespace Bess::UI {
         constexpr auto rootIcon =
             Common::Helpers::concat(Icons::CodIcons::RECORD, " Root");
 
-        if (m_attachedScene->getState().getIsRootScene()) {
+        auto &appCtx = GAppContext::getInstance();
+        auto session = appCtx.hasSubSystem<ProjectSession>()
+                           ? appCtx.getSubSystem<ProjectSession>()
+                           : nullptr;
+        auto actionSys =
+            appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
+                ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
+                : nullptr;
+        auto driverV2 =
+            (session && session->hasSubSystem<Core::SceneDriverV2>())
+                ? session->getSubSystem<Core::SceneDriverV2>()
+                : nullptr;
+
+        const std::vector<UUID> v2Path =
+            (driverV2 && m_attachedSceneV2)
+                ? driverV2->getScenePathToRoot(m_attachedSceneV2->getSceneId())
+                : std::vector<UUID>{};
+
+        if (v2Path.size() <= 1) {
             ImGui::AlignTextToFramePadding();
             ImGui::TextDisabled("%s", rootIcon.data());
         } else {
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
 
-            for (int i = 0; i < m_rootToSceneStatePtrs.size(); i++) {
+            for (size_t i = 0; i < v2Path.size(); ++i) {
+                const UUID crumbSceneId = v2Path[i];
                 if (i == 0) {
-                    if (ImGui::Button(rootIcon.data())) {
-                        m_nextSceneId = sceneDriver.getRootSceneId();
+                    if (ImGui::Button(rootIcon.data()) && actionSys) {
+                        actionSys->executeAction(
+                            "scene.open_scene",
+                            Core::ActionSystem::ActionExecCtx::forScene(
+                                session,
+                                m_attachedSceneV2->getSceneState().get(),
+                                m_attachedSceneV2->getSceneId()),
+                            Core::ActionSystem::Actions::OpenScenePayload{
+                                .sceneId = crumbSceneId,
+                            });
                     }
                     continue;
                 }
 
-                const auto &sceneStatePtr = m_rootToSceneStatePtrs[i];
-                const auto &parentStatePtr = m_rootToSceneStatePtrs[i - 1];
-                const auto &module = parentStatePtr->getComponentByUuid(
-                    sceneStatePtr->getModuleId());
+                const auto crumbScene = driverV2->getSceneWithId(crumbSceneId);
+                const auto parentScene = driverV2->getSceneWithId(v2Path[i - 1]);
+                std::string crumbName = "Module";
+                if (crumbScene && parentScene &&
+                    parentScene->getSceneState()) {
+                    const auto &pState = *parentScene->getSceneState();
+                    const auto &pReg = pState.getRegistry();
+                    const entt::entity modEnt =
+                        pState.findEntity(crumbScene->getModuleEntityId());
+                    if (modEnt != entt::null && pReg.valid(modEnt)) {
+                        if (const auto *lbl =
+                                pReg.try_get<Core::Canvas::ECS::Comps::Label>(
+                                    modEnt);
+                            lbl && !lbl->text.empty()) {
+                            crumbName = lbl->text;
+                        }
+                    }
+                }
 
                 ImGui::SameLine();
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextDisabled(Icons::FontAwesomeIcons::FA_CHEVRON_RIGHT);
                 ImGui::SameLine();
 
-                if (i == m_rootToSceneStatePtrs.size() - 1) {
+                if (i + 1 == v2Path.size()) {
                     ImGui::AlignTextToFramePadding();
-                    if (module) {
-                        ImGui::TextDisabled(" %s", module->getName().c_str());
-                    } else {
-                        ImGui::TextDisabled(" Unknown Module");
-                    }
+                    ImGui::TextDisabled(" %s", crumbName.c_str());
                 } else {
-                    ImGui::PushID(i);
-                    if (ImGui::Button(module ? module->getName().c_str()
-                                             : " Unknown Module")) {
-                        m_nextSceneId = sceneStatePtr->getSceneId();
+                    ImGui::PushID(static_cast<int>(i));
+                    if (ImGui::Button(crumbName.c_str()) && actionSys) {
+                        actionSys->executeAction(
+                            "scene.open_scene",
+                            Core::ActionSystem::ActionExecCtx::forScene(
+                                session,
+                                m_attachedSceneV2->getSceneState().get(),
+                                m_attachedSceneV2->getSceneId()),
+                            Core::ActionSystem::Actions::OpenScenePayload{
+                                .sceneId = crumbSceneId,
+                            });
                     }
                     ImGui::PopID();
                 }

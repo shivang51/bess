@@ -277,6 +277,23 @@ namespace Bess::Core::Canvas::ECS::Comps {
         std::shared_ptr<Drivers::CompDef> def = nullptr;
     };
 
+    struct Module {
+        UUID innerSceneId = UUID::null;
+        UUID inputEntityId = UUID::null;
+        UUID outputEntityId = UUID::null;
+    };
+
+    enum class ModuleBoundaryRole : uint8_t {
+        input = 0,
+        output = 1,
+    };
+
+    struct ModuleBoundary {
+        UUID ownerSceneId = UUID::null;
+        UUID ownerModuleId = UUID::null;
+        ModuleBoundaryRole role = ModuleBoundaryRole::input;
+    };
+
     struct EntityHovered {
         UUID sceneId = UUID::null;
         uint32_t pickingInfo = 0;
@@ -423,6 +440,10 @@ namespace Bess::Core::Canvas::ECS::Comps {
     REFLECT_BYTES(ImageNode, assetId)
 
     REFLECT_BYTES(SimEngineHandle, simId, netId)
+
+    REFLECT_BYTES(Module, innerSceneId, inputEntityId, outputEntityId)
+
+    REFLECT_BYTES(ModuleBoundary, ownerSceneId, ownerModuleId, role)
 
     REFLECT_BYTES(EntityHovered, sceneId)
 

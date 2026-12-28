@@ -17,8 +17,8 @@
 
 namespace Bess::Core::Canvas {
     // In-memory clipboard for Scene V2 copy/cut/paste/duplicate.
-    // Stores raw component bytes plus cloned CompDefs and input states so
-    // pasted circuits stay self-contained even after the originals are deleted.
+    // Stores raw component bytes plus cloned CompDefs, input states, and
+    // recursive inner-scene snapshots for Module entities.
     class BESS_API SceneClipboardV2 {
       public:
         static SceneClipboardV2 &instance();
@@ -41,6 +41,23 @@ namespace Bess::Core::Canvas {
               std::optional<glm::vec2> targetPos = std::nullopt);
 
       private:
+        size_t copyIds(ProjectSession &session,
+                       const ISceneState &sceneState,
+                       const OrderedSet<UUID> &copiedIds);
+
+        size_t copyEntireScene(ProjectSession &session,
+                               const ISceneState &sceneState);
+
+        std::vector<UUID> pasteInternal(ProjectSession &session,
+                                        const UUID &sceneId,
+                                        ISceneState &sceneState,
+                                        bool applyOffset,
+                                        std::optional<glm::vec2> targetPos,
+                                        bool selectPasted,
+                                        const UUID &boundaryOwnerSceneOverride,
+                                        const UUID &boundaryOwnerModuleOverride,
+                                        HashMap<UUID, UUID> *outEntityIdMap);
+
         struct ComponentBlob {
             uint32_t typeId = 0;
             Utils::Buffer bytes;
@@ -54,6 +71,9 @@ namespace Bess::Core::Canvas {
             std::shared_ptr<::Bess::SimEngine::Drivers::CompDef> compDef;
             std::vector<std::pair<int, ::Bess::SimEngine::PortState>>
                 inputPortStates;
+            std::unique_ptr<SceneClipboardV2> innerModuleClip;
+            UUID origModuleInputEntityId = UUID::null;
+            UUID origModuleOutputEntityId = UUID::null;
         };
 
         struct CopiedSimEdge {

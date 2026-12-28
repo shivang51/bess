@@ -146,6 +146,19 @@ namespace Bess::UI {
                         session, sceneState.get(), sceneId));
                 return;
             }
+            if (actionSys) {
+                const auto wrapCtx = Core::ActionSystem::ActionExecCtx::forScene(
+                    session, sceneState.get(), sceneId);
+                if (actionSys->canExecute("scene.create_module_from_selection",
+                                          wrapCtx)) {
+                    ImGui::SameLine();
+                    if (ImGui::Button("Convert to Module")) {
+                        actionSys->executeAction(
+                            "scene.create_module_from_selection", wrapCtx);
+                        return;
+                    }
+                }
+            }
             ImGui::Separator();
         }
 
@@ -212,6 +225,42 @@ namespace Bess::UI {
                 tf->position = m_dragStartPos;
                 m_draggingPos = false;
             }
+        }
+
+        if (const auto *mod = reg.try_get<ECS::Comps::Module>(ent)) {
+            ImGui::Separator();
+            ImGui::TextDisabled("Module");
+            if (const auto innerScene =
+                    driverV2->getSceneWithId(mod->innerSceneId);
+                innerScene && innerScene->getSceneState()) {
+                const auto &innerReg =
+                    innerScene->getSceneState()->getRegistry();
+                size_t innerNodes = 0;
+                innerReg
+                    .view<ECS::Comps::SimEngineHandle>(
+                        entt::exclude<ECS::Comps::ModuleBoundary>)
+                    .each([&](const auto &) { ++innerNodes; });
+                ImGui::Text("Inner Components: %zu", innerNodes);
+            }
+            if (actionSys && ImGui::Button("Open Module")) {
+                actionSys->executeAction(
+                    "scene.enter_module",
+                    Core::ActionSystem::ActionExecCtx::forScene(
+                        session, sceneState.get(), sceneId),
+                    Actions::EnterModulePayload{
+                        .moduleEntityId = primaryId,
+                    });
+                return;
+            }
+        }
+
+        if (const auto *bnd = reg.try_get<ECS::Comps::ModuleBoundary>(ent)) {
+            ImGui::Separator();
+            ImGui::TextDisabled("Module Boundary");
+            ImGui::TextUnformatted(
+                bnd->role == ECS::Comps::ModuleBoundaryRole::input
+                    ? "Portal: Module Input (driven by outer wires)"
+                    : "Portal: Module Output (feeds outer wires)");
         }
 
         // Simulation component metadata, interactive inputs, and live port table.
@@ -302,6 +351,7 @@ namespace Bess::UI {
 
             if (effectiveDef->getBehaviorType() ==
                     SimEngine::ComponentBehaviorType::input &&
+                !reg.all_of<ECS::Comps::ModuleBoundary>(ent) &&
                 !outputPorts.empty() && actionSys) {
                 ImGui::Separator();
                 ImGui::TextDisabled("Input Controls");

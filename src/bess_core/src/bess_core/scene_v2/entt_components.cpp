@@ -50,6 +50,8 @@ namespace Bess::Core::Canvas::ECS::Comps {
         registerComponent<NodePins>("core.NodePins", true);
         registerComponent<ImageNode>("core.ImageNode", true);
         registerComponent<SimEngineHandle>("core.SimEngineHandle", true);
+        registerComponent<Module>("core.Module", true);
+        registerComponent<ModuleBoundary>("core.ModuleBoundary", true);
         registerComponent<EntityHovered>("core.EntityHovered", false);
         registerComponent<ParentHovered>("core.ParentHovered", false);
         registerComponent<Animations>("core.Animations", false);

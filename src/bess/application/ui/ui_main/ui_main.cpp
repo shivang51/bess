@@ -544,6 +544,29 @@ namespace Bess::UI {
             ImGui::Spacing();
             ImGui::Separator();
             ImGui::Spacing();
+
+            const bool canCreateMod =
+                actionSys && v2State &&
+                actionSys->canExecute("scene.create_module", sceneCtx);
+            const bool canWrapMod =
+                actionSys && v2State &&
+                actionSys->canExecute("scene.create_module_from_selection",
+                                      sceneCtx);
+            if (ImGui::MenuItem(
+                    "Create Empty Module", nullptr, false, canCreateMod)) {
+                actionSys->executeAction("scene.create_module", sceneCtx);
+            }
+            if (ImGui::MenuItem("Convert Selection to Module",
+                                "Ctrl+G",
+                                false,
+                                canWrapMod)) {
+                actionSys->executeAction("scene.create_module_from_selection",
+                                         sceneCtx);
+            }
+
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
             if (ImGui::BeginMenuEx("Layout",
                                    Icons::FontAwesomeIcons::FA_ALIGN_LEFT)) {
                 if (ImGui::MenuItemEx("Hierarchical Layout",

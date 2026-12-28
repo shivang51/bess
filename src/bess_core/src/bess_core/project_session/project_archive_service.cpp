@@ -1,6 +1,7 @@
 #include "bess_core/project_session/project_archive_service.h"
 #include "bess_core/project_session/project_document.h"
 #include "bess_core/scene_v2/components_scene.h"
+#include "bess_core/scene_v2/module_ops.h"
 #include "bess_core/scene_v2/scene_binary_serializer.h"
 #include "bess_core/scene_v2/scene_driver.h"
 #include "common/bess_uuid.h"
@@ -380,6 +381,7 @@ namespace Bess::Core {
                         if (!v2Status) {
                             return v2Status;
                         }
+                        Canvas::ModulesV2::rebindAllModules(*v2Scenes, sim);
                     } else {
                         resetV2ToEmptyScene(*v2Scenes);
                     }

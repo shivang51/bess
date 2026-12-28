@@ -131,6 +131,42 @@ namespace Bess::UI {
 
         // non simulation components
         if (Widgets::TreeNode(
+                ++key, "Modules", ImGuiTreeNodeFlags_DefaultOpen)) {
+            const std::string modLabel = "New Module";
+            if (m_searchQuery.empty() ||
+                Common::Helpers::toLowerCase(modLabel).contains(m_searchQuery)) {
+                if (Widgets::ButtonWithPopup(modLabel, "", false)) {
+                    auto &appCtx = GAppContext::getInstance();
+                    auto targetPanel = UI::UIMain::getTargetSceneViewportPanel();
+                    auto actionSubSystem =
+                        appCtx.getSubSystem<
+                            Bess::Core::ActionSystem::ActionSubSystem>();
+                    if (actionSubSystem && targetPanel &&
+                        targetPanel->getAttachedSceneV2() &&
+                        targetPanel->getAttachedSceneV2()->getSceneState()) {
+                        const auto cam = targetPanel->getCamera();
+                        const glm::vec2 pos = cam ? cam->getPos() : glm::vec2{};
+                        actionSubSystem->executeAction(
+                            "scene.create_module",
+                            Core::ActionSystem::ActionExecCtx::forScene(
+                                appCtx.getSubSystem<ProjectSession>(),
+                                targetPanel->getAttachedSceneV2()
+                                    ->getSceneState()
+                                    .get(),
+                                targetPanel->getAttachedSceneV2()
+                                    ->getSceneId()),
+                            Core::ActionSystem::Actions::CreateModulePayload{
+                                .pos = glm::vec3(pos.x, pos.y, 0.f),
+                                .name = "New Module",
+                            });
+                    }
+                    hide();
+                }
+            }
+            ImGui::TreePop();
+        }
+
+        if (Widgets::TreeNode(
                 ++key, "Miscellaneous", ImGuiTreeNodeFlags_DefaultOpen)) {
             static auto nonSimComponents =
                 Canvas::NonSimSceneComponent::getRegistry();

@@ -132,9 +132,17 @@ namespace Bess::Core::Canvas {
                            m_sceneState)
 
         MAKE_GETTER_SETTER(UUID, SceneId, m_uuid)
+        MAKE_GETTER_SETTER(UUID, ParentSceneId, m_parentSceneId)
+        MAKE_GETTER_SETTER(UUID, ModuleEntityId, m_moduleEntityId)
+
+        [[nodiscard]] bool isRootScene() const noexcept {
+            return m_parentSceneId == UUID::null;
+        }
 
       protected:
         UUID m_uuid;
+        UUID m_parentSceneId = UUID::null;
+        UUID m_moduleEntityId = UUID::null;
         std::shared_ptr<ISceneState> m_sceneState = nullptr;
     };
 } // namespace Bess::Core::Canvas

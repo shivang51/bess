@@ -1,6 +1,7 @@
 #include "bess_core/scene_v2/slot_ops.h"
 #include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
 #include "bess_core/scene_v2/connection_ops.h"
+#include "bess_core/scene_v2/module_ops.h"
 #include "common/logger.h"
 #include "component_catalog.h"
 #include "simulation_engine.h"
@@ -553,6 +554,10 @@ namespace Bess::Core::Canvas::SlotsV2 {
         }
 
         relayoutNodePorts(state, reg, nodeEnt, txnCtx);
+        if (reg.all_of<ECS::Comps::ModuleBoundary>(nodeEnt)) {
+            ModulesV2::syncOuterModulePortGrow(
+                session, sceneId, nodeEnt, dir, txnCtx);
+        }
         return createdTargetPortId;
     }
 
@@ -584,6 +589,12 @@ namespace Bess::Core::Canvas::SlotsV2 {
 
         if (!canShrinkSide(
                 state, reg, nodeEnt, dir, allowDisconnect, minCount)) {
+            return false;
+        }
+        if (!allowDisconnect &&
+            reg.all_of<ECS::Comps::ModuleBoundary>(nodeEnt) &&
+            ModulesV2::isOuterModulePortConnectedOrProbed(
+                session, sceneId, nodeEnt, dir)) {
             return false;
         }
 
@@ -707,6 +718,10 @@ namespace Bess::Core::Canvas::SlotsV2 {
         ConnectionsV2::detachAndDestroyEntities(state, reg, toDelete, txnCtx);
 
         relayoutNodePorts(state, reg, nodeEnt, txnCtx);
+        if (reg.all_of<ECS::Comps::ModuleBoundary>(nodeEnt)) {
+            ModulesV2::syncOuterModulePortShrink(
+                session, sceneId, nodeEnt, dir, txnCtx);
+        }
         return true;
     }
 
@@ -716,7 +731,8 @@ namespace Bess::Core::Canvas::SlotsV2 {
                                      entt::entity nodeEnt,
                                      TxnContext *txnCtx) {
         auto &reg = state.getRegistry();
-        if (nodeEnt == entt::null || !reg.valid(nodeEnt)) {
+        if (nodeEnt == entt::null || !reg.valid(nodeEnt) ||
+            reg.all_of<ECS::Comps::ModuleBoundary>(nodeEnt)) {
             return 0;
         }
         auto *handle = reg.try_get<ECS::Comps::SimEngineHandle>(nodeEnt);

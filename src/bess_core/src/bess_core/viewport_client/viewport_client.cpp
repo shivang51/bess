@@ -162,9 +162,18 @@ namespace Bess::Core {
         }
 
         if (m_attachedScene != nullptr) {
+            if (auto *uiSys = m_attachedScene->getUISystem()) {
+                uiSys->clearFocus();
+            }
+            if (auto prevState = m_attachedScene->getSceneState()) {
+                prevState->getRegistry()
+                    .clear<Canvas::ECS::Comps::EntityHovered>();
+            }
             m_animSystem.detachFromScene(m_attachedScene);
         }
 
+        m_prevFrameState = {};
+        m_frameState = {};
         m_interaction = IdleInteraction{};
         m_shouldInitSelBoxReadback = false;
         m_awaitingSelBoxReadback = false;
@@ -1107,6 +1116,23 @@ namespace Bess::Core {
                                 .delta = 1,
                             });
                     }
+                    return;
+                }
+            }
+
+            if (pickingId.isValid()) {
+                const entt::entity dblEnt =
+                    static_cast<entt::entity>(pickingId.runtimeId);
+                if (reg.valid(dblEnt) &&
+                    reg.all_of<Canvas::ECS::Comps::Module,
+                               Canvas::ECS::Comps::Id>(dblEnt)) {
+                    const UUID modId =
+                        reg.get<Canvas::ECS::Comps::Id>(dblEnt).id;
+                    executeSceneAction(
+                        "scene.enter_module",
+                        ActionSystem::Actions::EnterModulePayload{
+                            .moduleEntityId = modId,
+                        });
                     return;
                 }
             }

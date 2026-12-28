@@ -30,6 +30,14 @@ namespace Bess::SimEngine {
         return clone;
     }
 
+    std::shared_ptr<ModuleDefinition> ModuleDefinition::shallowClone() const {
+        auto copy = std::make_shared<ModuleDefinition>(*this);
+        copy->setSimFn([copy](const TDigSimFnDataPtr &data) {
+            return copy->simFunction(data);
+        });
+        return copy;
+    }
+
     std::shared_ptr<ModuleDefinition>
     ModuleDefinition::createNew(SimulationEngine &simEngine) {
         auto moduleDef = std::make_shared<ModuleDefinition>();

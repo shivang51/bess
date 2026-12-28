@@ -3,11 +3,13 @@
 #include "bess_core/project_session/project_transaction_v2.h"
 #include "bess_core/scene_v2/connection_ops.h"
 #include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/scene_v2/module_ops.h"
 #include "bess_core/scene_v2/scene_clipboard.h"
 #include "bess_core/scene_v2/slot_ops.h"
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/logger.h"
+#include "dig_module_def.h"
 
 namespace Bess::Core::ActionSystem {
     namespace {
@@ -52,9 +54,12 @@ namespace Bess::Core::ActionSystem {
 
             OrderedSet<UUID> toDelete;
             reg.view<Canvas::ECS::Comps::Selected, Canvas::ECS::Comps::Id>()
-                .each([&](entt::entity,
+                .each([&](entt::entity ent,
                           const Canvas::ECS::Comps::Selected &,
                           const Canvas::ECS::Comps::Id &id) {
+                    if (reg.all_of<Canvas::ECS::Comps::ModuleBoundary>(ent)) {
+                        return;
+                    }
                     collectEntityWithChildren(sceneState, reg, id.id, toDelete);
                 });
 
@@ -196,10 +201,37 @@ namespace Bess::Core::ActionSystem {
 
             for (const auto &simId : deletedSimIds) {
                 if (const auto def = sim.getComponentDefinition(simId)) {
+                    std::shared_ptr<::Bess::SimEngine::Drivers::CompDef>
+                        defSnap;
+                    if (const auto modDef = std::dynamic_pointer_cast<
+                            ::Bess::SimEngine::ModuleDefinition>(def)) {
+                        defSnap = modDef->shallowClone();
+                    } else {
+                        defSnap = def->clone();
+                    }
+                    std::vector<std::pair<int, ::Bess::SimEngine::PortState>>
+                        initStates;
+                    if (def->getBehaviorType() ==
+                        ::Bess::SimEngine::ComponentBehaviorType::input) {
+                        const auto outDesc = def->getOutputPortDescriptor();
+                        for (size_t idx = 0; idx < outDesc.portCount(); ++idx) {
+                            const int pIdx = static_cast<int>(idx);
+                            initStates.emplace_back(
+                                pIdx,
+                                sim.getPortState(::Bess::SimEngine::PortRef{
+                                    .componentId = simId,
+                                    .direction =
+                                        ::Bess::SimEngine::PortDirection::output,
+                                    .signalKind = outDesc.signalKindAt(pIdx),
+                                    .index = pIdx,
+                                }));
+                        }
+                    }
                     txnCtx.recordSimOp(SimTxnOp{
                         .type = SimOpType::removeComp,
                         .compId = simId,
-                        .def = def->clone(),
+                        .def = std::move(defSnap),
+                        .initialOutputStates = std::move(initStates),
                     });
                 }
             }
@@ -261,6 +293,9 @@ namespace Bess::Core::ActionSystem {
                     }
                 }
             }
+
+            Canvas::ModulesV2::teardownModulesForDeletion(
+                *sess, ctx.sceneCtx.sceneId, toDelete, txnCtx);
 
             Canvas::ConnectionsV2::detachAndDestroyEntities(
                 sceneState, reg, toDelete, &txnCtx, &affectedParentNodes);
@@ -1016,6 +1051,25 @@ namespace Bess::Core::ActionSystem {
                     label.text = data->name;
                     ch.valPtr = &label;
                     txnCtx.submitChange(ch);
+                    if (reg.all_of<Canvas::ECS::Comps::Module>(ent)) {
+                        if (const auto *h = reg.try_get<
+                                Canvas::ECS::Comps::SimEngineHandle>(ent);
+                            h && h->simId != UUID::null) {
+                            if (const auto def =
+                                    sess->sim().getComponentDefinition(
+                                        h->simId)) {
+                                def->setName(label.text);
+                            }
+                        }
+                    }
+                    if (reg.all_of<Canvas::ECS::Comps::Port>(ent)) {
+                        Canvas::ModulesV2::syncOuterModulePortLabel(
+                            *sess,
+                            ctx.sceneCtx.sceneId,
+                            ent,
+                            label.text,
+                            &txnCtx);
+                    }
                     txnScope.commit();
                     return ActionResult::success(label.text);
                 },
@@ -1361,7 +1415,8 @@ namespace Bess::Core::ActionSystem {
             for (const entt::entity ent : view) {
                 if (!reg.any_of<Canvas::ECS::Comps::Port,
                                 Canvas::ECS::Comps::Connection,
-                                Canvas::ECS::Comps::ConnectionJoint>(ent)) {
+                                Canvas::ECS::Comps::ConnectionJoint,
+                                Canvas::ECS::Comps::ModuleBoundary>(ent)) {
                     return true;
                 }
             }
@@ -1511,6 +1566,207 @@ namespace Bess::Core::ActionSystem {
                 },
         };
         registerAction(std::move(duplicateAction));
+
+        ActionDesc createModuleAction{
+            .name = "scene.create_module",
+            .description = "Creates a new empty module in the active V2 scene",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    return ctx.sceneCtx.state != nullptr &&
+                           ctx.sceneCtx.sceneId != UUID::null &&
+                           ctx.resolveSession() != nullptr;
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    if (!ctx.sceneCtx.state ||
+                        ctx.sceneCtx.sceneId == UUID::null || !sess) {
+                        return ActionResult::failure(
+                            "No active scene or project session");
+                    }
+                    glm::vec3 pos{0.f, 0.f, 0.f};
+                    std::string name = "New Module";
+                    if (const auto *payload =
+                            ctx.getPayload<Actions::CreateModulePayload>()) {
+                        pos = payload->pos;
+                        if (!payload->name.empty()) {
+                            name = payload->name;
+                        }
+                    }
+                    const UUID modId = Canvas::ModulesV2::createEmptyModule(
+                        *sess, ctx.sceneCtx.sceneId, pos, name);
+                    if (modId == UUID::null) {
+                        return ActionResult::failure(
+                            "Failed to create empty module");
+                    }
+                    return ActionResult::success(modId);
+                },
+        };
+        registerAction(std::move(createModuleAction));
+
+        ActionDesc createModuleFromSelAction{
+            .name = "scene.create_module_from_selection",
+            .description =
+                "Wraps the selected entities and internal wires into a module",
+            .scope = ActionScope::scene,
+            .defaultTriggers =
+                {
+                    ActionTrigger::newTrigger()
+                        .withMetaKey(MetaKey::ctrl)
+                        .withKey(KeyCode::g)
+                        .withScope(ActionScope::scene),
+                },
+            .canExecuteCB = hasCopyableSelection,
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    if (!ctx.sceneCtx.state ||
+                        ctx.sceneCtx.sceneId == UUID::null || !sess) {
+                        return ActionResult::failure(
+                            "No active scene or project session");
+                    }
+                    std::string name = "New Module";
+                    if (const auto *payload = ctx.getPayload<
+                            Actions::CreateModuleFromSelectionPayload>();
+                        payload && !payload->name.empty()) {
+                        name = payload->name;
+                    }
+                    const UUID modId =
+                        Canvas::ModulesV2::createModuleFromSelection(
+                            *sess, ctx.sceneCtx.sceneId, name);
+                    if (modId == UUID::null) {
+                        return ActionResult::failure(
+                            "Could not wrap selection into a module");
+                    }
+                    return ActionResult::success(modId);
+                },
+        };
+        registerAction(std::move(createModuleFromSelAction));
+
+        ActionDesc enterModuleAction{
+            .name = "scene.enter_module",
+            .description = "Opens a Module entity's inner scene",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    const auto *payload =
+                        ctx.getPayload<Actions::EnterModulePayload>();
+                    auto sess = ctx.resolveSession();
+                    if (!payload || !ctx.sceneCtx.state || !sess ||
+                        payload->moduleEntityId == UUID::null) {
+                        return false;
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    const entt::entity ent =
+                        ctx.sceneCtx.state->findEntity(payload->moduleEntityId);
+                    if (ent == entt::null || !reg.valid(ent)) {
+                        return false;
+                    }
+                    const auto *mod = reg.try_get<Canvas::ECS::Comps::Module>(ent);
+                    return mod && mod->innerSceneId != UUID::null &&
+                           sess->scenesV2().getSceneWithId(mod->innerSceneId) !=
+                               nullptr;
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    const auto *payload =
+                        ctx.getPayload<Actions::EnterModulePayload>();
+                    auto sess = ctx.resolveSession();
+                    if (!payload || !ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for scene.enter_module");
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    const entt::entity ent =
+                        ctx.sceneCtx.state->findEntity(payload->moduleEntityId);
+                    if (ent == entt::null || !reg.valid(ent)) {
+                        return ActionResult::failure("Module entity not found");
+                    }
+                    const auto *mod = reg.try_get<Canvas::ECS::Comps::Module>(ent);
+                    if (!mod || mod->innerSceneId == UUID::null ||
+                        !sess->scenesV2().getSceneWithId(mod->innerSceneId)) {
+                        return ActionResult::failure("Module scene not found");
+                    }
+                    sess->scenesV2().setActiveSceneId(mod->innerSceneId);
+                    return ActionResult::success(mod->innerSceneId);
+                },
+        };
+        registerAction(std::move(enterModuleAction));
+
+        ActionDesc exitModuleAction{
+            .name = "scene.exit_module",
+            .description = "Returns to the parent scene of the active module",
+            .scope = ActionScope::scene,
+            .defaultTriggers =
+                {
+                    ActionTrigger::newTrigger()
+                        .withMetaKey(MetaKey::alt)
+                        .withKey(KeyCode::arrowUp)
+                        .withScope(ActionScope::scene),
+                },
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    auto sess = ctx.resolveSession();
+                    if (!sess) {
+                        return false;
+                    }
+                    const auto active = sess->scenesV2().getActiveScene();
+                    return active && !active->isRootScene() &&
+                           sess->scenesV2().getSceneWithId(
+                               active->getParentSceneId()) != nullptr;
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    if (!sess) {
+                        return ActionResult::failure("No active project session");
+                    }
+                    const auto active = sess->scenesV2().getActiveScene();
+                    if (!active || active->isRootScene()) {
+                        return ActionResult::failure("Already at root scene");
+                    }
+                    const UUID parentId = active->getParentSceneId();
+                    if (!sess->scenesV2().getSceneWithId(parentId)) {
+                        return ActionResult::failure("Parent scene not found");
+                    }
+                    sess->scenesV2().setActiveSceneId(parentId);
+                    return ActionResult::success(parentId);
+                },
+        };
+        registerAction(std::move(exitModuleAction));
+
+        ActionDesc openSceneAction{
+            .name = "scene.open_scene",
+            .description = "Activates a registered V2 scene by ID",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    const auto *payload =
+                        ctx.getPayload<Actions::OpenScenePayload>();
+                    auto sess = ctx.resolveSession();
+                    return payload && sess &&
+                           payload->sceneId != UUID::null &&
+                           sess->scenesV2().getSceneWithId(payload->sceneId) !=
+                               nullptr;
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    const auto *payload =
+                        ctx.getPayload<Actions::OpenScenePayload>();
+                    auto sess = ctx.resolveSession();
+                    if (!payload || !sess || payload->sceneId == UUID::null ||
+                        !sess->scenesV2().getSceneWithId(payload->sceneId)) {
+                        return ActionResult::failure("Target scene not found");
+                    }
+                    sess->scenesV2().setActiveSceneId(payload->sceneId);
+                    return ActionResult::success(payload->sceneId);
+                },
+        };
+        registerAction(std::move(openSceneAction));
 
         registerAction(Actions::AddCompAction());
     }
