@@ -6097,7 +6097,7 @@ TEST_F(SceneV2SimSyncTest,
     ASSERT_NE(branchWireId, UUID::null);
 
     // 1. Single-component marquee box selects that single node reliably.
-    const size_t hit1 = ViewportClient::selectEntitiesInWorldBox(
+    const size_t hit1 = ViewportClient::selectEntitiesInBox(
         state, {-40.f, -40.f}, {40.f, 40.f}, false);
     EXPECT_GE(hit1, 1u);
     EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(inpId)));
@@ -6105,7 +6105,7 @@ TEST_F(SceneV2SimSyncTest,
     EXPECT_FALSE(reg.all_of<ECS::Comps::Selected>(state.findEntity(farOutId)));
 
     // 2. Additive marquee box keeps prior selection and adds TextNode.
-    const size_t hitAdd = ViewportClient::selectEntitiesInWorldBox(
+    const size_t hitAdd = ViewportClient::selectEntitiesInBox(
         state, {-50.f, 170.f}, {50.f, 230.f}, true);
     EXPECT_EQ(hitAdd, 1u);
     EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(inpId)));
@@ -6116,7 +6116,7 @@ TEST_F(SceneV2SimSyncTest,
     // excluding farOutId.
     const glm::vec3 jointPos =
         ConnsV2::getJointWorldPos(state, reg, state.findEntity(jointId));
-    const size_t hitMid = ViewportClient::selectEntitiesInWorldBox(
+    const size_t hitMid = ViewportClient::selectEntitiesInBox(
         state,
         {jointPos.x - 15.f, jointPos.y - 15.f},
         {jointPos.x + 15.f, jointPos.y + 15.f},
@@ -6131,7 +6131,7 @@ TEST_F(SceneV2SimSyncTest,
         ECS::Comps::WireRouteMode::bezier;
     reg.get<ECS::Comps::ConnectionRouteCache>(state.findEntity(wireId)).valid =
         false;
-    ViewportClient::selectEntitiesInWorldBox(
+    ViewportClient::selectEntitiesInBox(
         state, {120.f, -80.f}, {180.f, 80.f}, false);
     EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(wireId)));
 
@@ -6153,13 +6153,103 @@ TEST_F(SceneV2SimSyncTest,
     grpTf.scale = {520.f, 220.f};
 
     // Strictly inside body (x in [-110..410], y in [-110..110], header [-110..-88]):
-    ViewportClient::selectEntitiesInWorldBox(
+    ViewportClient::selectEntitiesInBox(
         state, {-40.f, -40.f}, {40.f, 40.f}, false);
     EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(inpId)));
     EXPECT_FALSE(reg.all_of<ECS::Comps::Selected>(state.findEntity(groupId)));
 
     // Crossing the top header bar selects the GroupNode.
-    ViewportClient::selectEntitiesInWorldBox(
+    ViewportClient::selectEntitiesInBox(
         state, {100.f, -120.f}, {200.f, -95.f}, false);
     EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(groupId)));
+}
+
+TEST_F(SceneV2SimSyncTest,
+       PasteAndDuplicatePlaceSelectionRelativeToMousePosition) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+
+    Bess::Core::Canvas::SceneClipboardV2::instance().clear();
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto digInpDef = catalog.getComponentDefinition("Digital Input");
+    auto digOutDef = catalog.getComponentDefinition("Digital Output");
+    ASSERT_NE(digInpDef, nullptr);
+    ASSERT_NE(digOutDef, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    const UUID sceneId = scene->getSceneId();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(session, &state, sceneId);
+
+    const UUID compA =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = digInpDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID compB =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(100.f, 0.f, 0.f),
+                               .compDef = digOutDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(compA, UUID::null);
+    ASSERT_NE(compB, UUID::null);
+
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(compA));
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(compB));
+
+    // Copy both (center = (50, 0)), then paste at mouseWorldPos = (500, 300).
+    ASSERT_TRUE(actions.executeAction("scene.copy", execCtx).ok);
+    auto pasteCtx = execCtx;
+    pasteCtx.sceneCtx.mouseWorldPos = glm::vec2(500.f, 300.f);
+    const auto pasteRes = actions.executeAction("scene.paste", pasteCtx);
+    ASSERT_TRUE(pasteRes.ok);
+    const auto pastedIds = pasteRes.valueOr(std::vector<UUID>{});
+    ASSERT_EQ(pastedIds.size(), 2u);
+
+    std::vector<glm::vec2> pastedPositions;
+    for (const UUID &pid : pastedIds) {
+        const auto &tf = reg.get<ECS::Comps::Transform>(state.findEntity(pid));
+        pastedPositions.emplace_back(tf.position.x, tf.position.y);
+    }
+    std::ranges::sort(pastedPositions, [](const glm::vec2 &a, const glm::vec2 &b) {
+        return a.x < b.x;
+    });
+    EXPECT_NEAR(pastedPositions[0].x, 450.f, 0.01f);
+    EXPECT_NEAR(pastedPositions[0].y, 300.f, 0.01f);
+    EXPECT_NEAR(pastedPositions[1].x, 550.f, 0.01f);
+    EXPECT_NEAR(pastedPositions[1].y, 300.f, 0.01f);
+
+    // Duplicate the newly selected pasted pair at mouseWorldPos = (-200, 150).
+    auto dupCtx = execCtx;
+    dupCtx.sceneCtx.mouseWorldPos = glm::vec2(-200.f, 150.f);
+    const auto dupRes = actions.executeAction("scene.duplicate", dupCtx);
+    ASSERT_TRUE(dupRes.ok);
+    const auto dupIds = dupRes.valueOr(std::vector<UUID>{});
+    ASSERT_EQ(dupIds.size(), 2u);
+
+    std::vector<glm::vec2> dupPositions;
+    for (const UUID &did : dupIds) {
+        const auto &tf = reg.get<ECS::Comps::Transform>(state.findEntity(did));
+        dupPositions.emplace_back(tf.position.x, tf.position.y);
+    }
+    std::ranges::sort(dupPositions, [](const glm::vec2 &a, const glm::vec2 &b) {
+        return a.x < b.x;
+    });
+    EXPECT_NEAR(dupPositions[0].x, -250.f, 0.01f);
+    EXPECT_NEAR(dupPositions[0].y, 150.f, 0.01f);
+    EXPECT_NEAR(dupPositions[1].x, -150.f, 0.01f);
+    EXPECT_NEAR(dupPositions[1].y, 150.f, 0.01f);
 }

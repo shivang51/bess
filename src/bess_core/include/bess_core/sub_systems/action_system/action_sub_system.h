@@ -10,6 +10,7 @@
 #include <any>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -204,6 +205,7 @@ namespace Bess::Core::ActionSystem {
         struct SceneCtx {
             Canvas::ISceneState *state = nullptr;
             UUID sceneId = UUID::null;
+            std::optional<glm::vec2> mouseWorldPos;
         } sceneCtx;
 
         std::any payload;

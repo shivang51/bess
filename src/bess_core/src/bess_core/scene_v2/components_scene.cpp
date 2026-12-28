@@ -258,9 +258,9 @@ namespace Bess::Core::Canvas {
             }
         }
 
-        uint64_t hashImagePixels(uint32_t w,
-                                 uint32_t h,
-                                 const std::vector<uint8_t> &bytes) {
+        uint64_t computePixelHash(uint32_t w,
+                                  uint32_t h,
+                                  const std::vector<uint8_t> &bytes) {
             uint64_t hVal = 1469598103934665603ULL;
             auto mix = [&](uint64_t v) {
                 hVal ^= v;
@@ -424,7 +424,7 @@ namespace Bess::Core::Canvas {
                 auto &cache =
                     reg.get_or_emplace<ECS::Comps::ImageTextureCache>(entity);
                 const uint64_t h =
-                    hashImagePixels(img.width, img.height, px->rgba8);
+                    computePixelHash(img.width, img.height, px->rgba8);
                 if (!cache.texture || cache.uploadedWidth != img.width ||
                     cache.uploadedHeight != img.height ||
                     cache.uploadedByteCount != px->rgba8.size() ||

@@ -245,12 +245,19 @@ namespace Bess::Pages {
                             if (auto activeV2 =
                                     sess->scenesV2().getActiveScene();
                                 activeV2 && activeV2->getSceneState()) {
-                                actionSubSystem->executeAction(
-                                    sceneHash,
+                                auto sceneCtx =
                                     Core::ActionSystem::ActionExecCtx::forScene(
                                         sess,
                                         activeV2->getSceneState().get(),
-                                        activeV2->getSceneId()));
+                                        activeV2->getSceneId());
+                                if (activePanel && activePanel->getCamera()) {
+                                    sceneCtx.sceneCtx.mouseWorldPos =
+                                        activePanel->isFocused()
+                                            ? activePanel->getSceneMousePos()
+                                            : activePanel->getCamera()->getPos();
+                                }
+                                actionSubSystem->executeAction(
+                                    sceneHash, std::move(sceneCtx));
                             }
                         }
                     }

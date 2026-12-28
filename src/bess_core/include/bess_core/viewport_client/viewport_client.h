@@ -33,24 +33,24 @@ namespace Bess::Core {
 
         void update(TimeMs ts, const ViewportUpdateContext &ctx);
 
-        static size_t selectEntitiesInWorldBox(Canvas::ISceneState &sceneState,
-                                               const glm::vec2 &worldMin,
-                                               const glm::vec2 &worldMax,
-                                               bool additive);
+        static size_t selectEntitiesInBox(Canvas::ISceneState &sceneState,
+                                          const glm::vec2 &worldMin,
+                                          const glm::vec2 &worldMax,
+                                          bool additive);
 
       private:
         void updateHoverState(const ViewportUpdateContext &ctx);
 
-        void handelInput(const ViewportUpdateContext &ctx);
+        void handleInput(const ViewportUpdateContext &ctx);
 
-        void handelMouseMove(const ViewportUpdateContext &ctx);
-        void handelMouseWheel(const ViewportUpdateContext &ctx);
+        void handleMouseMove(const ViewportUpdateContext &ctx);
+        void handleMouseWheel(const ViewportUpdateContext &ctx);
 
-        void handelLeftMouseAction(const MouseButtonAction &action,
+        void handleLeftMouseAction(const MouseButtonAction &action,
                                    const ViewportUpdateContext &ctx);
-        void handelRightMouseAction(const MouseButtonAction &action,
+        void handleRightMouseAction(const MouseButtonAction &action,
                                     const ViewportUpdateContext &ctx);
-        void handelMiddleMouseAction(const MouseButtonAction &action);
+        void handleMiddleMouseAction(const MouseButtonAction &action);
 
         void updateConnectionPreview(const ViewportUpdateContext &ctx);
         void cancelConnectionPreview(const ViewportUpdateContext &ctx);
@@ -79,7 +79,7 @@ namespace Bess::Core {
             TxnContext txnCtx = {};
         };
 
-        struct SelBoxInteraction {
+        struct SelectionBoxInteraction {
             glm::vec2 startPos{0.f};
             glm::vec2 endPos{0.f};
             bool isAdditive = false;
@@ -98,7 +98,7 @@ namespace Bess::Core {
             glm::vec2 startScreenPos{0.f};
         };
 
-        struct WireSegDragInteraction {
+        struct WireSegmentDragInteraction {
             bool isPending = false;
             bool isActive = false;
             bool moved = false;
@@ -140,15 +140,15 @@ namespace Bess::Core {
 
         using ActiveInteraction = std::variant<IdleInteraction,
                                                EntityDragInteraction,
-                                               SelBoxInteraction,
+                                               SelectionBoxInteraction,
                                                ConnectWireInteraction,
                                                ProbeAttachInteraction,
-                                               WireSegDragInteraction,
+                                               WireSegmentDragInteraction,
                                                JointSlideInteraction,
                                                ImageResizeInteraction>;
 
-        void commitSelBoxSelection(const SelBoxInteraction &selBox,
-                                   const ViewportUpdateContext &ctx);
+        void finishBoxSelection(const SelectionBoxInteraction &selBox,
+                                const ViewportUpdateContext &ctx);
 
         ActiveInteraction m_interaction = IdleInteraction{};
 

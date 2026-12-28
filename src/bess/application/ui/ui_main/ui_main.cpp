@@ -467,10 +467,15 @@ namespace Bess::UI {
 
             Core::ActionSystem::ActionExecCtx projCtx;
             projCtx.projCtx.projSession = sessionPtr;
-            const auto sceneCtx = Core::ActionSystem::ActionExecCtx::forScene(
+            auto sceneCtx = Core::ActionSystem::ActionExecCtx::forScene(
                 sessionPtr,
                 v2State.get(),
                 activeV2 ? activeV2->getSceneId() : UUID::null);
+            if (auto targetPanel = getTargetSceneViewportPanel();
+                targetPanel && targetPanel->getCamera()) {
+                sceneCtx.sceneCtx.mouseWorldPos =
+                    targetPanel->getCamera()->getPos();
+            }
 
             const bool canUndoV2 =
                 actionSys && actionSys->canExecute("proj.undo", projCtx);

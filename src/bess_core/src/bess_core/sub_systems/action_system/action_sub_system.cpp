@@ -1643,9 +1643,11 @@ namespace Bess::Core::ActionSystem {
                     if (Canvas::SceneClipboardV2::instance().empty()) {
                         return ActionResult::failure("Clipboard is empty");
                     }
-                    std::optional<glm::vec2> targetPos;
+                    std::optional<glm::vec2> targetPos =
+                        ctx.sceneCtx.mouseWorldPos;
                     if (const auto *payload =
-                            ctx.getPayload<Actions::PasteEntitiesPayload>()) {
+                            ctx.getPayload<Actions::PasteEntitiesPayload>();
+                        payload && payload->targetPos.has_value()) {
                         targetPos = payload->targetPos;
                     }
                     auto pastedIds = Canvas::SceneClipboardV2::instance().paste(
@@ -1688,8 +1690,17 @@ namespace Bess::Core::ActionSystem {
                         0) {
                         return ActionResult::failure("No entities selected");
                     }
-                    auto pastedIds = localClip.paste(
-                        *sess, ctx.sceneCtx.sceneId, *ctx.sceneCtx.state);
+                    std::optional<glm::vec2> targetPos =
+                        ctx.sceneCtx.mouseWorldPos;
+                    if (const auto *payload =
+                            ctx.getPayload<Actions::PasteEntitiesPayload>();
+                        payload && payload->targetPos.has_value()) {
+                        targetPos = payload->targetPos;
+                    }
+                    auto pastedIds = localClip.paste(*sess,
+                                                     ctx.sceneCtx.sceneId,
+                                                     *ctx.sceneCtx.state,
+                                                     targetPos);
                     if (pastedIds.empty()) {
                         return ActionResult::failure(
                             "Could not duplicate selected entities");

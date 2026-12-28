@@ -306,8 +306,10 @@ namespace Bess::UI {
             }
 
             auto makeCtx = [&]() {
-                return Core::ActionSystem::ActionExecCtx::forScene(
+                auto execCtx = Core::ActionSystem::ActionExecCtx::forScene(
                     session, v2State, v2SceneId);
+                execCtx.sceneCtx.mouseWorldPos = popupWorldPos;
+                return execCtx;
             };
 
             if (ImGui::MenuItemEx("Add Component",
@@ -407,7 +409,7 @@ namespace Bess::UI {
                                   "Del",
                                   false,
                                   selItems != 0)) {
-                deleteSelComps();
+                deleteSelected();
             }
 
             if (ImGui::MenuItemEx("Delete Net",
@@ -416,7 +418,7 @@ namespace Bess::UI {
                                   false,
                                   selItems != 0)) {
                 selectNets();
-                deleteSelComps();
+                deleteSelected();
             }
 
             ImGui::EndPopup();
@@ -739,7 +741,7 @@ namespace Bess::UI {
         ImGui::PopStyleVar(3);
     }
 
-    void SceneViewportPanel::deleteSelComps() {
+    void SceneViewportPanel::deleteSelected() {
         auto &appCtx = GAppContext::getInstance();
         auto sess = appCtx.getSubSystem<ProjectSession>();
         if (m_attachedSceneV2 && m_attachedSceneV2->getSceneState()) {
@@ -973,7 +975,10 @@ namespace Bess::UI {
         }
     }
 
-    glm::vec2 SceneViewportPanel::getSceneMousePos() {
+    glm::vec2 SceneViewportPanel::getSceneMousePos() const {
+        if (!m_camera || !m_viewportCtx) {
+            return {0.f, 0.f};
+        }
         return m_camera->toWorldPos(m_viewportCtx->inputCtx.mousePos);
     }
 

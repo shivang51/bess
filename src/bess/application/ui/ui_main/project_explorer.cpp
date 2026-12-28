@@ -57,7 +57,7 @@ namespace Bess::UI {
             std::vector<UUID> memberIds;
         };
 
-        std::vector<UUID> takeDropIds() {
+        std::vector<UUID> acceptDroppedNodeIds() {
             std::vector<UUID> ids;
             if (ImGui::BeginDragDropTarget()) {
                 if (const ImGuiPayload *payload =
@@ -426,7 +426,7 @@ namespace Bess::UI {
             }
         }
 
-        auto sortRowPtrs = [](std::vector<const ExplorerRow *> &list) {
+        auto sortRows = [](std::vector<const ExplorerRow *> &list) {
             std::ranges::sort(
                 list, [](const ExplorerRow *a, const ExplorerRow *b) {
                     if (a->kind != b->kind) {
@@ -455,7 +455,7 @@ namespace Bess::UI {
                 ungroupedRows.push_back(&row);
             }
         }
-        sortRowPtrs(ungroupedRows);
+        sortRows(ungroupedRows);
 
         m_isMultiSelected = totalSelected > 1;
         const std::vector<UUID> prevDisplayedOrder = m_lastDisplayedOrder;
@@ -514,7 +514,7 @@ namespace Bess::UI {
             }
         };
 
-        auto renderLeafRow = [&](const ExplorerRow &row) {
+        auto drawItemRow = [&](const ExplorerRow &row) {
             displayedOrder.push_back(row.id);
             const int32_t currentIndex =
                 static_cast<int32_t>(displayedOrder.size() - 1);
@@ -601,7 +601,7 @@ namespace Bess::UI {
                         visibleMembers.push_back(&it->second);
                     }
                 }
-                sortRowPtrs(visibleMembers);
+                sortRows(visibleMembers);
 
                 if (!nameMatches && visibleMembers.empty()) {
                     continue;
@@ -640,7 +640,7 @@ namespace Bess::UI {
                     pendingRenames.emplace_back(grp.id, editableName);
                 }
 
-                if (auto dropped = takeDropIds(); !dropped.empty()) {
+                if (auto dropped = acceptDroppedNodeIds(); !dropped.empty()) {
                     pendingDrops.push_back(PendingGroupDrop{
                         .targetGroupId = grp.id,
                         .memberIds = std::move(dropped),
@@ -653,14 +653,14 @@ namespace Bess::UI {
 
                 if (isOpen) {
                     for (const ExplorerRow *member : visibleMembers) {
-                        renderLeafRow(*member);
+                        drawItemRow(*member);
                     }
                     ImGui::TreePop();
                 }
             }
 
             for (const ExplorerRow *row : ungroupedRows) {
-                renderLeafRow(*row);
+                drawItemRow(*row);
             }
 
             const ImGuiContext &g = *ImGui::GetCurrentContext();
@@ -696,7 +696,7 @@ namespace Bess::UI {
                         .toggle = false,
                     };
                 }
-                if (auto dropped = takeDropIds(); !dropped.empty()) {
+                if (auto dropped = acceptDroppedNodeIds(); !dropped.empty()) {
                     pendingDrops.push_back(PendingGroupDrop{
                         .targetGroupId = UUID::null,
                         .memberIds = std::move(dropped),

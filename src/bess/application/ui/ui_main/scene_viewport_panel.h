@@ -43,6 +43,7 @@ namespace Bess::UI {
         void focusCameraOnSelected();
 
         std::shared_ptr<Camera> getCamera() const;
+        glm::vec2 getSceneMousePos() const;
 
         MAKE_GETTER_SETTER_WC(std::shared_ptr<Canvas::Scene>,
                               AttachedScene,
@@ -83,7 +84,7 @@ namespace Bess::UI {
         void drawTopLeftControls();
         void drawBottomControls() const;
 
-        void deleteSelComps();
+        void deleteSelected();
         void selectNets();
 
       private:
@@ -114,8 +115,6 @@ namespace Bess::UI {
         void setEdgePanCursorHidden(bool hidden);
 
         void updateNets();
-
-        glm::vec2 getSceneMousePos();
 
         static constexpr ImGuiWindowFlags NO_MOVE_FLAGS =
             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
