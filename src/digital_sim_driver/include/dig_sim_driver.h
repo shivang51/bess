@@ -65,6 +65,10 @@ namespace Bess::SimEngine::Drivers::Digital {
 
         PortDescriptor getOutputPortDescriptor() const override;
 
+        bool keepsIOCountEqual() const override {
+            return m_keepIOCountEq;
+        }
+
       public:
         /**
          * This function will be called when resize of the slots group is

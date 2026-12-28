@@ -57,4 +57,12 @@ namespace Bess::Core::ActionSystem::Actions {
         bool clearExisting = true;
         bool toggle = false;
     };
+
+    struct BESS_API ResizePortSidePayload {
+        UUID entityId = UUID::null;
+        ::Bess::SimEngine::PortDirection direction =
+            ::Bess::SimEngine::PortDirection::input;
+        int delta = 0; // +1 to grow, -1 to shrink
+        bool allowDisconnect = false;
+    };
 } // namespace Bess::Core::ActionSystem::Actions

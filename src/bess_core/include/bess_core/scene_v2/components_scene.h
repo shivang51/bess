@@ -51,6 +51,11 @@ namespace Bess::Core::Canvas {
                        bool isConnected,
                        View2D &view);
 
+        void paintResizeSlot(PickingId pickingId,
+                             const glm::vec3 &pos,
+                             bool isHovered,
+                             View2D &view);
+
         void initNodeShader(
             const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer);
 

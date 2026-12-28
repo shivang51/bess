@@ -12,6 +12,7 @@
 #include "bess_core/scene_v2/entt_systems.h"
 #include "bess_core/scene_v2/node_ui_registry.h"
 #include "bess_core/scene_v2/scene_ui_system.h"
+#include "bess_core/scene_v2/slot_ops.h"
 #include "bess_core/style/bess_theme.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
@@ -2340,4 +2341,648 @@ TEST_F(SceneV2SimSyncTest, RenameSetTransformConnectionStyleAndSelectActions) {
                     .ok);
     EXPECT_FALSE(reg.all_of<ECS::Comps::Selected>(inEnt));
     EXPECT_FALSE(reg.all_of<ECS::Comps::Selected>(outEnt));
+}
+
+TEST_F(SceneV2SimSyncTest, ResizableSlotsConnectGrowAndUndoRedo) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace SlotsV2 = Bess::Core::Canvas::SlotsV2;
+    namespace ConnV2 = Bess::Core::Canvas::ConnectionsV2;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto txn = session->getSubSystem<Bess::ProjectTxV2>();
+    ASSERT_NE(txn, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+
+    ActionSys::ActionExecCtx baseCtx;
+    baseCtx.projCtx.projSession = session;
+    baseCtx.sceneCtx.state = &state;
+    baseCtx.sceneCtx.sceneId = scene->getSceneId();
+
+    auto inDef = makeDigitalDef("ResizableInput", 0, 1);
+    inDef->setBehaviorType(ComponentBehaviorType::input);
+    inDef->setOutputSlotsInfo({SlotsGroupType::output, true, 1, {}, {}});
+
+    auto gateDef = makeDigitalDef("ResizableAnd", 2, 1);
+    gateDef->setInputSlotsInfo({SlotsGroupType::input, true, 2, {}, {}});
+
+    const UUID inId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           baseCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = inDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID gateId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           baseCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(220.f, 0.f, 0.f),
+                               .compDef = gateDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(inId, UUID::null);
+    ASSERT_NE(gateId, UUID::null);
+
+    const entt::entity inEnt = state.findEntity(inId);
+    const entt::entity gateEnt = state.findEntity(gateId);
+    const UUID gateSimId = reg.get<ECS::Comps::SimEngineHandle>(gateEnt).simId;
+
+    auto countRealPorts = [&](entt::entity nodeEnt, PortDirection dir) {
+        size_t n = 0;
+        for (const UUID &cid : reg.get<ECS::Comps::Children>(nodeEnt).children) {
+            const entt::entity cEnt = state.findEntity(cid);
+            if (cEnt == entt::null || !reg.valid(cEnt)) {
+                continue;
+            }
+            const auto *p = reg.try_get<ECS::Comps::Port>(cEnt);
+            if (p && !p->isResizeTrigger && p->dir == dir && p->idx >= 0) {
+                ++n;
+            }
+        }
+        return n;
+    };
+
+    auto findTrigger = [&](entt::entity nodeEnt, PortDirection dir) -> UUID {
+        for (const UUID &cid : reg.get<ECS::Comps::Children>(nodeEnt).children) {
+            const entt::entity cEnt = state.findEntity(cid);
+            if (cEnt == entt::null || !reg.valid(cEnt)) {
+                continue;
+            }
+            const auto *p = reg.try_get<ECS::Comps::Port>(cEnt);
+            if (p && p->isResizeTrigger && p->dir == dir) {
+                return cid;
+            }
+        }
+        return UUID::null;
+    };
+
+    auto findRealPort = [&](entt::entity nodeEnt,
+                            PortDirection dir,
+                            int idx) -> UUID {
+        for (const UUID &cid : reg.get<ECS::Comps::Children>(nodeEnt).children) {
+            const entt::entity cEnt = state.findEntity(cid);
+            if (cEnt == entt::null || !reg.valid(cEnt)) {
+                continue;
+            }
+            const auto *p = reg.try_get<ECS::Comps::Port>(cEnt);
+            if (p && !p->isResizeTrigger && p->dir == dir && p->idx == idx) {
+                return cid;
+            }
+        }
+        return UUID::null;
+    };
+
+    const UUID outPort0 = findRealPort(inEnt, PortDirection::output, 0);
+    const UUID outTrigger = findTrigger(inEnt, PortDirection::output);
+    const UUID gateInTrigger = findTrigger(gateEnt, PortDirection::input);
+    ASSERT_NE(outPort0, UUID::null);
+    ASSERT_NE(outTrigger, UUID::null);
+    ASSERT_NE(gateInTrigger, UUID::null);
+    EXPECT_EQ(countRealPorts(gateEnt, PortDirection::input), 2u);
+
+    const float initialGateHeight =
+        reg.get<ECS::Comps::Transform>(gateEnt).scale.y;
+    const float initialTriggerY =
+        reg.get<ECS::Comps::Transform>(state.findEntity(gateInTrigger))
+            .position.y;
+
+    // Connecting to the input resize trigger grows the gate and connects in one
+    // atomic undo step.
+    const UUID wireId =
+        actions
+            .executeAction("scene.connect_ports",
+                           baseCtx,
+                           ConnV2::ConnectPortsUserData{
+                               .portAId = outPort0,
+                               .portBId = gateInTrigger,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(wireId, UUID::null);
+
+    const entt::entity wireEnt = state.findEntity(wireId);
+    ASSERT_TRUE(wireEnt != entt::null);
+    EXPECT_EQ(countRealPorts(gateEnt, PortDirection::input), 3u);
+    EXPECT_EQ(
+        session->sim().getComponentDefinition(gateSimId)
+            ->getInputPortDescriptor()
+            .portCount(),
+        3u);
+
+    const UUID newInPort2 = findRealPort(gateEnt, PortDirection::input, 2);
+    ASSERT_NE(newInPort2, UUID::null);
+    EXPECT_EQ(reg.get<ECS::Comps::Connection>(wireEnt).endPortId, newInPort2);
+    EXPECT_GT(reg.get<ECS::Comps::Transform>(gateEnt).scale.y,
+              initialGateHeight);
+    EXPECT_GT(reg.get<ECS::Comps::Transform>(state.findEntity(gateInTrigger))
+                  .position.y,
+              initialTriggerY);
+
+    // Undo restores 2 real inputs, removes the wire, and restores node height.
+    txn->undo();
+    EXPECT_TRUE(state.findEntity(wireId) == entt::null);
+    EXPECT_EQ(countRealPorts(gateEnt, PortDirection::input), 2u);
+    EXPECT_EQ(
+        session->sim().getComponentDefinition(gateSimId)
+            ->getInputPortDescriptor()
+            .portCount(),
+        2u);
+    EXPECT_NEAR(reg.get<ECS::Comps::Transform>(gateEnt).scale.y,
+                initialGateHeight,
+                0.01f);
+
+    // Redo restores the 3rd input and wire cleanly.
+    txn->redo();
+    EXPECT_TRUE(state.findEntity(wireId) != entt::null);
+    EXPECT_EQ(countRealPorts(gateEnt, PortDirection::input), 3u);
+    EXPECT_EQ(
+        session->sim().getComponentDefinition(gateSimId)
+            ->getInputPortDescriptor()
+            .portCount(),
+        3u);
+    EXPECT_EQ(reg.get<ECS::Comps::Connection>(state.findEntity(wireId)).endPortId,
+              newInPort2);
+}
+
+TEST_F(SceneV2SimSyncTest, ResizableSlotsAutoShrinkOnWireDeleteAndProbedGuard) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace ConnV2 = Bess::Core::Canvas::ConnectionsV2;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto txn = session->getSubSystem<Bess::ProjectTxV2>();
+    ASSERT_NE(txn, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+
+    ActionSys::ActionExecCtx baseCtx;
+    baseCtx.projCtx.projSession = session;
+    baseCtx.sceneCtx.state = &state;
+    baseCtx.sceneCtx.sceneId = scene->getSceneId();
+
+    auto inDef = makeDigitalDef("SrcIn", 0, 1);
+    inDef->setBehaviorType(ComponentBehaviorType::input);
+
+    auto gateDef = makeDigitalDef("ShrinkGate", 2, 1);
+    gateDef->setInputSlotsInfo({SlotsGroupType::input, true, 2, {}, {}});
+
+    const UUID inId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           baseCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = inDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID gateId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           baseCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(200.f, 0.f, 0.f),
+                               .compDef = gateDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(inId, UUID::null);
+    ASSERT_NE(gateId, UUID::null);
+
+    const entt::entity inEnt = state.findEntity(inId);
+    const entt::entity gateEnt = state.findEntity(gateId);
+    const UUID gateSimId = reg.get<ECS::Comps::SimEngineHandle>(gateEnt).simId;
+
+    auto findPort = [&](entt::entity nodeEnt,
+                        PortDirection dir,
+                        bool trigger,
+                        int idx) -> UUID {
+        for (const UUID &cid : reg.get<ECS::Comps::Children>(nodeEnt).children) {
+            const entt::entity cEnt = state.findEntity(cid);
+            if (cEnt == entt::null || !reg.valid(cEnt)) {
+                continue;
+            }
+            const auto *p = reg.try_get<ECS::Comps::Port>(cEnt);
+            if (p && p->dir == dir && p->isResizeTrigger == trigger &&
+                (trigger || p->idx == idx)) {
+                return cid;
+            }
+        }
+        return UUID::null;
+    };
+
+    const UUID out0 = findPort(inEnt, PortDirection::output, false, 0);
+    const UUID gateTrigger = findPort(gateEnt, PortDirection::input, true, -1);
+    ASSERT_NE(out0, UUID::null);
+    ASSERT_NE(gateTrigger, UUID::null);
+
+    // Probes must refuse attaching to a resize trigger.
+    const UUID probeId =
+        actions
+            .executeAction("scene.add_probe",
+                           baseCtx,
+                           Actions::AddProbePayload{
+                               .pos = glm::vec3(100.f, 80.f, 0.f),
+                               .name = "P1",
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(probeId, UUID::null);
+    EXPECT_FALSE(actions
+                     .executeAction("scene.attach_probe",
+                                    baseCtx,
+                                    Actions::AttachProbePayload{
+                                        .probeId = probeId,
+                                        .portId = gateTrigger,
+                                    })
+                     .ok);
+
+    // Grow gate from 2 -> 3 inputs by connecting a wire to the resize trigger.
+    const UUID wireId =
+        actions
+            .executeAction("scene.connect_ports",
+                           baseCtx,
+                           ConnV2::ConnectPortsUserData{
+                               .portAId = out0,
+                               .portBId = gateTrigger,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(wireId, UUID::null);
+    ASSERT_EQ(session->sim()
+                  .getComponentDefinition(gateSimId)
+                  ->getInputPortDescriptor()
+                  .portCount(),
+              3u);
+
+    const UUID inPort2 = findPort(gateEnt, PortDirection::input, false, 2);
+    ASSERT_NE(inPort2, UUID::null);
+
+    // Attaching a probe to trailing port 2 protects it from auto-shrinking.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.attach_probe",
+                                   baseCtx,
+                                   Actions::AttachProbePayload{
+                                       .probeId = probeId,
+                                       .portId = inPort2,
+                                   })
+                    .ok);
+
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(wireId));
+    ASSERT_TRUE(actions.executeAction("scene.del_sel", baseCtx).ok);
+    EXPECT_EQ(session->sim()
+                  .getComponentDefinition(gateSimId)
+                  ->getInputPortDescriptor()
+                  .portCount(),
+              3u);
+
+    // Undo wire deletion, detach probe, then delete wire -> auto-shrinks!
+    txn->undo();
+    ASSERT_TRUE(state.findEntity(wireId) != entt::null);
+    ASSERT_TRUE(actions
+                    .executeAction("scene.attach_probe",
+                                   baseCtx,
+                                   Actions::AttachProbePayload{
+                                       .probeId = probeId,
+                                       .portId = UUID::null,
+                                   })
+                    .ok);
+
+    // Keep port 1 connected so auto-shrink stops cleanly after port 2.
+    const UUID inPort1 = findPort(gateEnt, PortDirection::input, false, 1);
+    ASSERT_NE(inPort1, UUID::null);
+    const UUID wire1Id =
+        actions
+            .executeAction("scene.connect_ports",
+                           baseCtx,
+                           ConnV2::ConnectPortsUserData{
+                               .portAId = out0,
+                               .portBId = inPort1,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(wire1Id, UUID::null);
+
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(wireId));
+    ASSERT_TRUE(actions.executeAction("scene.del_sel", baseCtx).ok);
+    EXPECT_EQ(session->sim()
+                  .getComponentDefinition(gateSimId)
+                  ->getInputPortDescriptor()
+                  .portCount(),
+              2u);
+    EXPECT_TRUE(state.findEntity(inPort2) == entt::null);
+
+    // Undo restores both the shrunken port and its wire in one step.
+    txn->undo();
+    EXPECT_EQ(session->sim()
+                  .getComponentDefinition(gateSimId)
+                  ->getInputPortDescriptor()
+                  .portCount(),
+              3u);
+    EXPECT_TRUE(state.findEntity(inPort2) != entt::null);
+    EXPECT_TRUE(state.findEntity(wireId) != entt::null);
+}
+
+TEST_F(SceneV2SimSyncTest, ResizableSlotsPairedIOAndActionResizeWithUISync) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace SlotsV2 = Bess::Core::Canvas::SlotsV2;
+    namespace ConnV2 = Bess::Core::Canvas::ConnectionsV2;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto *uiSys = scene->getUISystem();
+    auto txn = session->getSubSystem<Bess::ProjectTxV2>();
+    ASSERT_NE(uiSys, nullptr);
+    ASSERT_NE(txn, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+
+    ActionSys::ActionExecCtx baseCtx;
+    baseCtx.projCtx.projSession = session;
+    baseCtx.sceneCtx.state = &state;
+    baseCtx.sceneCtx.sceneId = scene->getSceneId();
+
+    // 1. Digital Input UI rebuilds automatically when resized and undone.
+    auto digInDef = makeDigitalDef("ResizeUIInput", 0, 1);
+    digInDef->setBehaviorType(ComponentBehaviorType::input);
+    digInDef->setOutputSlotsInfo({SlotsGroupType::output, true, 1, {}, {}});
+
+    const UUID digInId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           baseCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = digInDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(digInId, UUID::null);
+    const entt::entity digInEnt = state.findEntity(digInId);
+
+    uiSys->syncEntities(state, scene->getSceneId(), 1);
+    ASSERT_TRUE(reg.all_of<ECS::Comps::EntityUI>(digInEnt));
+    auto countUIRows = [&](entt::entity ent) -> size_t {
+        const auto &ui = reg.get<ECS::Comps::EntityUI>(ent);
+        auto *root = uiSys->getUIHostState().getComponentByUuid(ui.rootWidgetId);
+        return root ? root->getChildComponents().size() : 0u;
+    };
+    EXPECT_EQ(countUIRows(digInEnt), 1u);
+
+    ASSERT_TRUE(actions
+                    .executeAction("scene.resize_port_side",
+                                   baseCtx,
+                                   Actions::ResizePortSidePayload{
+                                       .entityId = digInId,
+                                       .direction = PortDirection::output,
+                                       .delta = 1,
+                                   })
+                    .ok);
+    uiSys->syncEntities(state, scene->getSceneId(), 2);
+    EXPECT_EQ(countUIRows(digInEnt), 2u);
+
+    txn->undo();
+    uiSys->syncEntities(state, scene->getSceneId(), 3);
+    EXPECT_EQ(countUIRows(digInEnt), 1u);
+
+    // 2. Paired IO (keepIOCountEq) grows and shrinks both sides together,
+    // including cascade wire deletion with allowDisconnect = true + undo.
+    auto pairedDef = makeDigitalDef("PairedBus", 1, 1);
+    pairedDef->setInputSlotsInfo({SlotsGroupType::input, true, 1, {}, {}});
+    pairedDef->setOutputSlotsInfo({SlotsGroupType::output, true, 1, {}, {}});
+    pairedDef->setKeepIOCountEq(true);
+
+    const UUID pairedId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           baseCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(200.f, 0.f, 0.f),
+                               .compDef = pairedDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(pairedId, UUID::null);
+    const entt::entity pairedEnt = state.findEntity(pairedId);
+    const UUID pairedSimId =
+        reg.get<ECS::Comps::SimEngineHandle>(pairedEnt).simId;
+
+    ASSERT_TRUE(actions
+                    .executeAction("scene.resize_port_side",
+                                   baseCtx,
+                                   Actions::ResizePortSidePayload{
+                                       .entityId = pairedId,
+                                       .direction = PortDirection::input,
+                                       .delta = 1,
+                                   })
+                    .ok);
+    const auto livePairedDef = session->sim().getComponentDefinition(pairedSimId);
+    ASSERT_NE(livePairedDef, nullptr);
+    EXPECT_EQ(livePairedDef->getInputPortDescriptor().portCount(), 2u);
+    EXPECT_EQ(livePairedDef->getOutputPortDescriptor().portCount(), 2u);
+
+    // Connect Digital Input out 0 to PairedBus input 1, then shrink with
+    // allowDisconnect = true.
+    UUID digOut0 = UUID::null;
+    for (const UUID &cid : reg.get<ECS::Comps::Children>(digInEnt).children) {
+        const entt::entity cEnt = state.findEntity(cid);
+        const auto *p = reg.try_get<ECS::Comps::Port>(cEnt);
+        if (p && !p->isResizeTrigger && p->idx == 0) {
+            digOut0 = cid;
+            break;
+        }
+    }
+    UUID pairedIn1 = UUID::null;
+    for (const UUID &cid : reg.get<ECS::Comps::Children>(pairedEnt).children) {
+        const entt::entity cEnt = state.findEntity(cid);
+        const auto *p = reg.try_get<ECS::Comps::Port>(cEnt);
+        if (p && !p->isResizeTrigger && p->dir == PortDirection::input &&
+            p->idx == 1) {
+            pairedIn1 = cid;
+            break;
+        }
+    }
+    ASSERT_NE(digOut0, UUID::null);
+    ASSERT_NE(pairedIn1, UUID::null);
+
+    const UUID wireId =
+        actions
+            .executeAction("scene.connect_ports",
+                           baseCtx,
+                           ConnV2::ConnectPortsUserData{
+                               .portAId = digOut0,
+                               .portBId = pairedIn1,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(wireId, UUID::null);
+
+    // Without allowDisconnect, shrinking a connected pin is rejected.
+    EXPECT_FALSE(actions
+                     .executeAction("scene.resize_port_side",
+                                    baseCtx,
+                                    Actions::ResizePortSidePayload{
+                                        .entityId = pairedId,
+                                        .direction = PortDirection::input,
+                                        .delta = -1,
+                                        .allowDisconnect = false,
+                                    })
+                     .ok);
+
+    // With allowDisconnect = true, both paired pins and the wire are removed.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.resize_port_side",
+                                   baseCtx,
+                                   Actions::ResizePortSidePayload{
+                                       .entityId = pairedId,
+                                       .direction = PortDirection::input,
+                                       .delta = -1,
+                                       .allowDisconnect = true,
+                                   })
+                    .ok);
+    EXPECT_EQ(livePairedDef->getInputPortDescriptor().portCount(), 1u);
+    EXPECT_EQ(livePairedDef->getOutputPortDescriptor().portCount(), 1u);
+    EXPECT_TRUE(state.findEntity(wireId) == entt::null);
+
+    // Undo restores both paired pins and the connected wire.
+    txn->undo();
+    EXPECT_EQ(livePairedDef->getInputPortDescriptor().portCount(), 2u);
+    EXPECT_EQ(livePairedDef->getOutputPortDescriptor().portCount(), 2u);
+    EXPECT_TRUE(state.findEntity(wireId) != entt::null);
+    EXPECT_TRUE(state.findEntity(pairedIn1) != entt::null);
+
+    // 3. Hard security cap prevents growing beyond kMaxResizablePorts.
+    auto cappedDef = makeDigitalDef("CappedGate", SlotsV2::kMaxResizablePorts, 1);
+    cappedDef->setInputSlotsInfo(
+        {SlotsGroupType::input, true, SlotsV2::kMaxResizablePorts, {}, {}});
+    EXPECT_FALSE(SlotsV2::canGrowSide(*cappedDef, PortDirection::input));
+}
+
+TEST_F(SceneV2SimSyncTest,
+       HoverAnimationNeverCorruptsResizedGateScaleAndPortsStayInside) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace SlotsV2 = Bess::Core::Canvas::SlotsV2;
+
+    auto &app = Bess::GAppContext::getInstance();
+    const bool addedAnimator = !app.hasSubSystem<Bess::Core::Animator>();
+    auto animator = addedAnimator ? app.addSubSystem<Bess::Core::Animator>()
+                                  : app.getSubSystem<Bess::Core::Animator>();
+    ASSERT_NE(animator, nullptr);
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+
+    ECS::Systems::AnimationSystem animSystem;
+    animSystem.attachToScene(scene);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+
+    ActionSys::ActionExecCtx baseCtx;
+    baseCtx.projCtx.projSession = session;
+    baseCtx.sceneCtx.state = &state;
+    baseCtx.sceneCtx.sceneId = scene->getSceneId();
+
+    auto gateDef = makeDigitalDef("HoverResizeGate", 2, 1);
+    gateDef->setInputSlotsInfo({SlotsGroupType::input, true, 2, {}, {}});
+
+    const UUID gateId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           baseCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(100.f, 50.f, 0.f),
+                               .compDef = gateDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(gateId, UUID::null);
+    const entt::entity gateEnt = state.findEntity(gateId);
+    ASSERT_TRUE(gateEnt != entt::null);
+
+    const auto initialTf = reg.get<ECS::Comps::Transform>(gateEnt);
+    const float initialTopY = initialTf.position.y - (initialTf.scale.y * 0.5f);
+
+    // Hover enter animates VisualEffect::scaleOffset without touching Transform.
+    reg.emplace<ECS::Comps::EntityHovered>(gateEnt, scene->getSceneId(), 0u);
+    animator->onUpdate(Bess::TimeMs(250));
+    EXPECT_EQ(reg.get<ECS::Comps::Transform>(gateEnt).scale, initialTf.scale);
+    ASSERT_TRUE(reg.all_of<ECS::Comps::VisualEffect>(gateEnt));
+    EXPECT_NEAR(reg.get<ECS::Comps::VisualEffect>(gateEnt).scaleOffset.x,
+                6.f,
+                0.01f);
+    EXPECT_NEAR(reg.get<ECS::Comps::VisualEffect>(gateEnt).scaleOffset.y,
+                6.f,
+                0.01f);
+
+    // Start hover leave, tick partially, then grow gate 2 -> 4 inputs mid-flight.
+    reg.remove<ECS::Comps::EntityHovered>(gateEnt);
+    animator->onUpdate(Bess::TimeMs(50));
+
+    ASSERT_TRUE(actions
+                    .executeAction("scene.resize_port_side",
+                                   baseCtx,
+                                   Actions::ResizePortSidePayload{
+                                       .entityId = gateId,
+                                       .direction = PortDirection::input,
+                                       .delta = 1,
+                                   })
+                    .ok);
+    ASSERT_TRUE(actions
+                    .executeAction("scene.resize_port_side",
+                                   baseCtx,
+                                   Actions::ResizePortSidePayload{
+                                       .entityId = gateId,
+                                       .direction = PortDirection::input,
+                                       .delta = 1,
+                                   })
+                    .ok);
+
+    // Finish hover leave and cycle hover enter/leave again.
+    animator->onUpdate(Bess::TimeMs(300));
+    reg.emplace<ECS::Comps::EntityHovered>(gateEnt, scene->getSceneId(), 0u);
+    animator->onUpdate(Bess::TimeMs(300));
+    reg.remove<ECS::Comps::EntityHovered>(gateEnt);
+    animator->onUpdate(Bess::TimeMs(300));
+
+    const auto &grownTf = reg.get<ECS::Comps::Transform>(gateEnt);
+    const float expectedHeight = SlotsV2::computeNodeHeightForRows(5);
+    EXPECT_NEAR(grownTf.scale.y, expectedHeight, 0.01f);
+    EXPECT_NEAR(grownTf.position.y - (grownTf.scale.y * 0.5f),
+                initialTopY,
+                0.01f);
+    EXPECT_NEAR(reg.get<ECS::Comps::VisualEffect>(gateEnt).scaleOffset.x,
+                0.f,
+                0.01f);
+    EXPECT_NEAR(reg.get<ECS::Comps::VisualEffect>(gateEnt).scaleOffset.y,
+                0.f,
+                0.01f);
+
+    // Every child port and resize trigger must sit strictly inside the node body.
+    const auto &styles = Bess::Canvas::Styles::componentStyles;
+    const float bodyTopLocal = (-grownTf.scale.y * 0.5f) + styles.headerHeight;
+    const float bodyBottomLocal = grownTf.scale.y * 0.5f;
+    for (const UUID &cid : reg.get<ECS::Comps::Children>(gateEnt).children) {
+        const entt::entity cEnt = state.findEntity(cid);
+        ASSERT_TRUE(cEnt != entt::null && reg.valid(cEnt));
+        const auto &cTf = reg.get<ECS::Comps::Transform>(cEnt);
+        EXPECT_GE(cTf.position.y - styles.slotRadius, bodyTopLocal);
+        EXPECT_LE(cTf.position.y + styles.slotRadius, bodyBottomLocal);
+    }
+
+    // Deleting the gate cleans up its animator clips safely.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(gateEnt);
+    ASSERT_TRUE(actions.executeAction("scene.del_sel", baseCtx).ok);
+    animator->onUpdate(Bess::TimeMs(50));
+
+    animSystem.detachFromScene(scene);
+    if (addedAnimator) {
+        animator->onDestroy();
+        app.removeSubSystem<Bess::Core::Animator>();
+    }
 }

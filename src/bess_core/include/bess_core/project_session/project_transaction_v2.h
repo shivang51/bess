@@ -95,6 +95,8 @@ namespace Bess {
         none = 0,
         addComp,
         removeComp,
+        addPort,
+        removePort,
         connectPorts,
         deleteConnection,
     };
@@ -103,6 +105,7 @@ namespace Bess {
         SimOpType type = SimOpType::none;
         UUID compId = UUID::null;
         std::shared_ptr<SimEngine::Drivers::CompDef> def = nullptr;
+        SimEngine::PortRef port = {};
         SimEngine::PortRef src = {};
         SimEngine::PortRef dst = {};
     };

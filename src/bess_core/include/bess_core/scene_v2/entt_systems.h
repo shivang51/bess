@@ -35,44 +35,47 @@ namespace Bess::Core::Canvas::ECS::Systems {
         void onHoverEnter(entt::registry &reg, entt::entity entity) {
             auto *anim = reg.try_get<ECS::Comps::Animations>(entity);
 
-            if (!anim && m_sceneState &&
+            if (!anim && !m_sceneState.expired() &&
                 reg.all_of<ECS::Comps::SimEngineHandle,
                            ECS::Comps::Transform,
                            ECS::Comps::Id>(entity)) {
+                auto &appCtx = GAppContext::getInstance();
                 const auto animator =
-                    GAppContext::getInstance().getSubSystem<Core::Animator>();
+                    appCtx.hasSubSystem<Core::Animator>()
+                        ? appCtx.getSubSystem<Core::Animator>()
+                        : nullptr;
                 if (animator) {
                     const UUID entId = reg.get<ECS::Comps::Id>(entity).id;
-                    const glm::vec2 baseScale =
-                        reg.get<ECS::Comps::Transform>(entity).scale;
-                    ISceneState *sceneState = m_sceneState;
-                    auto resolveScale = [sceneState, entId]() -> glm::vec2 * {
-                        if (!sceneState) {
+                    std::weak_ptr<ISceneState> weakState = m_sceneState;
+                    auto resolveScaleOffset =
+                        [weakState, entId]() -> glm::vec2 * {
+                        auto state = weakState.lock();
+                        if (!state) {
                             return nullptr;
                         }
-                        const entt::entity ent = sceneState->findEntity(entId);
-                        auto &r = sceneState->getRegistry();
+                        const entt::entity ent = state->findEntity(entId);
+                        auto &r = state->getRegistry();
                         if (ent == entt::null || !r.valid(ent)) {
                             return nullptr;
                         }
-                        auto *tf = r.try_get<ECS::Comps::Transform>(ent);
-                        return tf ? &tf->scale : nullptr;
+                        auto &fx = r.get_or_emplace<ECS::Comps::VisualEffect>(ent);
+                        return &fx.scaleOffset;
                     };
 
                     anim = &reg.emplace<ECS::Comps::Animations>(entity);
                     anim->animations[m_sceneId]["OnHoverEnter"].emplace_back(
                         animator->addVec(Core::AnimDesc<glm::vec2>{
-                            .valPtr = resolveScale,
-                            .start = baseScale,
-                            .end = baseScale + glm::vec2(8.f),
+                            .valPtr = resolveScaleOffset,
+                            .start = glm::vec2(0.f),
+                            .end = glm::vec2(6.f),
                             .duration = TimeMs(200),
                             .startFromCurrent = true,
                         }));
                     anim->animations[m_sceneId]["OnHoverLeave"].emplace_back(
                         animator->addVec(Core::AnimDesc<glm::vec2>{
-                            .valPtr = resolveScale,
-                            .start = baseScale + glm::vec2(8.f),
-                            .end = baseScale,
+                            .valPtr = resolveScaleOffset,
+                            .start = glm::vec2(6.f),
+                            .end = glm::vec2(0.f),
                             .duration = TimeMs(200),
                             .startFromCurrent = true,
                         }));
@@ -85,10 +88,32 @@ namespace Bess::Core::Canvas::ECS::Systems {
         }
 
         void onHoverLeave(entt::registry &reg, entt::entity entity) {
-            auto anim = reg.try_get<ECS::Comps::Animations>(entity);
+            auto *anim = reg.try_get<ECS::Comps::Animations>(entity);
 
             if (anim) {
                 anim->playAndStopOthers(m_sceneId, "OnHoverLeave");
+            }
+        }
+
+        void onAnimationsDestroy(entt::registry &reg, entt::entity entity) {
+            auto *anim = reg.try_get<ECS::Comps::Animations>(entity);
+            if (!anim) {
+                return;
+            }
+            auto &appCtx = GAppContext::getInstance();
+            const auto animator = appCtx.hasSubSystem<Core::Animator>()
+                                      ? appCtx.getSubSystem<Core::Animator>()
+                                      : nullptr;
+            for (auto &[_, sceneAnims] : anim->animations) {
+                for (auto &[__, clips] : sceneAnims) {
+                    for (auto &clip : clips) {
+                        if (animator) {
+                            animator->remove(clip);
+                        } else if (clip) {
+                            clip->stop();
+                        }
+                    }
+                }
             }
         }
 
@@ -101,7 +126,7 @@ namespace Bess::Core::Canvas::ECS::Systems {
                 return;
             }
 
-            m_sceneState = sceneState.get();
+            m_sceneState = sceneState;
             auto &reg = sceneState->getRegistry();
 
             reg.on_construct<Canvas::ECS::Comps::EntityHovered>()
@@ -109,6 +134,9 @@ namespace Bess::Core::Canvas::ECS::Systems {
 
             reg.on_destroy<Canvas::ECS::Comps::EntityHovered>()
                 .connect<&AnimationSystem::onHoverLeave>(this);
+
+            reg.on_destroy<Canvas::ECS::Comps::Animations>()
+                .connect<&AnimationSystem::onAnimationsDestroy>(this);
         }
 
         void
@@ -127,12 +155,15 @@ namespace Bess::Core::Canvas::ECS::Systems {
 
             reg.on_destroy<Canvas::ECS::Comps::EntityHovered>()
                 .disconnect<&AnimationSystem::onHoverLeave>(this);
-            m_sceneState = nullptr;
+
+            reg.on_destroy<Canvas::ECS::Comps::Animations>()
+                .disconnect<&AnimationSystem::onAnimationsDestroy>(this);
+            m_sceneState.reset();
         }
 
       private:
         UUID m_sceneId;
-        ISceneState *m_sceneState = nullptr;
+        std::weak_ptr<ISceneState> m_sceneState;
     };
 
     struct BESS_API PortCountChangeEvent {

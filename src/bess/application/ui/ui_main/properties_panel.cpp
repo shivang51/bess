@@ -3,6 +3,7 @@
 #include "bess_core/project_session/project_session.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/scene_driver.h"
+#include "bess_core/scene_v2/slot_ops.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/helpers.h"
@@ -76,7 +77,8 @@ namespace Bess::UI {
                     continue;
                 }
                 const auto *port = reg.try_get<ECS::Comps::Port>(cEnt);
-                if (port && port->dir == dir && port->idx >= 0) {
+                if (port && !port->isResizeTrigger && port->dir == dir &&
+                    port->idx >= 0) {
                     indexed.emplace_back(port->idx, cEnt);
                 }
             }
@@ -264,6 +266,73 @@ namespace Bess::UI {
                 *sceneState, reg, ent, SimEngine::PortDirection::input);
             const auto outputPorts = collectOrderedPorts(
                 *sceneState, reg, ent, SimEngine::PortDirection::output);
+
+            const auto liveDef =
+                handle->simId != UUID::null
+                    ? session->sim().getComponentDefinition(handle->simId)
+                    : handle->def;
+            const auto &effectiveDef = liveDef ? liveDef : handle->def;
+            const auto inDesc = effectiveDef->getInputPortDescriptor();
+            const auto outDesc = effectiveDef->getOutputPortDescriptor();
+            if ((inDesc.isResizeable || outDesc.isResizeable) && actionSys) {
+                ImGui::Separator();
+                ImGui::TextDisabled("Pin Counts");
+
+                auto drawResizeRow = [&](const char *rowLabel,
+                                         SimEngine::PortDirection dir,
+                                         size_t count) {
+                    ImGui::PushID(static_cast<int>(dir));
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::Text("%s: %zu", rowLabel, count);
+                    ImGui::SameLine();
+
+                    const bool canShrink = count > 1 &&
+                                           Core::Canvas::SlotsV2::canShrinkSide(
+                                               *sceneState, reg, ent, dir, true, 1);
+                    const bool canGrow =
+                        Core::Canvas::SlotsV2::canGrowSide(*effectiveDef, dir);
+
+                    ImGui::BeginDisabled(!canShrink);
+                    if (ImGui::SmallButton("-")) {
+                        actionSys->executeAction(
+                            "scene.resize_port_side",
+                            makeExecCtx(session, sceneState.get(), sceneId),
+                            Actions::ResizePortSidePayload{
+                                .entityId = primaryId,
+                                .direction = dir,
+                                .delta = -1,
+                                .allowDisconnect = true,
+                            });
+                    }
+                    ImGui::EndDisabled();
+
+                    ImGui::SameLine();
+
+                    ImGui::BeginDisabled(!canGrow);
+                    if (ImGui::SmallButton("+")) {
+                        actionSys->executeAction(
+                            "scene.resize_port_side",
+                            makeExecCtx(session, sceneState.get(), sceneId),
+                            Actions::ResizePortSidePayload{
+                                .entityId = primaryId,
+                                .direction = dir,
+                                .delta = 1,
+                            });
+                    }
+                    ImGui::EndDisabled();
+                    ImGui::PopID();
+                };
+
+                if (inDesc.isResizeable) {
+                    drawResizeRow(
+                        "Inputs", SimEngine::PortDirection::input, inDesc.portCount());
+                }
+                if (outDesc.isResizeable) {
+                    drawResizeRow("Outputs",
+                                  SimEngine::PortDirection::output,
+                                  outDesc.portCount());
+                }
+            }
 
             if (handle->def->getBehaviorType() ==
                     SimEngine::ComponentBehaviorType::input &&

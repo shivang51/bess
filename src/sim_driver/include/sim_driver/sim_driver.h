@@ -52,6 +52,10 @@ namespace Bess::SimEngine::Drivers {
 
         virtual PortDescriptor getOutputPortDescriptor() const;
 
+        virtual bool keepsIOCountEqual() const {
+            return false;
+        }
+
       protected:
         std::string m_name;
         std::string m_groupName;

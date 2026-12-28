@@ -4,6 +4,7 @@
 
 #include "common/sub_system.h"
 #include "common/types.h"
+#include <algorithm>
 #include <functional>
 
 #include "common/bess_assert.h"
@@ -262,6 +263,13 @@ namespace Bess::Core {
 
         void add(const std::shared_ptr<AnimationBase> &anim) {
             m_animations.push_back(anim);
+        }
+
+        void remove(const std::shared_ptr<AnimationBase> &anim) {
+            if (anim) {
+                anim->stop();
+            }
+            std::erase(m_animations, anim);
         }
 
         template <typename T>

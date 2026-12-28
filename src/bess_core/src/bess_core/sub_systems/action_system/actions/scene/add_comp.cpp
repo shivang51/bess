@@ -7,6 +7,7 @@
 #include "bess_core/scene/scene_state/components/styles/comp_style.h"
 #include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
 #include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/scene_v2/slot_ops.h"
 #include "common/bess_uuid.h"
 #include "common/logger.h"
 #include "ext/vector_float2.hpp"
@@ -113,20 +114,23 @@ namespace Bess::Core::ActionSystem::Actions {
             compTransform.scale = glm::vec2(100.f, 80.f);
             compTransform.position = pos;
 
-            const auto &inpSlots = compDef->getInputPortDescriptor();
-            const auto &outSlots = compDef->getOutputPortDescriptor();
+            const auto liveDef =
+                simEngineId != UUID::null
+                    ? sess->sim().getComponentDefinition(simEngineId)
+                    : nullptr;
+            const auto &effectiveDef = liveDef ? liveDef : compDef;
 
-            const auto maxSlots = std::max(inpSlots.count, outSlots.count);
-            const auto nodeHeight =
-                ((float)maxSlots *
-                 ::Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE) +
-                ::Bess::Canvas::Styles::componentStyles.headerHeight +
-                (::Bess::Canvas::Styles::componentStyles.paddingY * 2.f);
+            const auto &inpSlots = effectiveDef->getInputPortDescriptor();
+            const auto &outSlots = effectiveDef->getOutputPortDescriptor();
 
-            compTransform.scale.y = nodeHeight;
+            const size_t maxVisualRows = std::max(
+                Canvas::SlotsV2::countVisualRows(inpSlots),
+                Canvas::SlotsV2::countVisualRows(outSlots));
+            compTransform.scale.y =
+                Canvas::SlotsV2::computeNodeHeightForRows(maxVisualRows);
 
-            auto &label =
-                reg.emplace<Canvas::ECS::Comps::Label>(ent, compDef->getName());
+            auto &label = reg.emplace<Canvas::ECS::Comps::Label>(
+                ent, effectiveDef->getName());
             initAddCompChange<Canvas::ECS::Comps::Label>(
                 changes, txnCtx, ent1.id, ent);
 
@@ -136,7 +140,7 @@ namespace Bess::Core::ActionSystem::Actions {
                 changes, txnCtx, ent1.id, ent);
 
             simHwd.simId = simEngineId;
-            simHwd.def = compDef;
+            simHwd.def = effectiveDef;
 
             const auto &compStyles = ::Bess::Canvas::Styles::componentStyles;
             const float startY =
@@ -147,23 +151,15 @@ namespace Bess::Core::ActionSystem::Actions {
                 (compTransform.scale.x / 2.f) -
                 (compStyles.paddingX + compStyles.slotRadius);
 
-            const auto getPortLabel =
-                [](const Bess::SimEngine::PortDescriptor &desc,
-                   int idx) -> std::string {
-                if (desc.names.size() > idx)
-                    return desc.names.at(idx);
-
-                return "";
-            };
-
-            for (int idx = 0; idx < inpSlots.count; idx++) {
+            const size_t inpCount = inpSlots.portCount();
+            for (size_t idx = 0; idx < inpCount; idx++) {
                 ent = reg.create();
                 const auto &idEnt = reg.emplace<Canvas::ECS::Comps::Id>(ent);
                 initAddCompChange<Canvas::ECS::Comps::Id>(
                     changes, txnCtx, idEnt.id, ent);
 
                 reg.emplace<Canvas::ECS::Comps::Label>(
-                    ent, getPortLabel(inpSlots, idx));
+                    ent, inpSlots.nameAt(idx));
                 initAddCompChange<Canvas::ECS::Comps::Label>(
                     changes, txnCtx, idEnt.id, ent);
 
@@ -174,7 +170,7 @@ namespace Bess::Core::ActionSystem::Actions {
                         -startXOffset,
                         startY +
                             (::Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE *
-                             (float)idx),
+                             static_cast<float>(idx)),
                         0.001f));
                 initAddCompChange<Canvas::ECS::Comps::Transform>(
                     changes, txnCtx, idEnt.id, ent);
@@ -187,9 +183,10 @@ namespace Bess::Core::ActionSystem::Actions {
                 reg.emplace<Canvas::ECS::Comps::Port>(
                     ent,
                     Bess::SimEngine::PortDirection::input,
-                    inpSlots.signalKind,
+                    inpSlots.signalKindAt(idx),
                     simEngineId,
-                    idx);
+                    static_cast<int>(idx),
+                    false);
                 initAddCompChange<Canvas::ECS::Comps::Port>(
                     changes, txnCtx, idEnt.id, ent);
 
@@ -200,14 +197,57 @@ namespace Bess::Core::ActionSystem::Actions {
                 children.insert(idEnt.id);
             }
 
-            for (int idx = 0; idx < outSlots.count; idx++) {
+            if (inpSlots.isResizeable &&
+                inpSlots.resizePortSpec().signalKind !=
+                    Bess::SimEngine::SignalKind::none) {
+                ent = reg.create();
+                const auto &idEnt = reg.emplace<Canvas::ECS::Comps::Id>(ent);
+                initAddCompChange<Canvas::ECS::Comps::Id>(
+                    changes, txnCtx, idEnt.id, ent);
+
+                reg.emplace<Canvas::ECS::Comps::Label>(ent, "");
+                initAddCompChange<Canvas::ECS::Comps::Label>(
+                    changes, txnCtx, idEnt.id, ent);
+
+                reg.emplace<Canvas::ECS::Comps::Transform>(
+                    ent,
+                    glm::vec2(4.f, 4.f),
+                    glm::vec3(
+                        -startXOffset,
+                        startY +
+                            (::Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE *
+                             static_cast<float>(inpCount)),
+                        0.001f));
+                initAddCompChange<Canvas::ECS::Comps::Transform>(
+                    changes, txnCtx, idEnt.id, ent);
+
+                reg.emplace<Canvas::ECS::Comps::Parent>(
+                    ent, ent1.id, parentEnt);
+                initAddCompChange<Canvas::ECS::Comps::Parent>(
+                    changes, txnCtx, idEnt.id, ent);
+
+                reg.emplace<Canvas::ECS::Comps::Port>(
+                    ent,
+                    Bess::SimEngine::PortDirection::input,
+                    inpSlots.resizePortSpec().signalKind,
+                    simEngineId,
+                    -1,
+                    true);
+                initAddCompChange<Canvas::ECS::Comps::Port>(
+                    changes, txnCtx, idEnt.id, ent);
+
+                children.insert(idEnt.id);
+            }
+
+            const size_t outCount = outSlots.portCount();
+            for (size_t idx = 0; idx < outCount; idx++) {
                 ent = reg.create();
                 auto idEnt = reg.emplace<Canvas::ECS::Comps::Id>(ent);
                 initAddCompChange<Canvas::ECS::Comps::Id>(
                     changes, txnCtx, idEnt.id, ent);
 
                 reg.emplace<Canvas::ECS::Comps::Label>(
-                    ent, getPortLabel(outSlots, idx));
+                    ent, outSlots.nameAt(idx));
                 initAddCompChange<Canvas::ECS::Comps::Label>(
                     changes, txnCtx, idEnt.id, ent);
 
@@ -218,7 +258,7 @@ namespace Bess::Core::ActionSystem::Actions {
                         startXOffset,
                         startY +
                             (::Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE *
-                             (float)idx),
+                             static_cast<float>(idx)),
                         0.001f));
                 initAddCompChange<Canvas::ECS::Comps::Transform>(
                     changes, txnCtx, idEnt.id, ent);
@@ -231,14 +271,57 @@ namespace Bess::Core::ActionSystem::Actions {
                 reg.emplace<Canvas::ECS::Comps::Port>(
                     ent,
                     Bess::SimEngine::PortDirection::output,
-                    outSlots.signalKind,
+                    outSlots.signalKindAt(idx),
                     simEngineId,
-                    idx);
+                    static_cast<int>(idx),
+                    false);
                 initAddCompChange<Canvas::ECS::Comps::Port>(
                     changes, txnCtx, idEnt.id, ent);
 
                 reg.emplace<Canvas::ECS::Comps::PortConnections>(ent);
                 initAddCompChange<Canvas::ECS::Comps::PortConnections>(
+                    changes, txnCtx, idEnt.id, ent);
+
+                children.insert(idEnt.id);
+            }
+
+            if (outSlots.isResizeable &&
+                outSlots.resizePortSpec().signalKind !=
+                    Bess::SimEngine::SignalKind::none) {
+                ent = reg.create();
+                const auto &idEnt = reg.emplace<Canvas::ECS::Comps::Id>(ent);
+                initAddCompChange<Canvas::ECS::Comps::Id>(
+                    changes, txnCtx, idEnt.id, ent);
+
+                reg.emplace<Canvas::ECS::Comps::Label>(ent, "");
+                initAddCompChange<Canvas::ECS::Comps::Label>(
+                    changes, txnCtx, idEnt.id, ent);
+
+                reg.emplace<Canvas::ECS::Comps::Transform>(
+                    ent,
+                    glm::vec2(4.f, 4.f),
+                    glm::vec3(
+                        startXOffset,
+                        startY +
+                            (::Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE *
+                             static_cast<float>(outCount)),
+                        0.001f));
+                initAddCompChange<Canvas::ECS::Comps::Transform>(
+                    changes, txnCtx, idEnt.id, ent);
+
+                reg.emplace<Canvas::ECS::Comps::Parent>(
+                    ent, ent1.id, parentEnt);
+                initAddCompChange<Canvas::ECS::Comps::Parent>(
+                    changes, txnCtx, idEnt.id, ent);
+
+                reg.emplace<Canvas::ECS::Comps::Port>(
+                    ent,
+                    Bess::SimEngine::PortDirection::output,
+                    outSlots.resizePortSpec().signalKind,
+                    simEngineId,
+                    -1,
+                    true);
+                initAddCompChange<Canvas::ECS::Comps::Port>(
                     changes, txnCtx, idEnt.id, ent);
 
                 children.insert(idEnt.id);

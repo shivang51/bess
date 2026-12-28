@@ -40,6 +40,30 @@ namespace Bess {
             }
         }
 
+        void applySimOpAddPort(SimEngine::SimulationEngine &sim,
+                               const SimTxnOp &op,
+                               bool isUndo) {
+            if (isUndo) {
+                if (op.type == SimOpType::removePort && op.port.isValid()) {
+                    if (!sim.addPort(op.port, true)) {
+                        BESS_WARN(
+                            "ProjectTxV2: Failed to restore sim port {}[{}]",
+                            static_cast<uint64_t>(op.port.componentId),
+                            op.port.index);
+                    }
+                }
+            } else {
+                if (op.type == SimOpType::addPort && op.port.isValid()) {
+                    if (!sim.addPort(op.port, true)) {
+                        BESS_WARN(
+                            "ProjectTxV2: Failed to re-add sim port {}[{}]",
+                            static_cast<uint64_t>(op.port.componentId),
+                            op.port.index);
+                    }
+                }
+            }
+        }
+
         void applySimOpConnect(SimEngine::SimulationEngine &sim,
                                const SimTxnOp &op,
                                bool isUndo) {
@@ -68,6 +92,30 @@ namespace Bess {
                 if (op.type == SimOpType::deleteConnection &&
                     op.src.isValid() && op.dst.isValid()) {
                     sim.deleteConnection(op.src, op.dst);
+                }
+            }
+        }
+
+        void applySimOpRemovePort(SimEngine::SimulationEngine &sim,
+                                  const SimTxnOp &op,
+                                  bool isUndo) {
+            if (isUndo) {
+                if (op.type == SimOpType::addPort && op.port.isValid()) {
+                    if (!sim.removePort(op.port, true)) {
+                        BESS_WARN(
+                            "ProjectTxV2: Failed to undo added sim port {}[{}]",
+                            static_cast<uint64_t>(op.port.componentId),
+                            op.port.index);
+                    }
+                }
+            } else {
+                if (op.type == SimOpType::removePort && op.port.isValid()) {
+                    if (!sim.removePort(op.port, true)) {
+                        BESS_WARN(
+                            "ProjectTxV2: Failed to redo removed sim port {}[{}]",
+                            static_cast<uint64_t>(op.port.componentId),
+                            op.port.index);
+                    }
                 }
             }
         }
@@ -397,10 +445,13 @@ namespace Bess {
             }
         };
 
-        // Phase 1: restore simulation components and connections before ECS
+        // Restore simulation components, ports, and connections before ECS
         // restores that reference them.
         forEachSimOp([&](const SimTxnOp &op) {
             applySimOpRestore(sim, op, isUndo);
+        });
+        forEachSimOp([&](const SimTxnOp &op) {
+            applySimOpAddPort(sim, op, isUndo);
         });
         forEachSimOp([&](const SimTxnOp &op) {
             applySimOpConnect(sim, op, isUndo);
@@ -497,10 +548,13 @@ namespace Bess {
             }
         }
 
-        // Phase 2: disconnect/delete simulation objects after ECS entities are
-        // removed, and rehydrate definition pointers for restored handles.
+        // Disconnect and remove simulation objects after ECS entities are
+        // removed, then rehydrate definition pointers for restored handles.
         forEachSimOp([&](const SimTxnOp &op) {
             applySimOpDisconnect(sim, op, isUndo);
+        });
+        forEachSimOp([&](const SimTxnOp &op) {
+            applySimOpRemovePort(sim, op, isUndo);
         });
         forEachSimOp([&](const SimTxnOp &op) {
             applySimOpDeleteComp(sim, op, isUndo);

@@ -3,6 +3,7 @@
 #include "bess_core/project_session/project_transaction_v2.h"
 #include "bess_core/scene_v2/connection_ops.h"
 #include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/scene_v2/slot_ops.h"
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/logger.h"
@@ -205,6 +206,7 @@ namespace Bess::Core::ActionSystem {
             std::vector<
                 std::pair<::Bess::SimEngine::PortRef, ::Bess::SimEngine::PortRef>>
                 standaloneSimDisconnections;
+            OrderedSet<UUID> affectedParentNodes;
             for (const auto &entId : toDelete) {
                 const entt::entity ent = sceneState.findEntity(entId);
                 if (ent == entt::null || !reg.valid(ent)) {
@@ -276,6 +278,13 @@ namespace Bess::Core::ActionSystem {
                     pc->connections.erase(entId);
                     change.valPtr = pc;
                     txnCtx.submitChange(change);
+
+                    if (const auto *parent =
+                            reg.try_get<Canvas::ECS::Comps::Parent>(portEnt);
+                        parent && parent->parentId != UUID::null &&
+                        !toDelete.contains(parent->parentId)) {
+                        affectedParentNodes.insert(parent->parentId);
+                    }
                 };
 
                 if (startEnt != entt::null && reg.valid(startEnt) &&
@@ -435,6 +444,16 @@ namespace Bess::Core::ActionSystem {
 
             for (const auto &simId : deletedSimIds) {
                 sim.deleteComponent(simId);
+            }
+
+            // Auto-shrink trailing unused resizable ports on surviving nodes
+            // whose wires were just removed.
+            for (const UUID &parentId : affectedParentNodes) {
+                const entt::entity parentEnt = sceneState.findEntity(parentId);
+                if (parentEnt != entt::null && reg.valid(parentEnt)) {
+                    Canvas::SlotsV2::shrinkTrailingUnusedPorts(
+                        *sess, ctx.sceneCtx.sceneId, sceneState, parentEnt, &txnCtx);
+                }
             }
 
             txnScope.commit();
@@ -1013,6 +1032,11 @@ namespace Bess::Core::ActionSystem {
                             !reg.all_of<Canvas::ECS::Comps::Port>(portEnt)) {
                             return false;
                         }
+                        const auto &port =
+                            reg.get<Canvas::ECS::Comps::Port>(portEnt);
+                        if (port.isResizeTrigger || port.idx < 0) {
+                            return false;
+                        }
                     }
                     return true;
                 },
@@ -1047,6 +1071,12 @@ namespace Bess::Core::ActionSystem {
                             !reg.all_of<Canvas::ECS::Comps::Port>(portEnt)) {
                             return ActionResult::failure(
                                 "Target port entity not found");
+                        }
+                        const auto &port =
+                            reg.get<Canvas::ECS::Comps::Port>(portEnt);
+                        if (port.isResizeTrigger || port.idx < 0) {
+                            return ActionResult::failure(
+                                "Cannot attach a probe to a resize trigger");
                         }
                     }
 
@@ -1353,6 +1383,114 @@ namespace Bess::Core::ActionSystem {
                 },
         };
         registerAction(std::move(selectEntitiesAction));
+
+        ActionDesc resizePortSideAction{
+            .name = "scene.resize_port_side",
+            .description = "Grows or shrinks a resizable port group by one pin",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    const auto *data =
+                        ctx.getPayload<Actions::ResizePortSidePayload>();
+                    auto sess = ctx.resolveSession();
+                    if (!data || !ctx.sceneCtx.state || !sess ||
+                        data->entityId == UUID::null || data->delta == 0) {
+                        return false;
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    const entt::entity ent =
+                        ctx.sceneCtx.state->findEntity(data->entityId);
+                    if (ent == entt::null || !reg.valid(ent)) {
+                        return false;
+                    }
+                    const auto *handle =
+                        reg.try_get<Canvas::ECS::Comps::SimEngineHandle>(ent);
+                    if (!handle || handle->simId == UUID::null) {
+                        return false;
+                    }
+                    const auto liveDef =
+                        sess->sim().getComponentDefinition(handle->simId);
+                    if (!liveDef) {
+                        return false;
+                    }
+                    if (data->delta > 0) {
+                        return Canvas::SlotsV2::canGrowSide(*liveDef,
+                                                            data->direction);
+                    }
+                    return Canvas::SlotsV2::canShrinkSide(
+                        *ctx.sceneCtx.state,
+                        reg,
+                        ent,
+                        data->direction,
+                        data->allowDisconnect,
+                        1);
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    const auto *data =
+                        ctx.getPayload<Actions::ResizePortSidePayload>();
+                    auto sess = ctx.resolveSession();
+                    if (!data || !ctx.sceneCtx.state || !sess ||
+                        data->entityId == UUID::null || data->delta == 0) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for "
+                            "scene.resize_port_side");
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+                    const entt::entity ent =
+                        sceneState.findEntity(data->entityId);
+                    if (ent == entt::null || !reg.valid(ent)) {
+                        return ActionResult::failure("Entity not found");
+                    }
+
+                    auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                    auto &txnCtx = txnScope.ctx();
+
+                    if (data->delta > 0) {
+                        const UUID createdPortId =
+                            Canvas::SlotsV2::growPortSide(
+                                *sess,
+                                ctx.sceneCtx.sceneId,
+                                sceneState,
+                                ent,
+                                data->direction,
+                                &txnCtx);
+                        if (createdPortId == UUID::null) {
+                            txnScope.cancel();
+                            return ActionResult::failure(
+                                "Could not expand port group");
+                        }
+                        txnScope.commit();
+                        return ActionResult::success(createdPortId);
+                    }
+
+                    const bool shrank = Canvas::SlotsV2::shrinkPortSide(
+                        *sess,
+                        ctx.sceneCtx.sceneId,
+                        sceneState,
+                        ent,
+                        data->direction,
+                        data->allowDisconnect,
+                        1,
+                        &txnCtx);
+                    if (!shrank) {
+                        txnScope.cancel();
+                        return ActionResult::failure(
+                            "Could not shrink port group");
+                    }
+                    txnScope.commit();
+                    return ActionResult::success(data->entityId);
+                },
+        };
+        registerAction(std::move(resizePortSideAction));
 
         registerAction(Actions::AddCompAction());
     }

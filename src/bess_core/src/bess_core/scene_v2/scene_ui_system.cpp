@@ -5,6 +5,7 @@
 #include "bess_core/scene/scene_event.h"
 #include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
 #include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/scene_v2/slot_ops.h"
 #include "bess_core/settings/themes.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 
@@ -45,6 +46,39 @@ namespace Bess::Core::Canvas {
             }
         }
 
+        size_t computePortSignature(const ISceneState &sceneState,
+                                    const entt::registry &reg,
+                                    entt::entity ent) {
+            const auto *children = reg.try_get<ECS::Comps::Children>(ent);
+            if (!children) {
+                return 0;
+            }
+            std::vector<uint64_t> tokens;
+            tokens.reserve(children->children.size());
+            for (const UUID &childId : children->children) {
+                const entt::entity cEnt = sceneState.findEntity(childId);
+                if (cEnt == entt::null || !reg.valid(cEnt)) {
+                    continue;
+                }
+                const auto *port = reg.try_get<ECS::Comps::Port>(cEnt);
+                if (!port || port->isResizeTrigger || port->idx < 0) {
+                    continue;
+                }
+                const uint64_t token =
+                    (static_cast<uint64_t>(port->dir) << 40) |
+                    (static_cast<uint64_t>(port->kind) << 32) |
+                    static_cast<uint64_t>(static_cast<uint32_t>(port->idx));
+                tokens.push_back(token);
+            }
+            std::ranges::sort(tokens);
+            size_t hash = tokens.size();
+            for (const uint64_t tok : tokens) {
+                hash ^= std::hash<uint64_t>{}(tok) + 0x9e3779b97f4a7c15ULL +
+                        (hash << 6) + (hash >> 2);
+            }
+            return hash;
+        }
+
         void autoFitNodeAndRepositionPorts(ISceneState &sceneState,
                                            entt::registry &reg,
                                            entt::entity ent,
@@ -59,52 +93,58 @@ namespace Bess::Core::Canvas {
                 std::max(100.f,
                          uiSize.x + (styles.paddingX * 3.f) +
                              (styles.slotRadius * 4.f));
-            const float minH =
-                std::max(tf->scale.y,
-                         styles.headerHeight + (styles.paddingY * 2.f) +
-                             uiSize.y);
-
-            const bool grewW = minW > tf->scale.x + 0.5f;
-            const bool grewH = minH > tf->scale.y + 0.5f;
-            if (!grewW && !grewH) {
-                return;
-            }
-
-            tf->scale.x = std::max(tf->scale.x, minW);
-            tf->scale.y = std::max(tf->scale.y, minH);
 
             const auto *children = reg.try_get<ECS::Comps::Children>(ent);
-            if (!children) {
+            size_t inRealCount = 0;
+            size_t outRealCount = 0;
+            bool hasInTrigger = false;
+            bool hasOutTrigger = false;
+            if (children) {
+                for (const UUID &childId : children->children) {
+                    const entt::entity cEnt = sceneState.findEntity(childId);
+                    if (cEnt == entt::null || !reg.valid(cEnt)) {
+                        continue;
+                    }
+                    const auto *port = reg.try_get<ECS::Comps::Port>(cEnt);
+                    if (!port) {
+                        continue;
+                    }
+                    if (port->dir == ::Bess::SimEngine::PortDirection::input) {
+                        if (port->isResizeTrigger) {
+                            hasInTrigger = true;
+                        } else if (port->idx >= 0) {
+                            ++inRealCount;
+                        }
+                    } else if (port->dir ==
+                               ::Bess::SimEngine::PortDirection::output) {
+                        if (port->isResizeTrigger) {
+                            hasOutTrigger = true;
+                        } else if (port->idx >= 0) {
+                            ++outRealCount;
+                        }
+                    }
+                }
+            }
+
+            const size_t maxVisualRows = std::max<size_t>(
+                1,
+                std::max(inRealCount + (hasInTrigger ? 1u : 0u),
+                         outRealCount + (hasOutTrigger ? 1u : 0u)));
+            const float targetH = std::max(
+                SlotsV2::computeNodeHeightForRows(maxVisualRows),
+                styles.headerHeight + (styles.paddingY * 2.f) + uiSize.y);
+
+            const bool widthChanged = minW > tf->scale.x + 0.5f;
+            const bool heightChanged = std::abs(targetH - tf->scale.y) > 0.5f;
+            if (!widthChanged && !heightChanged) {
                 return;
             }
 
-            const float edgeOffset =
-                (tf->scale.x * 0.5f) - (styles.paddingX + styles.slotRadius);
-            const float startY =
-                (-tf->scale.y * 0.5f) + styles.headerHeight + styles.paddingY +
-                (::Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE * 0.5f);
-
-            for (const UUID &childId : children->children) {
-                const entt::entity cEnt = sceneState.findEntity(childId);
-                if (cEnt == entt::null || !reg.valid(cEnt)) {
-                    continue;
-                }
-                const auto *port = reg.try_get<ECS::Comps::Port>(cEnt);
-                auto *cTf = reg.try_get<ECS::Comps::Transform>(cEnt);
-                if (!port || !cTf) {
-                    continue;
-                }
-                cTf->position.x =
-                    port->dir == ::Bess::SimEngine::PortDirection::input
-                        ? -edgeOffset
-                        : edgeOffset;
-                if (grewH && port->idx >= 0) {
-                    cTf->position.y =
-                        startY +
-                        (::Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE *
-                         static_cast<float>(port->idx));
-                }
+            if (widthChanged) {
+                tf->scale.x = minW;
             }
+
+            SlotsV2::relayoutNodePorts(sceneState, reg, ent, nullptr, targetH);
         }
     } // namespace
 
@@ -260,8 +300,12 @@ namespace Bess::Core::Canvas {
                 .session = session,
             };
 
-            // Mount or rebuild if provider changed or widget root went missing.
+            const size_t portSig = computePortSignature(sceneState, reg, ent);
+
+            // Mount or rebuild if provider changed, port layout changed, or
+            // the widget root went missing.
             if (!existingUI || existingUI->providerId != provider->id ||
+                existingUI->portSignature != portSig ||
                 existingUI->rootWidgetId == UUID::null ||
                 !m_uiHostState.isComponentValid(existingUI->rootWidgetId)) {
                 if (existingUI) {
@@ -281,6 +325,7 @@ namespace Bess::Core::Canvas {
                 existingUI->rootWidgetId = built->getUuid();
                 existingUI->providerId = provider->id;
                 existingUI->syncedRevision = 0;
+                existingUI->portSignature = portSig;
                 existingUI->layoutDirty = true;
                 existingUI->forceSync = true;
             }

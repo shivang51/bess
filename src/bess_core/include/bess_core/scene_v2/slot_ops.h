@@ -1,0 +1,77 @@
+#pragma once
+
+#include "bess_core/project_session/project_session.h"
+#include "bess_core/project_session/project_transaction_v2.h"
+#include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/scene_v2/scene_base.h"
+#include "common/bess_api.h"
+#include "common/bess_uuid.h"
+#include "common/types.h"
+
+#include <cstddef>
+
+namespace Bess::Core::Canvas::SlotsV2 {
+    // Hard cap on dynamically grown ports per side so scripts or runaway actions
+    // cannot exhaust memory or break layout.
+    constexpr size_t kMaxResizablePorts = 64;
+
+    BESS_API size_t
+    countVisualRows(const ::Bess::SimEngine::PortDescriptor &desc);
+
+    BESS_API float computeNodeHeightForRows(size_t maxVisualRows);
+
+    BESS_API bool canGrowSide(const ::Bess::SimEngine::Drivers::CompDef &def,
+                              ::Bess::SimEngine::PortDirection dir);
+
+    BESS_API size_t
+    resolveMinAutoShrinkCount(const ::Bess::SimEngine::Drivers::CompDef &def,
+                              ::Bess::SimEngine::PortDirection dir);
+
+    BESS_API bool isPortConnectedOrProbed(const ISceneState &state,
+                                          const entt::registry &reg,
+                                          entt::entity portEnt,
+                                          const UUID &portId);
+
+    BESS_API bool canShrinkSide(const ISceneState &state,
+                                const entt::registry &reg,
+                                entt::entity nodeEnt,
+                                ::Bess::SimEngine::PortDirection dir,
+                                bool allowDisconnect = false,
+                                size_t minCount = 1);
+
+    // Recomputes node height and aligns all real ports and resize triggers.
+    BESS_API void relayoutNodePorts(ISceneState &state,
+                                    entt::registry &reg,
+                                    entt::entity nodeEnt,
+                                    TxnContext *txnCtx = nullptr,
+                                    float minHeight = 0.f);
+
+    // Grows the requested side by one port in both SimulationEngine and ECS.
+    // Returns the UUID of the newly created real port on `dir` (or UUID::null).
+    BESS_API UUID growPortSide(ProjectSession &session,
+                               const UUID &sceneId,
+                               ISceneState &state,
+                               entt::entity nodeEnt,
+                               ::Bess::SimEngine::PortDirection dir,
+                               TxnContext *txnCtx = nullptr);
+
+    // Shrinks the requested side by removing its trailing port in both
+    // SimulationEngine and ECS. When `allowDisconnect` is true, any attached
+    // wires/joints are cascade-deleted and probes detached inside `txnCtx`.
+    BESS_API bool shrinkPortSide(ProjectSession &session,
+                                 const UUID &sceneId,
+                                 ISceneState &state,
+                                 entt::entity nodeEnt,
+                                 ::Bess::SimEngine::PortDirection dir,
+                                 bool allowDisconnect = false,
+                                 size_t minCount = 1,
+                                 TxnContext *txnCtx = nullptr);
+
+    // Removes trailing unconnected, unprobed resizable ports down to the
+    // component's default pin count. Returns the number of ports removed.
+    BESS_API size_t shrinkTrailingUnusedPorts(ProjectSession &session,
+                                              const UUID &sceneId,
+                                              ISceneState &state,
+                                              entt::entity nodeEnt,
+                                              TxnContext *txnCtx = nullptr);
+} // namespace Bess::Core::Canvas::SlotsV2

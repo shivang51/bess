@@ -873,6 +873,11 @@ namespace Bess::Core {
                                       UUID::null,
                                       snapRadius);
                 if (targetPortEnt != entt::null) {
+                    const auto &port =
+                        reg.get<Canvas::ECS::Comps::Port>(targetPortEnt);
+                    if (port.isResizeTrigger || port.idx < 0) {
+                        return false;
+                    }
                     const UUID portId =
                         reg.get<Canvas::ECS::Comps::Id>(targetPortEnt).id;
                     executeSceneAction(
@@ -920,7 +925,7 @@ namespace Bess::Core {
             const float snapRadius = getWiringSnapRadius(ctx);
 
             auto tryCompleteTargetAtCursor = [&]() -> bool {
-                // Dropping a wire from any port onto a probe attaches it.
+                // Dropping a wire from any real port onto a probe attaches it.
                 if (isEntValid &&
                     reg.all_of<Canvas::ECS::Comps::PortProbe,
                                Canvas::ECS::Comps::Id>(entity)) {
@@ -928,15 +933,19 @@ namespace Bess::Core {
                         sceneState->findEntity(startPortId);
                     if (startEnt != entt::null && reg.valid(startEnt) &&
                         reg.all_of<Canvas::ECS::Comps::Port>(startEnt)) {
-                        const UUID probeId =
-                            reg.get<Canvas::ECS::Comps::Id>(entity).id;
-                        executeSceneAction(
-                            "scene.attach_probe",
-                            ActionSystem::Actions::AttachProbePayload{
-                                .probeId = probeId,
-                                .portId = startPortId,
-                            });
-                        return true;
+                        const auto &startPort =
+                            reg.get<Canvas::ECS::Comps::Port>(startEnt);
+                        if (!startPort.isResizeTrigger && startPort.idx >= 0) {
+                            const UUID probeId =
+                                reg.get<Canvas::ECS::Comps::Id>(entity).id;
+                            executeSceneAction(
+                                "scene.attach_probe",
+                                ActionSystem::Actions::AttachProbePayload{
+                                    .probeId = probeId,
+                                    .portId = startPortId,
+                                });
+                            return true;
+                        }
                     }
                 }
 
@@ -1038,6 +1047,27 @@ namespace Bess::Core {
                      reg.get<Canvas::ECS::Comps::Id>(clickedAnyJoint).id ==
                          startPortId);
                 cancelConnectionPreview(ctx);
+                if (action == MouseButtonAction::doubleClick &&
+                    clickedAnyPort != entt::null &&
+                    reg.valid(clickedAnyPort)) {
+                    const auto &clickedPort =
+                        reg.get<Canvas::ECS::Comps::Port>(clickedAnyPort);
+                    if (clickedPort.isResizeTrigger) {
+                        if (const auto *parent =
+                                reg.try_get<Canvas::ECS::Comps::Parent>(
+                                    clickedAnyPort);
+                            parent && parent->parentId != UUID::null) {
+                            executeSceneAction(
+                                "scene.resize_port_side",
+                                ActionSystem::Actions::ResizePortSidePayload{
+                                    .entityId = parent->parentId,
+                                    .direction = clickedPort.dir,
+                                    .delta = 1,
+                                });
+                        }
+                        return;
+                    }
+                }
                 if (clickedStartEndpoint ||
                     action == MouseButtonAction::doubleClick) {
                     return;
@@ -1051,6 +1081,34 @@ namespace Bess::Core {
                 // Released on same port without dragging away: stay active for
                 // click-to-connect UX.
                 return;
+            }
+        }
+
+        if (action == MouseButtonAction::doubleClick) {
+            const entt::entity dblPortEnt =
+                resolvePortEntity(*sceneState,
+                                  reg,
+                                  pickingId,
+                                  mouseWorld,
+                                  UUID::null,
+                                  getStartPortHitRadius());
+            if (dblPortEnt != entt::null && reg.valid(dblPortEnt)) {
+                const auto &port =
+                    reg.get<Canvas::ECS::Comps::Port>(dblPortEnt);
+                if (port.isResizeTrigger) {
+                    if (const auto *parent =
+                            reg.try_get<Canvas::ECS::Comps::Parent>(dblPortEnt);
+                        parent && parent->parentId != UUID::null) {
+                        executeSceneAction(
+                            "scene.resize_port_side",
+                            ActionSystem::Actions::ResizePortSidePayload{
+                                .entityId = parent->parentId,
+                                .direction = port.dir,
+                                .delta = 1,
+                            });
+                    }
+                    return;
+                }
             }
         }
 
@@ -1464,15 +1522,19 @@ namespace Bess::Core {
                                   UUID::null,
                                   getWiringSnapRadius(ctx));
             if (hoverPortEnt != entt::null) {
-                const glm::vec3 targetWorld3 =
-                    Canvas::ConnectionsV2::getEntityWorldPos(
-                        *sceneState, reg, hoverPortEnt);
-                connCtx.endWorldPos = {targetWorld3.x, targetWorld3.y};
-                connCtx.hasHoverTarget = true;
-                connCtx.canConnectTarget = true;
-                ctx.viewportCtx->inputCtx.requestCursor(
-                    Viewport::SceneCursor::pointer, 2);
-                return;
+                const auto &hoverPort =
+                    reg.get<Canvas::ECS::Comps::Port>(hoverPortEnt);
+                if (!hoverPort.isResizeTrigger && hoverPort.idx >= 0) {
+                    const glm::vec3 targetWorld3 =
+                        Canvas::ConnectionsV2::getEntityWorldPos(
+                            *sceneState, reg, hoverPortEnt);
+                    connCtx.endWorldPos = {targetWorld3.x, targetWorld3.y};
+                    connCtx.hasHoverTarget = true;
+                    connCtx.canConnectTarget = true;
+                    ctx.viewportCtx->inputCtx.requestCursor(
+                        Viewport::SceneCursor::pointer, 2);
+                    return;
+                }
             }
 
             connCtx.endWorldPos = mouseWorld;

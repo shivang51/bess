@@ -161,6 +161,7 @@ namespace Bess::Core::Canvas::ECS::Comps {
         SignalKind kind;
         UUID simId = UUID::null;
         int idx = -1;
+        bool isResizeTrigger = false;
     };
 
     // Runtime-only snapshot updated once per frame by SimSyncSystem so draw()
@@ -330,10 +331,15 @@ namespace Bess::Core::Canvas::ECS::Comps {
         std::vector<PortProbeSample> samples;
     };
 
+    struct VisualEffect {
+        glm::vec2 scaleOffset{0.f, 0.f};
+    };
+
     struct EntityUI {
         UUID rootWidgetId = UUID::null;
         std::string providerId;
         uint64_t syncedRevision = 0;
+        size_t portSignature = 0;
         bool layoutDirty = true;
         bool forceSync = true;
     };
@@ -360,7 +366,7 @@ namespace Bess::Core::Canvas::ECS::Comps {
 
     REFLECT_BYTES(Children, children)
 
-    REFLECT_BYTES(Port, dir, kind, simId, idx)
+    REFLECT_BYTES(Port, dir, kind, simId, idx, isResizeTrigger)
 
     REFLECT_BYTES_EMPTY(PortStateCache)
 
@@ -409,6 +415,8 @@ namespace Bess::Core::Canvas::ECS::Comps {
     REFLECT_BYTES(PortProbe, probedPortId)
 
     REFLECT_BYTES_EMPTY(PortProbeHistory)
+
+    REFLECT_BYTES_EMPTY(VisualEffect)
 
     REFLECT_BYTES_EMPTY(EntityUI)
 
