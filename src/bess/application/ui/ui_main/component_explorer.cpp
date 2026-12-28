@@ -2,6 +2,7 @@
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
 #include "bess_core/scene_driver.h"
+#include "bess_core/scene_v2/component_extension_registry.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
@@ -21,6 +22,7 @@
 #include "ui/icons/CodIcons_Remapped.h"
 #include "ui/ui_main/ui_main.h"
 #include "ui/widgets/m_widgets.h"
+#include <format>
 #include <utility>
 
 namespace Bess::UI {
@@ -108,9 +110,16 @@ namespace Bess::UI {
                             continue;
 
                         const std::string &name = comp->getName();
+                        const auto ext =
+                            Core::Canvas::ComponentExtensionRegistry::instance()
+                                .findForCompDef(name);
+                        const std::string displayLabel =
+                            (ext && !ext->icon.empty())
+                                ? std::format("{}  {}", ext->icon, name)
+                                : name;
 
                         if (Widgets::ButtonWithPopup(
-                                name, name + "OptionsMenu", false)) {
+                                displayLabel, name + "OptionsMenu", false)) {
                             auto sceneDriver =
                                 GAppContext::getInstance()
                                     .getSubSystem<Bess::ProjectSession>()
@@ -251,14 +260,6 @@ namespace Bess::UI {
             !targetPanel->getAttachedSceneV2()->getSceneState()) {
             BESS_ERROR("Target Scene V2 viewport panel is not ready");
             return UUID::null;
-        }
-
-        auto pluginSvc = appCtx.getSubSystem<Bess::Svc::PluginService>();
-        if (pluginSvc && pluginSvc->hasSimSceneComp(def->getName())) {
-            BESS_INFO(
-                "Routing plugin component '{}' through Scene V2 AddCompAction "
-                "(custom plugin drawing is not yet migrated to V2)",
-                def->getName());
         }
 
         Core::ActionSystem::ActionExecCtx ctx;

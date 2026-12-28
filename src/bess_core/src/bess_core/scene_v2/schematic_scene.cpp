@@ -85,14 +85,14 @@ namespace Bess::Core::Canvas {
             return false;
         }
 
-        const SchematicSymbolDesc *
+        std::shared_ptr<const SchematicSymbolDesc>
         lookupSymbolForHandle(const ECS::Comps::SimEngineHandle &handle) {
             if (!handle.def) {
                 return nullptr;
             }
             auto &symReg = SchematicSymbolRegistry::instance();
             symReg.registerBuiltinSymbols();
-            if (const auto *sym = symReg.findSymbol(handle.def->getName())) {
+            if (const auto sym = symReg.findSymbol(handle.def->getName())) {
                 return sym;
             }
             return symReg.findSymbol(handle.def->getTypeName());
@@ -568,8 +568,7 @@ namespace Bess::Core::Canvas {
         std::ranges::sort(outPorts, byIdx);
 
         const auto *handle = reg.try_get<ECS::Comps::SimEngineHandle>(entity);
-        const SchematicSymbolDesc *sym =
-            handle ? lookupSymbolForHandle(*handle) : nullptr;
+        const auto sym = handle ? lookupSymbolForHandle(*handle) : nullptr;
         const auto *boundary = reg.try_get<ECS::Comps::ModuleBoundary>(entity);
         const bool isTerminal =
             boundary != nullptr ||
@@ -994,7 +993,7 @@ namespace Bess::Core::Canvas {
             computeNodeLayout(*m_sceneState, reg, entity);
         const BodyRect &body = layout.body;
 
-        const SchematicSymbolDesc *sym = lookupSymbolForHandle(handle);
+        const auto sym = lookupSymbolForHandle(handle);
         const auto *boundary = reg.try_get<ECS::Comps::ModuleBoundary>(entity);
         const bool isInputTerm =
             (boundary &&

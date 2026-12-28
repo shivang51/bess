@@ -32,6 +32,8 @@ namespace Bess::Plugins {
         std::vector<std::shared_ptr<SimEngine::Drivers::CompDef>>
         onCompCatalogLoad() const;
 
+        void onRegister();
+
         void cleanup();
 
         void drawUI();

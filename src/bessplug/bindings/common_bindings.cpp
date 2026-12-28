@@ -335,6 +335,10 @@ void bind_theme(py::module_ &m) {
 
     themeModule.attr("schematic") = Bess::ViewportTheme::schematicViewColors;
     themeModule.attr("scene_widgets") = Bess::ViewportTheme::sceneWidgetsColors;
+    themeModule.def("get_text_color",
+                    []() { return Bess::ViewportTheme::colors.text; });
+    themeModule.def("get_schematic_colors",
+                    []() { return Bess::ViewportTheme::schematicViewColors; });
 }
 
 void bind_time(py::module_ &m) {

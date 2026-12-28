@@ -1,84 +1,63 @@
-import copy
-from typing import override
-from bessplug.api.common import JVal, theme, vec3
-from bessplug.api.scene import PickingId, SimulationSceneComponent
+from bessplug.api import scene_v2
+from bessplug.api.common import theme, vec2, vec3
 from bessplug.api.sim_engine import LogicState
 
 
-class OutputComp(SimulationSceneComponent):
-    def __init__(self):
-        super().__init__()
-        self.decimal_value = 0
-        self.hex_value = "0x0"
+def _draw_digital_output(ctx: scene_v2.NodeDrawCtx) -> None:
+    renderer = ctx.renderer
+    if renderer is None:
+        return
 
-    @override
-    def get_type_name(self):
-        return "OutputComp"
+    decimal_value = 0
+    for idx, port_state in enumerate(ctx.input_states):
+        if port_state.state == LogicState.HIGH:
+            decimal_value += 1 << idx
+    hex_value = hex(decimal_value)
 
-    @override
-    def copy(self):
-        cloned = copy.deepcopy(self)
-        cloned.decimal_value = self.decimal_value
-        cloned.hex_value = self.hex_value
-        return cloned
+    dec_text = f"Dec = {decimal_value}"
+    hex_text = f"Hex = {hex_value}"
 
-    @override
-    def to_json(self):
-        data = super().to_json()
-        data["decimal_value"] = self.decimal_value
-        data["hex_value"] = self.hex_value
-        return data
+    font_size = 9
+    dec_size = renderer.get_text_render_size(dec_text, font_size)
+    hex_size = renderer.get_text_render_size(hex_text, font_size)
+    line_gap = 4.0
 
-    @staticmethod
-    @SimulationSceneComponent.deser
-    def from_json(data: JVal):
-        comp = OutputComp()
-        comp.decimal_value = data["decimal_value"].as_int()
-        comp.hex_value = data["hex_value"].as_str()
-        return comp
+    text_color = theme.get_text_color()
+    pick_id = ctx.picking_id.asUint64()
 
-    @override
-    def update(self, time_step, scene_state):
-        super().update(time_step, scene_state)
-        self.update_decoded_vals(scene_state)
+    dec_center_y = ctx.body_center.y - ((dec_size.y + line_gap) * 0.5)
+    hex_center_y = ctx.body_center.y + ((hex_size.y + line_gap) * 0.5)
+    dec_off_y = renderer.get_text_center_offset_y(dec_text, font_size)
+    hex_off_y = renderer.get_text_center_offset_y(hex_text, font_size)
 
-    @override
-    def draw(self, context):
-        self.draw_background(context)
-        self.draw_slots(context)
+    renderer.draw_text(
+        dec_text,
+        vec3(
+            ctx.body_center.x - (dec_size.x * 0.5),
+            dec_center_y + dec_off_y,
+            ctx.content_z,
+        ),
+        size=font_size,
+        color=text_color,
+        id=pick_id,
+    )
+    renderer.draw_text(
+        hex_text,
+        vec3(
+            ctx.body_center.x - (hex_size.x * 0.5),
+            hex_center_y + hex_off_y,
+            ctx.content_z,
+        ),
+        size=font_size,
+        color=text_color,
+        id=pick_id,
+    )
 
-        id = PickingId()
-        id.runtime_id = self.runtime_id
-        id.info = 0
 
-        posOffset = vec3(
-            self.position.x + 2,
-            self.get_slot_start_y() + 13,
-            self.position.z + 0.0001,
-        )
-
-        context.renderer.draw_text(
-            f"Dec = {self.decimal_value}",
-            posOffset,
-            id=id.asUint64(),
-            size=9,
-            color=theme.schematic.text,
-        )
-
-        posOffset.y += 12
-
-        context.renderer.draw_text(
-            f"Hex = {self.hex_value}",
-            posOffset,
-            id=id.asUint64(),
-            size=9,
-            color=theme.schematic.text,
-        )
-
-    def update_decoded_vals(self, scene_state):
-        states = self.get_input_states(scene_state)
-        self.decimal_value = 0
-        for i, state in enumerate(states):
-            if state == LogicState.HIGH:
-                self.decimal_value += 1 << i
-        self.hex_value = hex(self.decimal_value)
+def register_digital_output(owner_plugin: str) -> None:
+    scene_v2.register_component_extension(
+        "Digital Output",
+        min_body_size=vec2(68, 28),
+        draw_body=_draw_digital_output,
+        owner_plugin=owner_plugin,
+    )

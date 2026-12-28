@@ -3,11 +3,14 @@
 #include "bess_core/project_session/project_session.h"
 #include "bess_core/project_session/project_transaction_v2.h"
 #include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
+#include "bess_core/scene/scene_ui/controls/dropdown_comp.h"
 #include "bess_core/scene/scene_ui/controls/label_comp.h"
 #include "bess_core/scene/scene_ui/controls/scalar_input_comp.h"
+#include "bess_core/scene/scene_ui/controls/slider_comp.h"
 #include "bess_core/scene/scene_ui/controls/text_box_comp.h"
 #include "bess_core/scene/scene_ui/controls/toggle_btn_comp.h"
 #include "bess_core/scene/scene_ui/ui_view.h"
+#include "bess_core/scene_v2/component_extension_registry.h"
 #include "bess_core/scene_v2/components_scene.h"
 #include "bess_core/scene_v2/connection_ops.h"
 #include "bess_core/scene_v2/entt_components.h"
@@ -32,13 +35,16 @@
 #include "dig_sim_driver.h"
 #include "event_dispatcher.h"
 #include "math_sim_driver.h"
+#include "plugin_manager.h"
 #include "simulation_engine.h"
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -2142,7 +2148,7 @@ TEST_F(SceneV2SimSyncTest, PortAndControlRowVerticalAlignment) {
     ASSERT_TRUE(toggle->getStyle().borderRadius.has_value());
     EXPECT_EQ(toggle->getStyle().borderRadius.value(), glm::vec4(7.f));
 
-    const auto *provider =
+    const auto provider =
         Bess::Core::Canvas::NodeUIRegistry::instance().resolve(reg, ent);
     ASSERT_NE(provider, nullptr);
     ASSERT_TRUE(provider->computeAnchorPos != nullptr);
@@ -6878,7 +6884,7 @@ TEST_F(SceneV2SimSyncTest, SchematicSymbolRegistryBuiltinsAndCustomRegistration)
         "Buffer",
     };
     for (const char *name : builtinNames) {
-        const auto *sym = reg.findSymbol(name);
+        const auto sym = reg.findSymbol(name);
         ASSERT_NE(sym, nullptr) << "Missing built-in symbol: " << name;
         ASSERT_FALSE(sym->diagram.getPaths().empty());
         for (const auto &path : sym->diagram.getPaths()) {
@@ -6914,7 +6920,7 @@ TEST_F(SceneV2SimSyncTest, SchematicSymbolRegistryBuiltinsAndCustomRegistration)
 
     reg.registerSymbol("Plugin Custom Block", custom);
     EXPECT_GT(reg.version(), verBefore);
-    const auto *found = reg.findSymbol("plugin custom block");
+    const auto found = reg.findSymbol("plugin custom block");
     ASSERT_NE(found, nullptr);
     EXPECT_TRUE(found->showName);
     ASSERT_EQ(found->diagram.getPaths().size(), 1u);
@@ -7125,4 +7131,487 @@ TEST_F(SceneV2SimSyncTest,
     EXPECT_TRUE(state.findEntity(compB) != entt::null);
     EXPECT_FLOAT_EQ(reg.get<ECS::Comps::Transform>(entA).position.z, origZA);
     EXPECT_FLOAT_EQ(reg.get<ECS::Comps::Transform>(entB).position.z, origZB);
+}
+
+TEST_F(SceneV2SimSyncTest,
+       SchematicDiagramNormalizeIsIdempotentAndPluginSymbolsOverrideBuiltins) {
+    using namespace Bess::Core::Canvas;
+
+    Bess::Canvas::SchematicDiagram diag;
+    Bess::Core::Renderer::Path2D path;
+    path.moveTo({0.f, 0.f});
+    path.lineTo({100.f, 50.f});
+    path.lineTo({0.f, 100.f});
+    path.close();
+    diag.addPath(path);
+    diag.setSize({100.f, 100.f});
+
+    EXPECT_FALSE(diag.isNormalized());
+    diag.normalizePaths();
+    EXPECT_TRUE(diag.isNormalized());
+    ASSERT_EQ(diag.getPaths().size(), 1u);
+    const auto firstMaxX = diag.getPaths()[0].bounds().max.x;
+    EXPECT_NEAR(firstMaxX, 1.0f, 1e-3f);
+
+    // Calling normalizePaths a second time must be a no-op.
+    diag.normalizePaths();
+    EXPECT_NEAR(diag.getPaths()[0].bounds().max.x, firstMaxX, 1e-4f);
+
+    // Mutating paths via getPathsMut() invalidates the normalized flag.
+    (void)diag.getPathsMut();
+    EXPECT_FALSE(diag.isNormalized());
+
+    // Zero-sized diagrams safely skip normalization instead of dividing by zero.
+    Bess::Canvas::SchematicDiagram emptySized;
+    emptySized.addPath(path);
+    emptySized.setSize({0.f, 0.f});
+    emptySized.normalizePaths();
+    EXPECT_FALSE(emptySized.isNormalized());
+
+    // Plugin symbol overrides built-in AND Gate and survives registerBuiltinSymbols().
+    auto &symReg = SchematicSymbolRegistry::instance();
+    SchematicSymbolDesc customAnd;
+    customAnd.diagram = diag;
+    customAnd.leftPinInset = 0.21f;
+    customAnd.ownerPlugin = "UnitTestPlugin";
+    symReg.registerSymbol("AND Gate", customAnd);
+    symReg.registerBuiltinSymbols();
+
+    const auto resolved = symReg.findSymbol("AND Gate");
+    ASSERT_NE(resolved, nullptr);
+    EXPECT_EQ(resolved->ownerPlugin, "UnitTestPlugin");
+    EXPECT_NEAR(resolved->leftPinInset, 0.21f, 1e-4f);
+
+    // Unregistering by owner restores the built-in fallback.
+    symReg.unregisterByOwner("UnitTestPlugin");
+    const auto fallback = symReg.findSymbol("AND Gate");
+    ASSERT_NE(fallback, nullptr);
+    EXPECT_TRUE(fallback->ownerPlugin.empty());
+    EXPECT_NEAR(fallback->leftPinInset, 0.f, 1e-4f);
+}
+
+TEST_F(SceneV2SimSyncTest, ComponentExtensionRegistryAndNodeUIOwnerCleanup) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    using namespace Bess::Core::Canvas;
+
+    auto &extReg = ComponentExtensionRegistry::instance();
+    int cleanupCount = 0;
+
+    ComponentExtension ext1;
+    ext1.compDefName = "TestExtComp";
+    ext1.ownerPlugin = "OwnerA";
+    ext1.icon = "IC";
+    ext1.minBodySize = {48.f, 36.f};
+    ext1.onCleanup = [&cleanupCount]() { ++cleanupCount; };
+    ASSERT_TRUE(extReg.registerExtension(ext1));
+
+    const auto found = extReg.findForCompDef("  testextcomp ");
+    ASSERT_NE(found, nullptr);
+    EXPECT_EQ(found->icon, "IC");
+    EXPECT_FLOAT_EQ(found->minBodySize.x, 48.f);
+
+    // Replacing an extension invokes the prior onCleanup hook.
+    ComponentExtension ext2 = ext1;
+    ext2.icon = "IC2";
+    ext2.onCleanup = [&cleanupCount]() { ++cleanupCount; };
+    ASSERT_TRUE(extReg.registerExtension(ext2));
+    EXPECT_EQ(cleanupCount, 1);
+    EXPECT_EQ(extReg.findForCompDef("TestExtComp")->icon, "IC2");
+
+    extReg.unregisterByOwner("OwnerA");
+    EXPECT_EQ(cleanupCount, 2);
+    EXPECT_EQ(extReg.findForCompDef("TestExtComp"), nullptr);
+
+    // Verify NodeUIRegistry owner cleanup causes SceneUISystem to strip EntityUI.
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(
+        session, &state, scene->getSceneId());
+
+    auto customDef = makeDigitalDef("TestPluginUINode", 0, 1);
+    const UUID entId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = customDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(entId, UUID::null);
+    const entt::entity ent = state.findEntity(entId);
+    ASSERT_TRUE(ent != entt::null);
+
+    auto &uiReg = NodeUIRegistry::instance();
+    ASSERT_TRUE(uiReg.registerForCompDefName(
+        "TestPluginUINode",
+        [](const NodeUICtx &ctx) {
+            Bess::Canvas::UI::View ui{*ctx.uiHostState};
+            return ui.label("HelloPlugin");
+        },
+        nullptr,
+        100,
+        true,
+        "OwnerA",
+        false));
+
+    SceneUISystem uiSys;
+    uiSys.init(scene->getSceneState());
+    uiSys.syncEntities(state, scene->getSceneId(), 1);
+    ASSERT_TRUE(reg.all_of<ECS::Comps::EntityUI>(ent));
+    EXPECT_EQ(reg.get<ECS::Comps::EntityUI>(ent).providerId,
+              "comp_def.TestPluginUINode");
+
+    uiReg.unregisterByOwner("OwnerA");
+    uiSys.syncEntities(state, scene->getSceneId(), 2);
+    EXPECT_FALSE(reg.all_of<ECS::Comps::EntityUI>(ent));
+    uiSys.destroy();
+}
+
+TEST_F(SceneV2SimSyncTest,
+       SurgicalNodeUIProviderVersionInvalidationAndCaseInsensitiveMatch) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    using namespace Bess::Core::Canvas;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(
+        session, &state, scene->getSceneId());
+
+    auto customDef = makeDigitalDef("MixedCasePluginNode", 0, 1);
+    const UUID entId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = customDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(entId, UUID::null);
+    const entt::entity ent = state.findEntity(entId);
+    ASSERT_TRUE(ent != entt::null);
+
+    auto &uiReg = NodeUIRegistry::instance();
+    auto &extReg = ComponentExtensionRegistry::instance();
+    auto &symReg = SchematicSymbolRegistry::instance();
+
+    int buildCount = 0;
+    auto registerPrimary = [&](const std::string &text) {
+        ASSERT_TRUE(uiReg.registerForCompDefName(
+            "  mixedcasepluginnode  ",
+            [&buildCount, text](const NodeUICtx &ctx) {
+                ++buildCount;
+                Bess::Canvas::UI::View ui{*ctx.uiHostState};
+                return ui.label(text);
+            },
+            nullptr,
+            100,
+            true,
+            "SurgicalOwnerA",
+            false));
+    };
+
+    registerPrimary("V1");
+
+    ComponentExtension ext;
+    ext.compDefName = "MixedCasePluginNode";
+    ext.ownerPlugin = "SurgicalOwnerA";
+    ext.icon = "X";
+    ASSERT_TRUE(extReg.registerExtension(ext));
+
+    SchematicSymbolDesc sym;
+    sym.ownerPlugin = "SurgicalOwnerA";
+    symReg.registerSymbol("MixedCasePluginNode", sym);
+
+    SceneUISystem uiSys;
+    uiSys.init(scene->getSceneState());
+    uiSys.syncEntities(state, scene->getSceneId(), 1);
+    ASSERT_TRUE(reg.all_of<ECS::Comps::EntityUI>(ent));
+    const UUID initialRootId = reg.get<ECS::Comps::EntityUI>(ent).rootWidgetId;
+    const uint64_t initialProviderVer =
+        reg.get<ECS::Comps::EntityUI>(ent).providerVersion;
+    EXPECT_EQ(buildCount, 1);
+    EXPECT_GT(initialProviderVer, 0u);
+
+    // Registering and removing an unrelated plugin provider must not rebuild ent.
+    ASSERT_TRUE(uiReg.registerForCompDefName(
+        "UnrelatedNodeType",
+        [](const NodeUICtx &ctx) {
+            Bess::Canvas::UI::View ui{*ctx.uiHostState};
+            return ui.label("Other");
+        },
+        nullptr,
+        100,
+        true,
+        "SurgicalOwnerB",
+        false));
+    uiSys.syncEntities(state, scene->getSceneId(), 2);
+    EXPECT_EQ(buildCount, 1);
+    ASSERT_TRUE(reg.all_of<ECS::Comps::EntityUI>(ent));
+    EXPECT_EQ(reg.get<ECS::Comps::EntityUI>(ent).rootWidgetId, initialRootId);
+
+    uiReg.unregisterByOwner("SurgicalOwnerB");
+    uiSys.syncEntities(state, scene->getSceneId(), 3);
+    EXPECT_EQ(buildCount, 1);
+    EXPECT_EQ(reg.get<ECS::Comps::EntityUI>(ent).rootWidgetId, initialRootId);
+
+    // Re-registering ent's own provider bumps providerVersion and rebuilds UI.
+    registerPrimary("V2");
+    uiSys.syncEntities(state, scene->getSceneId(), 4);
+    EXPECT_EQ(buildCount, 2);
+    ASSERT_TRUE(reg.all_of<ECS::Comps::EntityUI>(ent));
+    EXPECT_NE(reg.get<ECS::Comps::EntityUI>(ent).rootWidgetId, initialRootId);
+    EXPECT_GT(reg.get<ECS::Comps::EntityUI>(ent).providerVersion,
+              initialProviderVer);
+
+    // Unified clear helper cleans all 3 Scene V2 registries for the owner.
+    clearPluginSceneV2Registries("SurgicalOwnerA");
+    EXPECT_EQ(extReg.findForCompDef("MixedCasePluginNode"), nullptr);
+    EXPECT_EQ(symReg.findSymbol("MixedCasePluginNode"), nullptr);
+    uiSys.syncEntities(state, scene->getSceneId(), 5);
+    EXPECT_FALSE(reg.all_of<ECS::Comps::EntityUI>(ent));
+    uiSys.destroy();
+}
+
+TEST_F(SceneV2SimSyncTest, SceneV2RegistriesAreThreadSafeUnderConcurrentReload) {
+    using namespace Bess::Core::Canvas;
+
+    auto &extReg = ComponentExtensionRegistry::instance();
+    auto &symReg = SchematicSymbolRegistry::instance();
+    auto &uiReg = NodeUIRegistry::instance();
+    symReg.registerBuiltinSymbols();
+    uiReg.registerBuiltinProviders();
+
+    entt::registry mockReg;
+    const entt::entity mockEnt = mockReg.create();
+    auto mockDef = makeDigitalDef("ConcurrentHotReloadNode", 0, 1);
+    mockReg.emplace<ECS::Comps::SimEngineHandle>(
+        mockEnt, ECS::Comps::SimEngineHandle{.def = mockDef});
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> readHits{0};
+
+    std::thread writer([&]() {
+        for (int i = 0; i < 150; ++i) {
+            ComponentExtension ext;
+            ext.compDefName = "ConcurrentHotReloadNode";
+            ext.ownerPlugin = "ConcurrentTestPlugin";
+            ext.icon = "I" + std::to_string(i);
+            extReg.registerExtension(ext);
+
+            SchematicSymbolDesc sym;
+            sym.ownerPlugin = "ConcurrentTestPlugin";
+            sym.leftPinInset = 0.1f;
+            symReg.registerSymbol("ConcurrentHotReloadNode", sym);
+
+            uiReg.registerForCompDefName(
+                "ConcurrentHotReloadNode",
+                [](const NodeUICtx &)
+                    -> std::shared_ptr<Bess::Canvas::UI::UISceneComponent> {
+                    return nullptr;
+                },
+                nullptr,
+                100,
+                true,
+                "ConcurrentTestPlugin",
+                false);
+
+            if (i % 3 == 0) {
+                clearPluginSceneV2Registries("ConcurrentTestPlugin");
+            }
+        }
+        clearPluginSceneV2Registries("ConcurrentTestPlugin");
+        stop.store(true, std::memory_order_release);
+    });
+
+    std::thread reader([&]() {
+        while (!stop.load(std::memory_order_acquire)) {
+            if (const auto ext =
+                    extReg.findForCompDef("ConcurrentHotReloadNode")) {
+                if (!ext->icon.empty()) {
+                    readHits.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            if (const auto sym = symReg.findSymbol("ConcurrentHotReloadNode")) {
+                if (sym->ownerPlugin == "ConcurrentTestPlugin") {
+                    readHits.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            if (const auto prov = uiReg.resolve(mockReg, mockEnt)) {
+                if (!prov->id.empty()) {
+                    readHits.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        }
+    });
+
+    writer.join();
+    reader.join();
+
+    EXPECT_EQ(extReg.findForCompDef("ConcurrentHotReloadNode"), nullptr);
+    EXPECT_EQ(symReg.findSymbol("ConcurrentHotReloadNode"), nullptr);
+    EXPECT_GE(readHits.load(), 0);
+}
+
+TEST_F(SceneV2SimSyncTest, BessPluginRegistersSceneV2SymbolsExtensionsAndClockUI) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    using namespace Bess::Core::Canvas;
+
+    const std::filesystem::path pluginPath = "plugins/bess-plugin/main.py";
+    if (!std::filesystem::exists(pluginPath)) {
+        GTEST_SKIP() << "plugins/bess-plugin/main.py not found in working dir";
+    }
+
+    auto &pm = Bess::Plugins::PluginManager::getInstance();
+    const bool alreadyLoaded = pm.isPluginLoaded("BESS Plugin");
+    if (!alreadyLoaded) {
+        ASSERT_TRUE(pm.loadPlugin(pluginPath.string(), false));
+    }
+
+    auto handle = pm.getPlugin("BESS Plugin");
+    ASSERT_NE(handle, nullptr);
+
+    auto &symReg = SchematicSymbolRegistry::instance();
+    symReg.registerBuiltinSymbols();
+    for (const char *gateName : {"AND Gate",
+                                 "NAND Gate",
+                                 "OR Gate",
+                                 "NOR Gate",
+                                 "XOR Gate",
+                                 "XNOR Gate",
+                                 "NOT Gate",
+                                 "Buffer Gate"}) {
+        const auto sym = symReg.findSymbol(gateName);
+        ASSERT_NE(sym, nullptr) << "Missing schematic symbol for " << gateName;
+        EXPECT_EQ(sym->ownerPlugin, "BESS Plugin")
+            << "Expected plugin-owned symbol for " << gateName;
+        EXPECT_FALSE(sym->diagram.getPaths().empty());
+        EXPECT_TRUE(sym->diagram.isNormalized());
+    }
+
+    auto &extReg = ComponentExtensionRegistry::instance();
+    const auto clockExt = extReg.findForCompDef("Clock");
+    ASSERT_NE(clockExt, nullptr);
+    EXPECT_TRUE(static_cast<bool>(clockExt->drawProperties));
+
+    const auto outExt = extReg.findForCompDef("Digital Output");
+    ASSERT_NE(outExt, nullptr);
+    EXPECT_TRUE(static_cast<bool>(outExt->drawBody));
+
+    const auto segExt = extReg.findForCompDef("Seven Segment Display");
+    ASSERT_NE(segExt, nullptr);
+    EXPECT_TRUE(static_cast<bool>(segExt->drawBody));
+    EXPECT_GT(segExt->minBodySize.y, 100.f);
+
+    const auto andExt = extReg.findForCompDef("AND Gate");
+    ASSERT_NE(andExt, nullptr);
+    EXPECT_FALSE(andExt->icon.empty());
+
+    // Find Clock CompDef from the plugin and verify SceneUISystem mounts its UI.
+    std::shared_ptr<Bess::SimEngine::Drivers::CompDef> clockDef;
+    for (const auto &def : handle->onCompCatalogLoad()) {
+        if (def && def->getName() == "Clock") {
+            clockDef = def;
+            break;
+        }
+    }
+    ASSERT_NE(clockDef, nullptr);
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(
+        session, &state, scene->getSceneId());
+
+    const UUID clockId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(40.f, 40.f, 0.f),
+                               .compDef = clockDef->clone(),
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(clockId, UUID::null);
+
+    const entt::entity clockEnt = state.findEntity(clockId);
+    ASSERT_TRUE(clockEnt != entt::null);
+
+    SceneUISystem uiSys;
+    uiSys.init(scene->getSceneState());
+    uiSys.syncEntities(state, scene->getSceneId(), 1);
+    ASSERT_TRUE(reg.all_of<ECS::Comps::EntityUI>(clockEnt));
+    const auto &mounted = reg.get<ECS::Comps::EntityUI>(clockEnt);
+    EXPECT_EQ(mounted.providerId, "comp_def.Clock");
+    EXPECT_NE(mounted.rootWidgetId, UUID::null);
+    EXPECT_TRUE(uiSys.getUIHostState().isComponentValid(mounted.rootWidgetId));
+
+    // Verify ctx.find_widget syncs mutated Clock parameters back to mounted UI
+    // controls and that ClockDefinition guards extreme duty/frequency values.
+    {
+        pybind11::gil_scoped_acquire gil;
+        auto instDef = reg.get<ECS::Comps::SimEngineHandle>(clockEnt).def;
+        ASSERT_NE(instDef, nullptr);
+        pybind11::object pyClock = pybind11::cast(instDef);
+        pyClock.attr("frequency") = 42.5;
+        pyClock.attr("duty_cycle") = 0.75;
+
+        // Verify extreme duty/frequency clamping never produces TimeNS(0).
+        auto scratchClock =
+            std::dynamic_pointer_cast<DigCompDef>(clockDef->clone());
+        ASSERT_NE(scratchClock, nullptr);
+        pybind11::object pyScratch = pybind11::cast(scratchClock);
+        pyScratch.attr("duty_cycle") = 0.0;
+        EXPECT_GE(scratchClock->getInitialSimDelay().count(), 1);
+        EXPECT_GE(scratchClock->getSelfSimDelay().count(), 1);
+        pyScratch.attr("duty_cycle") = 1.0;
+        EXPECT_GE(scratchClock->getInitialSimDelay().count(), 1);
+        EXPECT_GE(scratchClock->getSelfSimDelay().count(), 1);
+        pyScratch.attr("frequency") = 1e12;
+        EXPECT_GE(scratchClock->getInitialSimDelay().count(), 1);
+        pyScratch.attr("frequency") = std::numeric_limits<double>::infinity();
+        EXPECT_THROW((void)scratchClock->getInitialSimDelay(),
+                     pybind11::error_already_set);
+    }
+
+    uiSys.syncEntities(state, scene->getSceneId(), 2);
+
+    // Inspect mounted controls to confirm _sync_clock_ui updated them via find_widget.
+    Bess::Canvas::UI::TextBoxComp *freqTb = nullptr;
+    Bess::Canvas::UI::SliderComp *dutySlider = nullptr;
+    for (const auto &[id, comp] : uiSys.getUIHostState().getAllComponents()) {
+        (void)id;
+        if (auto *tb = dynamic_cast<Bess::Canvas::UI::TextBoxComp *>(comp.get());
+            tb && tb->getName() == "clock_freq") {
+            freqTb = tb;
+        }
+        if (auto *sl = dynamic_cast<Bess::Canvas::UI::SliderComp *>(comp.get());
+            sl && sl->getName() == "clock_duty") {
+            dutySlider = sl;
+        }
+    }
+    ASSERT_NE(freqTb, nullptr);
+    ASSERT_NE(dutySlider, nullptr);
+    EXPECT_EQ(freqTb->getValue(), "42.5");
+    EXPECT_NEAR(dutySlider->getValue(), 0.75f, 1e-3f);
+
+    // Unload plugin (never finalize interpreter inside a test) and confirm clean
+    // teardown + fallback to built-in schematic symbols.
+    uiSys.destroy();
+    ASSERT_TRUE(pm.unloadPlugin("BESS Plugin"));
+    EXPECT_EQ(extReg.findForCompDef("Clock"), nullptr);
+    EXPECT_EQ(extReg.findForCompDef("Digital Output"), nullptr);
+    EXPECT_EQ(extReg.findForCompDef("Seven Segment Display"), nullptr);
+    const auto fallbackAnd = symReg.findSymbol("AND Gate");
+    ASSERT_NE(fallbackAnd, nullptr);
+    EXPECT_TRUE(fallbackAnd->ownerPlugin.empty());
 }

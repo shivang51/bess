@@ -411,6 +411,7 @@ namespace Bess::Core::Canvas::ECS::Comps {
         UUID rootWidgetId = UUID::null;
         std::string providerId;
         uint64_t syncedRevision = 0;
+        uint64_t providerVersion = 0;
         size_t portSignature = 0;
         bool layoutDirty = true;
         bool forceSync = true;

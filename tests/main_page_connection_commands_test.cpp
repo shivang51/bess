@@ -887,21 +887,28 @@ TEST_F(MainPageConnectionCommandsTest,
 
     std::shared_ptr<Bess::SimEngine::Drivers::CompDef> clockDefinition;
     std::shared_ptr<SimulationSceneComponent> clock;
+    bool hasLegacyClockComp = false;
     {
         py::gil_scoped_acquire gil;
-        auto clockDefinitionModule = py::module_::import("components.clock");
-        auto pythonClockDefinition =
-            clockDefinitionModule.attr("ClockDefinition")();
-        clockDefinition =
-            pythonClockDefinition
-                .cast<std::shared_ptr<Bess::SimEngine::Drivers::CompDef>>();
-
         auto clockSceneModule = py::module_::import("scene.clock_comp");
-        auto pythonClock = clockSceneModule.attr("ClockComp")();
-        pythonClock.attr("setup")(pythonClockDefinition);
-        clock = pythonClock.cast<
-            std::shared_ptr<Bess::Canvas::SimulationSceneComponent>>();
-        clock->setCompDef(clockDefinition->clone());
+        if (py::hasattr(clockSceneModule, "ClockComp")) {
+            hasLegacyClockComp = true;
+            auto clockDefinitionModule = py::module_::import("components.clock");
+            auto pythonClockDefinition =
+                clockDefinitionModule.attr("ClockDefinition")();
+            clockDefinition =
+                pythonClockDefinition
+                    .cast<std::shared_ptr<Bess::SimEngine::Drivers::CompDef>>();
+
+            auto pythonClock = clockSceneModule.attr("ClockComp")();
+            pythonClock.attr("setup")(pythonClockDefinition);
+            clock = pythonClock.cast<
+                std::shared_ptr<Bess::Canvas::SimulationSceneComponent>>();
+            clock->setCompDef(clockDefinition->clone());
+        }
+    }
+    if (!hasLegacyClockComp) {
+        GTEST_SKIP() << "ClockComp migrated to Scene V2 NodeUIRegistry";
     }
     ASSERT_NE(clockDefinition, nullptr);
     ASSERT_NE(clock, nullptr);

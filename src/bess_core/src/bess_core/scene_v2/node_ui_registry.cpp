@@ -8,6 +8,7 @@
 #include "bess_core/scene/scene_ui/controls/text_box_comp.h"
 #include "bess_core/scene/scene_ui/controls/toggle_btn_comp.h"
 #include "bess_core/scene/scene_ui/ui_view.h"
+#include "bess_core/scene_v2/component_extension_registry.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/scene_ui_system.h"
 #include "bess_core/scene_v2/slot_ops.h"
@@ -16,6 +17,7 @@
 #include "common/logger.h"
 
 #include <algorithm>
+#include <atomic>
 #include <format>
 
 namespace Bess::Core::Canvas {
@@ -92,20 +94,19 @@ namespace Bess::Core::Canvas {
                 });
         }
 
-        float measureMaxPortLabelWidth(const NodeUICtx &ctx,
-                                       ::Bess::SimEngine::PortDirection dir) {
-            if (!ctx.sceneState || !ctx.renderer) {
+        float measureMaxPortLabelWidthForPorts(
+            const entt::registry &reg,
+            const std::vector<entt::entity> &ports,
+            const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer) {
+            if (!renderer) {
                 return 0.f;
             }
-            const auto &reg = ctx.sceneState->getRegistry();
-            const auto ports = SlotsV2::collectOrderedPorts(
-                *ctx.sceneState, reg, ctx.entity, dir);
             const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
             float maxW = 0.f;
             for (const entt::entity pEnt : ports) {
                 if (const auto *lbl = reg.try_get<ECS::Comps::Label>(pEnt);
                     lbl && !lbl->text.empty()) {
-                    const auto sz = ctx.renderer->measureText(
+                    const auto sz = renderer->measureText(
                         lbl->text, {.fontSize = styles.slotLabelSize});
                     maxW = std::max(maxW, sz.x);
                 }
@@ -113,12 +114,32 @@ namespace Bess::Core::Canvas {
             return maxW;
         }
 
+        float computePortColumnInset(const entt::registry &reg,
+                                     const std::vector<entt::entity> &ports,
+                                     const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer,
+                                     bool collapseWhenEmpty) {
+            const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
+            if (collapseWhenEmpty && ports.empty()) {
+                return styles.paddingX;
+            }
+            const float maxLblW =
+                measureMaxPortLabelWidthForPorts(reg, ports, renderer);
+            return styles.paddingX + (styles.slotRadius * 2.f) + 4.f +
+                   (maxLblW > 0.f ? maxLblW + 5.f : 2.f);
+        }
+
         float computeInputBoxLeftInset(const NodeUICtx &ctx) {
             const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
-            const float maxInW = measureMaxPortLabelWidth(
-                ctx, ::Bess::SimEngine::PortDirection::input);
-            return styles.paddingX + (styles.slotRadius * 2.f) + 4.f +
-                   (maxInW > 0.f ? maxInW + 5.f : 2.f);
+            if (!ctx.sceneState) {
+                return styles.paddingX + (styles.slotRadius * 2.f) + 6.f;
+            }
+            const auto &reg = ctx.sceneState->getRegistry();
+            const auto inPorts = SlotsV2::collectOrderedPorts(
+                *ctx.sceneState,
+                reg,
+                ctx.entity,
+                ::Bess::SimEngine::PortDirection::input);
+            return computePortColumnInset(reg, inPorts, ctx.renderer, false);
         }
 
         float computeOutputRightInset(const NodeUICtx &ctx) {
@@ -132,13 +153,7 @@ namespace Bess::Core::Canvas {
                 reg,
                 ctx.entity,
                 ::Bess::SimEngine::PortDirection::output);
-            if (outPorts.empty()) {
-                return styles.paddingX;
-            }
-            const float maxOutW = measureMaxPortLabelWidth(
-                ctx, ::Bess::SimEngine::PortDirection::output);
-            return styles.paddingX + (styles.slotRadius * 2.f) + 4.f +
-                   (maxOutW > 0.f ? maxOutW + 5.f : 2.f);
+            return computePortColumnInset(reg, outPorts, ctx.renderer, true);
         }
 
         void applyDigitalToggleColors(UI::ToggleBtnComp &toggle) {
@@ -838,6 +853,23 @@ namespace Bess::Core::Canvas {
         }
     } // namespace
 
+    namespace {
+        std::atomic<bool> g_nodeUIRegistryAlive{false};
+    }
+
+    NodeUIRegistry::NodeUIRegistry()
+        : m_providers(std::make_shared<ProviderList>()) {
+        g_nodeUIRegistryAlive.store(true, std::memory_order_release);
+    }
+
+    NodeUIRegistry::~NodeUIRegistry() {
+        g_nodeUIRegistryAlive.store(false, std::memory_order_release);
+    }
+
+    bool NodeUIRegistry::isAlive() noexcept {
+        return g_nodeUIRegistryAlive.load(std::memory_order_acquire);
+    }
+
     NodeUIRegistry &NodeUIRegistry::instance() {
         static NodeUIRegistry inst;
         return inst;
@@ -850,31 +882,74 @@ namespace Bess::Core::Canvas {
             return false;
         }
 
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const uint64_t nextVersion =
+            m_version.fetch_add(1, std::memory_order_acq_rel) + 1;
+        provider.registrationVersion = nextVersion;
+
+        auto next = std::make_shared<ProviderList>(*m_providers);
         // Replace existing entry with the same id to support plugin hot-reload.
-        std::erase_if(m_providers, [&](const NodeUIProvider &p) {
-            return p.id == provider.id;
+        std::erase_if(*next, [&](const std::shared_ptr<const NodeUIProvider> &p) {
+            return p && p->id == provider.id;
         });
 
-        m_providers.push_back(std::move(provider));
+        next->push_back(
+            std::make_shared<const NodeUIProvider>(std::move(provider)));
         std::ranges::stable_sort(
-            m_providers, [](const NodeUIProvider &a, const NodeUIProvider &b) {
-                if (a.priority != b.priority) {
-                    return a.priority > b.priority;
+            *next,
+            [](const std::shared_ptr<const NodeUIProvider> &a,
+               const std::shared_ptr<const NodeUIProvider> &b) {
+                if (a->priority != b->priority) {
+                    return a->priority > b->priority;
                 }
-                return a.id < b.id;
+                return a->id < b->id;
             });
-        ++m_version;
+        m_providers = std::move(next);
         return true;
     }
 
     bool NodeUIRegistry::unregisterProvider(const std::string &id) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto next = std::make_shared<ProviderList>(*m_providers);
         const size_t removed = std::erase_if(
-            m_providers, [&](const NodeUIProvider &p) { return p.id == id; });
+            *next, [&](const std::shared_ptr<const NodeUIProvider> &p) {
+                return p && p->id == id;
+            });
         if (removed > 0) {
-            ++m_version;
+            m_providers = std::move(next);
+            m_version.fetch_add(1, std::memory_order_release);
             return true;
         }
         return false;
+    }
+
+    void NodeUIRegistry::unregisterByOwner(const std::string &ownerPlugin) {
+        if (ownerPlugin.empty()) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto next = std::make_shared<ProviderList>(*m_providers);
+        const size_t removed = std::erase_if(
+            *next, [&](const std::shared_ptr<const NodeUIProvider> &p) {
+                return p && p->ownerPlugin == ownerPlugin;
+            });
+        if (removed > 0) {
+            m_providers = std::move(next);
+            m_version.fetch_add(1, std::memory_order_release);
+        }
+    }
+
+    void NodeUIRegistry::clearPluginProviders() {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto next = std::make_shared<ProviderList>(*m_providers);
+        const size_t removed = std::erase_if(
+            *next, [](const std::shared_ptr<const NodeUIProvider> &p) {
+                return p && !p->ownerPlugin.empty();
+            });
+        if (removed > 0) {
+            m_providers = std::move(next);
+            m_version.fetch_add(1, std::memory_order_release);
+        }
     }
 
     bool NodeUIRegistry::registerForCompDefName(
@@ -885,49 +960,131 @@ namespace Bess::Core::Canvas {
                            ::Bess::Canvas::UI::UISceneComponent &root,
                            uint64_t simRevision)> sync,
         int priority,
-        bool autoFitEntityScale) {
-        if (compDefName.empty() || !build) {
+        bool autoFitEntityScale,
+        const std::string &ownerPlugin,
+        bool syncEveryFrame) {
+        const std::string normalizedName = normalizeRegistryKey(compDefName);
+        if (normalizedName.empty() || !build) {
             return false;
         }
 
         NodeUIProvider provider;
         provider.id = "comp_def." + compDefName;
+        provider.ownerPlugin = ownerPlugin;
         provider.priority = priority;
         provider.autoFitEntityScale = autoFitEntityScale;
-        provider.matches = [compDefName](const entt::registry &reg,
-                                         entt::entity ent) -> bool {
+        provider.syncEveryFrame = syncEveryFrame;
+        provider.matches = [normalizedName](const entt::registry &reg,
+                                            entt::entity ent) -> bool {
             const auto *handle = reg.try_get<ECS::Comps::SimEngineHandle>(ent);
             return handle && handle->def &&
-                   handle->def->getName() == compDefName;
+                   normalizeRegistryKey(handle->def->getName()) ==
+                       normalizedName;
         };
         provider.build = std::move(build);
         provider.sync = std::move(sync);
+
+        provider.computeAnchorPos =
+            [](const NodeUICtx &ctx,
+               const UI::UISceneComponent &root) -> glm::vec3 {
+            const auto &reg = ctx.sceneState->getRegistry();
+            const auto &tf = reg.get<ECS::Comps::Transform>(ctx.entity);
+            const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
+            const glm::vec2 uiSize =
+                root.getUINode() ? root.getUINode()->getDrawSize()
+                                 : glm::vec2{0.f};
+
+            const auto inPorts = SlotsV2::collectOrderedPorts(
+                *ctx.sceneState,
+                reg,
+                ctx.entity,
+                ::Bess::SimEngine::PortDirection::input);
+            const float leftInset =
+                computePortColumnInset(reg, inPorts, ctx.renderer, true);
+
+            const float nodeLeft = tf.position.x - (tf.scale.x * 0.5f);
+            const float nodeTop = tf.position.y - (tf.scale.y * 0.5f);
+            const float topY = nodeTop + styles.headerHeight + styles.paddingY;
+
+            return {
+                nodeLeft + leftInset + (uiSize.x * 0.5f),
+                topY + (uiSize.y * 0.5f),
+                tf.position.z + SceneUISystem::kMountedUIOffsetZ,
+            };
+        };
+
+        provider.computeMinNodeWidth =
+            [](const NodeUICtx &ctx,
+               const UI::UISceneComponent &root) -> float {
+            const auto &reg = ctx.sceneState->getRegistry();
+            const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
+            const glm::vec2 uiSize =
+                root.getUINode() ? root.getUINode()->getDrawSize()
+                                 : glm::vec2{0.f};
+
+            const auto inPorts = SlotsV2::collectOrderedPorts(
+                *ctx.sceneState,
+                reg,
+                ctx.entity,
+                ::Bess::SimEngine::PortDirection::input);
+            const auto outPorts = SlotsV2::collectOrderedPorts(
+                *ctx.sceneState,
+                reg,
+                ctx.entity,
+                ::Bess::SimEngine::PortDirection::output);
+
+            const float leftInset =
+                computePortColumnInset(reg, inPorts, ctx.renderer, true);
+            const float rightInset =
+                outPorts.empty()
+                    ? styles.paddingX
+                    : (computePortColumnInset(
+                           reg, outPorts, ctx.renderer, true) +
+                       6.f);
+
+            return leftInset + uiSize.x + rightInset;
+        };
+
         return registerProvider(std::move(provider));
     }
 
-    const NodeUIProvider *NodeUIRegistry::resolve(const entt::registry &reg,
-                                                  entt::entity entity) const {
-        for (const auto &provider : m_providers) {
-            if (provider.matches && provider.matches(reg, entity)) {
-                return &provider;
+    std::shared_ptr<const NodeUIProvider>
+    NodeUIRegistry::resolve(const entt::registry &reg,
+                            entt::entity entity) const {
+        std::shared_ptr<const ProviderList> snapshot;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            snapshot = m_providers;
+        }
+        if (!snapshot) {
+            return nullptr;
+        }
+        for (const auto &provider : *snapshot) {
+            if (provider && provider->matches &&
+                provider->matches(reg, entity)) {
+                return provider;
             }
         }
         return nullptr;
     }
 
     void NodeUIRegistry::registerBuiltinProviders() {
-        if (m_builtinsRegistered) {
-            return;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_builtinsRegistered) {
+                return;
+            }
+            m_builtinsRegistered = true;
         }
-        m_builtinsRegistered = true;
         registerProvider(makeSimInputProvider());
         registerProvider(makeSimOutputReadoutProvider());
         registerProvider(makeUnconnectedInputBoxesProvider());
     }
 
     void NodeUIRegistry::clear() {
-        m_providers.clear();
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_providers = std::make_shared<ProviderList>();
         m_builtinsRegistered = false;
-        ++m_version;
+        m_version.fetch_add(1, std::memory_order_release);
     }
 } // namespace Bess::Core::Canvas

@@ -1,15 +1,20 @@
+#include "../safe_py_callable.h"
 #include "bess_core/scene/scene_state/scene_state.h"
 #include "bess_core/scene/scene_ui/controls/button_comp.h"
+#include "bess_core/scene/scene_ui/controls/checkbox_comp.h"
 #include "bess_core/scene/scene_ui/controls/container_comp.h"
 #include "bess_core/scene/scene_ui/controls/dropdown_comp.h"
 #include "bess_core/scene/scene_ui/controls/label_comp.h"
+#include "bess_core/scene/scene_ui/controls/scalar_input_comp.h"
 #include "bess_core/scene/scene_ui/controls/slider_comp.h"
 #include "bess_core/scene/scene_ui/controls/spacer_comp.h"
 #include "bess_core/scene/scene_ui/controls/text_box_comp.h"
+#include "bess_core/scene/scene_ui/controls/toggle_btn_comp.h"
 #include "bess_core/scene/scene_ui/layout.h"
 #include "bess_core/scene/scene_ui/ui_scene_component.h"
 #include "bess_core/style/bess_theme.h"
 #include "common/bess_uuid.h"
+#include "common/logger.h"
 #include "common/types.h"
 
 #include <cstdint>
@@ -47,6 +52,9 @@ namespace {
         }
         return ids;
     }
+
+    using Bess::PyBindings::invokeSafeVoid;
+    using Bess::PyBindings::SafePyCallable;
 } // namespace
 
 void bind_scene_ui(py::module_ &m) {
@@ -188,7 +196,9 @@ void bind_scene_ui(py::module_ &m) {
         .def_readwrite("flex_basis_unit", &UI::UIElementStyle::flexBasisUnit)
         .def_readwrite("pos_mode", &UI::UIElementStyle::posMode)
         .def_readwrite("z_val", &UI::UIElementStyle::zVal)
-        .def_readwrite("draw_pivot", &UI::UIElementStyle::drawPivot);
+        .def_readwrite("draw_pivot", &UI::UIElementStyle::drawPivot)
+        .def_readwrite("border_radius", &UI::UIElementStyle::borderRadius)
+        .def_readwrite("draw_bg", &UI::UIElementStyle::drawBg);
     m.attr("UIStyle") = uiElementStyleBinding;
 
     auto uiNodeBinding = py::class_<UI::UINode>(m, "UINode");
@@ -384,7 +394,9 @@ void bind_scene_ui(py::module_ &m) {
              py::arg("state"),
              py::arg_v("caller", UUID::null, "UUID.null"))
         .def("on_draw", &UI::UISceneComponent::onDraw)
-        .def("get_type_name", &UI::UISceneComponent::getTypeName);
+        .def("get_type_name", &UI::UISceneComponent::getTypeName)
+        .def("is_focused",
+             [](const UI::UISceneComponent &self) { return self.getFocused(); });
 
     py::class_<UI::ContainerComp, UI::UISceneComponent, py::smart_holder>(
         m, "ContainerComp")
@@ -464,13 +476,20 @@ void bind_scene_ui(py::module_ &m) {
         .def_static(
             "create",
             [](const std::string &label,
-               const Bess::Canvas::UI::UIButtonCallback &callback,
+               py::object callback,
                const Bess::Canvas::UI::CompConfig &config = {}) {
+                UI::UIButtonCallback cppCb = nullptr;
+                if (!callback.is_none()) {
+                    SafePyCallable safeCb(std::move(callback));
+                    cppCb = [safeCb]() {
+                        invokeSafeVoid(safeCb, "button.clicked");
+                    };
+                }
                 return Bess::Canvas::UI::ButtonComp::create(
-                    label, callback, config);
+                    label, cppCb, config);
             },
             py::arg("label"),
-            py::arg("callback"),
+            py::arg("callback") = py::none(),
             py::arg("config") = Bess::Canvas::UI::CompConfig{});
 
     py::class_<UI::TextBoxComp, UI::UISceneComponent, py::smart_holder>(
@@ -479,20 +498,66 @@ void bind_scene_ui(py::module_ &m) {
         .def_static(
             "create",
             [](const std::string &value = "",
-               const Bess::Canvas::UI::UITextBoxCallback &changedCallback =
-                   nullptr,
+               py::object changedCallback = py::none(),
                const Bess::Canvas::UI::CompConfig &config = {}) {
+                UI::UITextBoxCallback cppCb = nullptr;
+                if (!changedCallback.is_none()) {
+                    SafePyCallable safeCb(std::move(changedCallback));
+                    cppCb = [safeCb](const std::string &val) {
+                        invokeSafeVoid(safeCb, "text_box.changed", val);
+                    };
+                }
                 return Bess::Canvas::UI::TextBoxComp::create(
-                    value, changedCallback, config);
+                    value, cppCb, config);
             },
             py::arg("value") = "",
-            py::arg("changed_callback") = nullptr,
+            py::arg("changed_callback") = py::none(),
             py::arg("config") = Bess::Canvas::UI::CompConfig{})
+        .def("get_value",
+             [](const UI::TextBoxComp &self) { return self.getValue(); })
+        .def("set_value", &UI::TextBoxComp::setValue, py::arg("value"))
         .def("set_tb_size", &UI::TextBoxComp::setTextBoxSize)
         .def("set_max_length", &UI::TextBoxComp::setMaxLength)
         .def("set_placeholder", &UI::TextBoxComp::setPlaceholder)
-        .def("set_submit_cb", &UI::TextBoxComp::setSubmittedCallback)
-        .def("set_cancel_cb", &UI::TextBoxComp::setCanceledCallback);
+        .def(
+            "set_change_cb",
+            [](UI::TextBoxComp &self, py::object cb) {
+                if (cb.is_none()) {
+                    self.setChangedCallback(nullptr);
+                    return;
+                }
+                SafePyCallable safeCb(std::move(cb));
+                self.setChangedCallback([safeCb](const std::string &val) {
+                    invokeSafeVoid(safeCb, "text_box.changed", val);
+                });
+            },
+            py::arg("callback"))
+        .def(
+            "set_submit_cb",
+            [](UI::TextBoxComp &self, py::object cb) {
+                if (cb.is_none()) {
+                    self.setSubmittedCallback(nullptr);
+                    return;
+                }
+                SafePyCallable safeCb(std::move(cb));
+                self.setSubmittedCallback([safeCb](const std::string &val) {
+                    invokeSafeVoid(safeCb, "text_box.submitted", val);
+                });
+            },
+            py::arg("callback"))
+        .def(
+            "set_cancel_cb",
+            [](UI::TextBoxComp &self, py::object cb) {
+                if (cb.is_none()) {
+                    self.setCanceledCallback(nullptr);
+                    return;
+                }
+                SafePyCallable safeCb(std::move(cb));
+                self.setCanceledCallback([safeCb](const std::string &val) {
+                    invokeSafeVoid(safeCb, "text_box.canceled", val);
+                });
+            },
+            py::arg("callback"));
 
     py::class_<UI::SliderComp, UI::UISceneComponent, py::smart_holder>(m,
                                                                        "Slider")
@@ -503,21 +568,45 @@ void bind_scene_ui(py::module_ &m) {
                float initialValue,
                float minValue,
                float maxValue,
-               const Bess::Canvas::UI::UISliderCallback &callback,
+               py::object callback = py::none(),
                const Bess::Canvas::UI::CompConfig &config = {}) {
+                UI::UISliderCallback cppCb = nullptr;
+                if (!callback.is_none()) {
+                    SafePyCallable safeCb(std::move(callback));
+                    cppCb = [safeCb](float val) {
+                        invokeSafeVoid(safeCb, "slider.changed", val);
+                    };
+                }
                 return Bess::Canvas::UI::SliderComp::create(
-                    label, initialValue, minValue, maxValue, callback, config);
+                    label, initialValue, minValue, maxValue, cppCb, config);
             },
             py::arg("label"),
             py::arg("initial_value"),
             py::arg("min_value"),
             py::arg("max_value"),
-            py::arg("callback") = nullptr,
+            py::arg("callback") = py::none(),
             py::arg("config") = Bess::Canvas::UI::CompConfig{})
         .def("set_slider_size", &UI::SliderComp::setSliderSize)
-        .def("set_change_cb", &UI::SliderComp::setChangedCallback)
+        .def(
+            "set_change_cb",
+            [](UI::SliderComp &self, py::object cb) {
+                if (cb.is_none()) {
+                    self.setChangedCallback(nullptr);
+                    return;
+                }
+                SafePyCallable safeCb(std::move(cb));
+                self.setChangedCallback([safeCb](float val) {
+                    invokeSafeVoid(safeCb, "slider.changed", val);
+                });
+            },
+            py::arg("callback"))
         .def("set_value", &UI::SliderComp::setValue)
         .def("get_value", &UI::SliderComp::getValue)
+        .def("set_step", &UI::SliderComp::setStep)
+        .def("get_step", &UI::SliderComp::getStep)
+        .def("set_show_label", &UI::SliderComp::setShowLabel)
+        .def("set_show_value", &UI::SliderComp::setShowValue)
+        .def("set_value_precision", &UI::SliderComp::setValuePrecision)
         .def_property("thumb_radius",
                       py::overload_cast<>(&UI::SliderComp::getThumbRadius),
                       &UI::SliderComp::setThumbRadius);
@@ -538,21 +627,44 @@ void bind_scene_ui(py::module_ &m) {
             [](const std::vector<Bess::Canvas::UI::UIDropdownOption> &options =
                    {},
                size_t selectedIndex = 0,
-               const Bess::Canvas::UI::UIDropdownCallback &changedCallback =
-                   nullptr,
+               py::object changedCallback = py::none(),
                const Bess::Canvas::UI::CompConfig &config = {}) {
+                UI::UIDropdownCallback cppCb = nullptr;
+                if (!changedCallback.is_none()) {
+                    SafePyCallable safeCb(std::move(changedCallback));
+                    cppCb = [safeCb](size_t idx,
+                                     const UI::UIDropdownOption &opt) {
+                        invokeSafeVoid(safeCb, "dropdown.changed", idx, opt);
+                    };
+                }
                 return Bess::Canvas::UI::DropdownComp::create(
-                    options, selectedIndex, changedCallback, config);
+                    options, selectedIndex, cppCb, config);
             },
             py::arg("options") =
                 std::vector<Bess::Canvas::UI::UIDropdownOption>{},
             py::arg("selected_index") = 0,
-            py::arg("changed_callback") = nullptr,
+            py::arg("changed_callback") = py::none(),
             py::arg("config") = Bess::Canvas::UI::CompConfig{})
         .def("set_options", &UI::DropdownComp::setOptions)
         .def("set_selected_index", &UI::DropdownComp::setSelectedIndex)
         .def("get_selected_index", &UI::DropdownComp::getSelectedIndex)
-        .def("set_changed_cb", &UI::DropdownComp::setChangedCallback);
+        .def("set_header_size", &UI::DropdownComp::setHeaderSize)
+        .def("set_menu_width", &UI::DropdownComp::setMenuWidth)
+        .def("set_item_height", &UI::DropdownComp::setItemHeight)
+        .def(
+            "set_changed_cb",
+            [](UI::DropdownComp &self, py::object cb) {
+                if (cb.is_none()) {
+                    self.setChangedCallback(nullptr);
+                    return;
+                }
+                SafePyCallable safeCb(std::move(cb));
+                self.setChangedCallback(
+                    [safeCb](size_t idx, const UI::UIDropdownOption &opt) {
+                        invokeSafeVoid(safeCb, "dropdown.changed", idx, opt);
+                    });
+            },
+            py::arg("callback"));
 
     py::class_<UI::LabelComp, UI::UISceneComponent, py::smart_holder>(m,
                                                                       "Label")
@@ -565,4 +677,50 @@ void bind_scene_ui(py::module_ &m) {
             },
             py::arg("text"),
             py::arg("config") = Bess::Canvas::UI::CompConfig{});
+
+    py::class_<UI::ToggleBtnComp, UI::UISceneComponent, py::smart_holder>(
+        m, "ToggleBtn")
+        .def(py::init<>())
+        .def("get_toggled",
+             [](const UI::ToggleBtnComp &self) { return self.getToggled(); })
+        .def("set_toggled", &UI::ToggleBtnComp::setToggled, py::arg("toggled"))
+        .def("set_show_label", &UI::ToggleBtnComp::setShowLabel)
+        .def("set_track_size", &UI::ToggleBtnComp::setTrackSize)
+        .def("set_thumb_size", &UI::ToggleBtnComp::setThumbSize);
+
+    py::class_<UI::ScalarInputComp, UI::UISceneComponent, py::smart_holder>(
+        m, "ScalarInput")
+        .def(py::init<>())
+        .def("get_value", &UI::ScalarInputComp::getValue)
+        .def("set_value", &UI::ScalarInputComp::setValue, py::arg("value"))
+        .def("set_value_range",
+             &UI::ScalarInputComp::setValueRange,
+             py::arg("min_value"),
+             py::arg("max_value"))
+        .def("set_step", &UI::ScalarInputComp::setStep, py::arg("step"))
+        .def("set_input_size",
+             &UI::ScalarInputComp::setInputSize,
+             py::arg("size"))
+        .def(
+            "set_submit_cb",
+            [](UI::ScalarInputComp &self, py::object cb) {
+                if (cb.is_none()) {
+                    self.setSubmittedCallback(nullptr);
+                    return;
+                }
+                SafePyCallable safeCb(std::move(cb));
+                self.setSubmittedCallback([safeCb](double val) {
+                    invokeSafeVoid(safeCb, "scalar_input.submitted", val);
+                });
+            },
+            py::arg("callback"));
+
+    py::class_<UI::CheckboxComp, UI::UISceneComponent, py::smart_holder>(
+        m, "Checkbox")
+        .def(py::init<>())
+        .def("get_checked",
+             [](const UI::CheckboxComp &self) { return self.getChecked(); })
+        .def("set_checked", &UI::CheckboxComp::setChecked, py::arg("checked"))
+        .def("set_show_label", &UI::CheckboxComp::setShowLabel)
+        .def("set_box_size", &UI::CheckboxComp::setBoxSize);
 }

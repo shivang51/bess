@@ -10,9 +10,11 @@
 #include "common/bess_uuid.h"
 #include "entt/entt.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -35,8 +37,11 @@ namespace Bess::Core::Canvas {
     // so C++ and Python plugins can customize any component cleanly.
     struct BESS_API NodeUIProvider {
         std::string id;
+        std::string ownerPlugin;
         int priority = 0;
+        uint64_t registrationVersion = 0;
         bool autoFitEntityScale = true;
+        bool syncEveryFrame = false;
 
         std::function<bool(const entt::registry &reg, entt::entity entity)>
             matches;
@@ -63,9 +68,13 @@ namespace Bess::Core::Canvas {
     class BESS_API NodeUIRegistry {
       public:
         static NodeUIRegistry &instance();
+        static bool isAlive() noexcept;
+        ~NodeUIRegistry();
 
         bool registerProvider(NodeUIProvider provider);
         bool unregisterProvider(const std::string &id);
+        void unregisterByOwner(const std::string &ownerPlugin);
+        void clearPluginProviders();
 
         // Convenience hook for C++ and Python plugins to register custom UI
         // directly by simulation CompDef name.
@@ -77,24 +86,29 @@ namespace Bess::Core::Canvas {
                                ::Bess::Canvas::UI::UISceneComponent &root,
                                uint64_t simRevision)> sync = nullptr,
             int priority = 100,
-            bool autoFitEntityScale = true);
+            bool autoFitEntityScale = true,
+            const std::string &ownerPlugin = "",
+            bool syncEveryFrame = false);
 
-        const NodeUIProvider *resolve(const entt::registry &reg,
-                                      entt::entity entity) const;
+        [[nodiscard]] std::shared_ptr<const NodeUIProvider>
+        resolve(const entt::registry &reg, entt::entity entity) const;
 
         void registerBuiltinProviders();
 
-        uint64_t version() const noexcept {
-            return m_version;
+        [[nodiscard]] uint64_t version() const noexcept {
+            return m_version.load(std::memory_order_acquire);
         }
 
         void clear();
 
       private:
-        NodeUIRegistry() = default;
+        NodeUIRegistry();
 
-        std::vector<NodeUIProvider> m_providers;
-        uint64_t m_version = 1;
+        using ProviderList = std::vector<std::shared_ptr<const NodeUIProvider>>;
+
+        mutable std::mutex m_mutex;
+        std::shared_ptr<const ProviderList> m_providers;
+        std::atomic<uint64_t> m_version{1};
         bool m_builtinsRegistered = false;
     };
 } // namespace Bess::Core::Canvas

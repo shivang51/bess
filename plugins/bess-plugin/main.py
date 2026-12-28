@@ -1,31 +1,22 @@
 from typing import override
 
 from bessplug import Plugin
-from bessplug.api import bess_ui, sim_engine
+from bessplug.api import bess_ui, scene_v2, sim_engine
 from bessplug.api.common import vec2
 from bessplug.api.sim_engine.driver import CompDef
 
 from components import seven_segment_display, seven_segment_display_driver
-
-# from components.alu_74LS181 import dm74ls181
-from components.combinational_circuits import combinational_circuits
-from components.digital_gates import (
-    digital_gates,
-    schematic_diagrams as digital_gates_schematics,
-)
-from components.latches import latches
-
-from components.flip_flops import flip_flops
-
-from components.tristate_buffer import tristate_buffer_def
-from scene.digital_gate_comp import DigitalGateComp
-from scene.output_comp import OutputComp
-
-from scene.seven_seg_disp_comp import SevenSegDispComp
-from ui.scripting_panel import ScriptingPanel
-
 from components.clock import clock_def
-from scene.clock_comp import ClockComp
+from components.combinational_circuits import combinational_circuits
+from components.digital_gates import digital_gates
+from components.flip_flops import flip_flops
+from components.latches import latches
+from components.tristate_buffer import tristate_buffer_def
+from scene.clock_comp import register_clock
+from scene.digital_gate_comp import register_digital_gates
+from scene.output_comp import register_digital_output
+from scene.seven_seg_disp_comp import register_seven_seg_display
+from ui.scripting_panel import ScriptingPanel
 from ui.truth_table_panel import TruthTablePanel
 
 
@@ -54,32 +45,18 @@ class BessPlugin(Plugin):
         ]
 
     @override
-    def has_sim_scene_comp(self, def_name) -> bool:
-        return (
-            def_name == "Digital Output"
-            or def_name == "Clock"
-            or digital_gates_schematics.get(def_name, None) is not None
-            or seven_segment_display.seven_seg_disp_def.name == def_name
-        )
+    def on_register(self):
+        register_digital_gates(self.name)
+        register_clock(self.name)
+        register_digital_output(self.name)
+        register_seven_seg_display(self.name)
 
     @override
-    def get_sim_scene_comp(self, comp_def):
-        name = comp_def.name
-        if not self.has_sim_scene_comp(name):
-            return None
-
-        if name == "Digital Output":
-            return OutputComp()
-        elif seven_segment_display.seven_seg_disp_def.name == comp_def.name:
-            return SevenSegDispComp()
-        elif name == "Clock":
-            return ClockComp()
-        else:
-            return DigitalGateComp.from_component_def(comp_def)
+    def cleanup(self):
+        scene_v2.unregister_plugin_extensions(self.name)
 
     @override
     def draw_ui(self):
-
         bess_ui.begin_menu_bar()
         if bess_ui.begin_menu("View"):
             bess_ui.separator()
@@ -88,14 +65,12 @@ class BessPlugin(Plugin):
                 [changed, val] = bess_ui.checkbox(
                     self.scripting_panel.name, self.scripting_panel.is_open
                 )
-
                 if changed:
                     self.scripting_panel.is_open = val
 
                 [changed, val] = bess_ui.checkbox(
                     self.truth_table_panel.name, self.truth_table_panel.is_open
                 )
-
                 if changed:
                     self.truth_table_panel.is_open = val
                 bess_ui.end_menu()

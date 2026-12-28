@@ -49,6 +49,9 @@ class Plugin {
         version = new_version;
     }
 
+    void on_register() {
+    }
+
     void draw_ui() {
     }
 
@@ -61,6 +64,7 @@ void bind_plugin(py::module &m) {
     py::class_<Plugin>(m, "Plugin")
         .def(py::init<>())
         .def("on_comp_catalog_load", &Plugin::on_comp_catalog_load)
+        .def("on_register", &Plugin::on_register)
         .def("cleanup",
              [](Plugin &self) {
                  py::print(std::format("Cleaning plugin: {} v{}",

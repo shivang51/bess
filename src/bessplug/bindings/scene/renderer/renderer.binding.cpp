@@ -78,6 +78,7 @@ namespace {
         quad.color = tint;
         quad.id = toPickingId(id);
         quad.texture = texture->getHandle();
+        quad.renderPass = Bess::Core::Renderer::QuadRenderPass::Transparent;
         renderer.drawQuad(quad);
     }
 
@@ -101,6 +102,7 @@ namespace {
         quad.color = tint;
         quad.id = toPickingId(id);
         quad.texture = subTexture->texture->getHandle();
+        quad.renderPass = Bess::Core::Renderer::QuadRenderPass::Transparent;
         const auto &uv = subTexture->uv.getStartWH();
         quad.uvRect = {uv.x, uv.y, uv.x + uv.z, uv.y + uv.w};
         renderer.drawQuad(quad);
@@ -163,6 +165,17 @@ void bind_renderer(py::module_ &m) {
                 FontProps props;
                 props.fontSize = renderSize;
                 return renderer.measureText(text, props);
+            },
+            py::arg("text"),
+            py::arg("render_size"))
+        .def(
+            "get_text_center_offset_y",
+            [](IRenderer2D &renderer,
+               const std::string &text,
+               float renderSize) {
+                FontProps props;
+                props.fontSize = renderSize;
+                return renderer.textCenterOffsetY(text, props);
             },
             py::arg("text"),
             py::arg("render_size"))

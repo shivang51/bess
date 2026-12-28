@@ -1,6 +1,7 @@
 #include "ui/ui_main/properties_panel.h"
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
+#include "bess_core/scene_v2/component_extension_registry.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/scene_driver.h"
 #include "bess_core/scene_v2/slot_ops.h"
@@ -592,6 +593,44 @@ namespace Bess::UI {
                         ImGui::PopID();
                     }
                 }
+            }
+
+            if (const auto ext =
+                    Core::Canvas::ComponentExtensionRegistry::instance()
+                        .findForCompDef(effectiveDef->getName());
+                ext && ext->drawProperties) {
+                auto collectStates = [&](const std::vector<entt::entity> &ports) {
+                    std::vector<SimEngine::PortState> states;
+                    states.reserve(ports.size());
+                    for (const entt::entity pEnt : ports) {
+                        if (!reg.valid(pEnt)) {
+                            states.emplace_back();
+                            continue;
+                        }
+                        if (const auto *cache =
+                                reg.try_get<ECS::Comps::PortStateCache>(pEnt)) {
+                            states.push_back(cache->state);
+                        } else {
+                            states.emplace_back();
+                        }
+                    }
+                    return states;
+                };
+
+                const auto *entLabel = reg.try_get<ECS::Comps::Label>(ent);
+                Core::Canvas::NodePropertiesCtx propCtx{
+                    .entityId = primaryId,
+                    .simId = handle->simId,
+                    .sceneId = sceneId,
+                    .compDef = effectiveDef,
+                    .name = (entLabel && !entLabel->text.empty())
+                                ? entLabel->text
+                                : effectiveDef->getName(),
+                    .inputStates = collectStates(inputPorts),
+                    .outputStates = collectStates(outputPorts),
+                };
+                ImGui::Separator();
+                ext->drawProperties(propCtx);
             }
 
             if (!inputPorts.empty() || !outputPorts.empty()) {

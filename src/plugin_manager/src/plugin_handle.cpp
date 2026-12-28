@@ -47,15 +47,21 @@ namespace Bess::Plugins {
         std::vector<std::shared_ptr<SimEngine::Drivers::CompDef>> components;
 
         py::gil_scoped_acquire gil;
-        if (py::hasattr(m_pluginObj, "on_comp_catalog_load")) {
-            py::object compList = m_pluginObj.attr("on_comp_catalog_load")();
+        try {
+            if (py::hasattr(m_pluginObj, "on_comp_catalog_load")) {
+                py::object compList =
+                    m_pluginObj.attr("on_comp_catalog_load")();
 
-            for (py::handle item : compList) {
-                py::object pyComp = py::reinterpret_borrow<py::object>(item);
-                auto d =
-                    item.cast<std::shared_ptr<SimEngine::Drivers::CompDef>>();
-                components.emplace_back(std::move(d));
+                for (py::handle item : compList) {
+                    auto d = item.cast<
+                        std::shared_ptr<SimEngine::Drivers::CompDef>>();
+                    components.emplace_back(std::move(d));
+                }
             }
+        } catch (const py::error_already_set &e) {
+            BESS_ERROR("Plugin '{}' on_comp_catalog_load failed: {}",
+                       m_pluginName,
+                       e.what());
         }
 
         return components;
@@ -65,17 +71,42 @@ namespace Bess::Plugins {
         return m_pluginObj;
     }
 
+    void PluginHandle::onRegister() {
+        py::gil_scoped_acquire gil;
+        try {
+            if (py::hasattr(m_pluginObj, "on_register")) {
+                m_pluginObj.attr("on_register")();
+            }
+        } catch (const py::error_already_set &e) {
+            BESS_ERROR("Plugin '{}' on_register failed: {}",
+                       m_pluginName,
+                       e.what());
+        }
+    }
+
     void PluginHandle::cleanup() {
         py::gil_scoped_acquire gil;
-        if (py::hasattr(m_pluginObj, "cleanup")) {
-            m_pluginObj.attr("cleanup")();
+        try {
+            if (py::hasattr(m_pluginObj, "cleanup")) {
+                m_pluginObj.attr("cleanup")();
+            }
+        } catch (const py::error_already_set &e) {
+            BESS_ERROR("Plugin '{}' cleanup failed: {}",
+                       m_pluginName,
+                       e.what());
         }
     }
 
     void PluginHandle::drawUI() {
         py::gil_scoped_acquire gil;
-        if (py::hasattr(m_pluginObj, "draw_ui")) {
-            m_pluginObj.attr("draw_ui")();
+        try {
+            if (py::hasattr(m_pluginObj, "draw_ui")) {
+                m_pluginObj.attr("draw_ui")();
+            }
+        } catch (const py::error_already_set &e) {
+            BESS_ERROR("Plugin '{}' draw_ui failed: {}",
+                       m_pluginName,
+                       e.what());
         }
     }
 

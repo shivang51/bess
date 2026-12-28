@@ -46,6 +46,7 @@ set(BESS_PYBIND_SOURCES
 		scene/scene_ui.binding.cpp
 		scene/sim_scene_component.binding.cpp
 		scene/scene_widgets.binding.cpp
+		scene/scene_v2.binding.cpp
 
 		sim_engine/types.binding.cpp
 		sim_engine/sim_engine_core.binding.cpp

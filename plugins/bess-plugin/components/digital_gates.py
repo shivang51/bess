@@ -136,7 +136,7 @@ def _init_paths():
     norPath = Path()
     norPath.move_to(-2, 0)
     norPath.line_to(60, 0)
-    norPath.quad_to(120, 50, 62, 100)
+    norPath.quad_to(120, 50, 60, 100)
     norPath.line_to(-2, 100)
     norPath.quad_to(28, 50, -2, 0)
     norPath.close()
@@ -187,6 +187,18 @@ def _init_paths():
     xnorDiagram.add_path(circle.copy())
     xnorDiagram.size = vec2(100, 100)
 
+    # NOT Gate
+    notDiagram = SchematicDiagram()
+    notDiagram.show_name = False
+    notPath = Path()
+    notPath.move_to(0, 6)
+    notPath.line_to(90, 50)
+    notPath.line_to(0, 94)
+    notPath.close()
+    notDiagram.add_path(notPath)
+    notDiagram.add_path(circle.copy())
+    notDiagram.size = vec2(100, 100)
+
     # BUF
     bufDiagram = SchematicDiagram()
     bufDiagram.show_name = False
@@ -205,6 +217,7 @@ def _init_paths():
         "NOR": norDiagram,
         "XOR": xorDiagram,
         "XNOR": xnorDiagram,
+        "NOT": notDiagram,
         "BUF": bufDiagram,
     }
 
@@ -214,6 +227,12 @@ _paths = _init_paths()
 icons: dict[str, str] = {}
 digital_gates: list[CompDef] = []
 schematic_diagrams: dict[str, SchematicDiagram] = {}
+schematic_insets: dict[str, tuple[float, float]] = {
+    "OR Gate": (0.16, 0.0),
+    "NOR Gate": (0.16, 0.0),
+    "XOR Gate": (0.25, 0.0),
+    "XNOR Gate": (0.25, 0.0),
+}
 
 for gate_key, gate_data in _gates.items():
     input_slots_info: SlotsGroupInfo = SlotsGroupInfo()
@@ -249,4 +268,4 @@ for gate_key, gate_data in _gates.items():
     schematic_diagrams[def_gate.name] = dig
 
 
-__all__ = ["digital_gates", "schematic_diagrams", "icons"]
+__all__ = ["digital_gates", "schematic_diagrams", "schematic_insets", "icons"]

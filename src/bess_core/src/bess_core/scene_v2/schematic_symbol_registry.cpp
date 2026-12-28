@@ -1,6 +1,7 @@
 #include "bess_core/scene_v2/schematic_symbol_registry.h"
+#include "bess_core/scene_v2/component_extension_registry.h"
 
-#include <cctype>
+#include <atomic>
 #include <cmath>
 
 namespace Bess::Core::Canvas {
@@ -174,63 +175,111 @@ namespace Bess::Core::Canvas {
         }
     } // namespace
 
+    namespace {
+        std::atomic<bool> g_schematicRegistryAlive{false};
+    }
+
+    SchematicSymbolRegistry::SchematicSymbolRegistry() {
+        g_schematicRegistryAlive.store(true, std::memory_order_release);
+    }
+
+    SchematicSymbolRegistry::~SchematicSymbolRegistry() {
+        g_schematicRegistryAlive.store(false, std::memory_order_release);
+    }
+
+    bool SchematicSymbolRegistry::isAlive() noexcept {
+        return g_schematicRegistryAlive.load(std::memory_order_acquire);
+    }
+
     SchematicSymbolRegistry &SchematicSymbolRegistry::instance() {
         static SchematicSymbolRegistry inst;
         return inst;
     }
 
-    std::string SchematicSymbolRegistry::normalizeKey(std::string_view key) {
-        size_t start = 0;
-        while (start < key.size() &&
-               std::isspace(static_cast<unsigned char>(key[start]))) {
-            ++start;
-        }
-        size_t end = key.size();
-        while (end > start &&
-               std::isspace(static_cast<unsigned char>(key[end - 1]))) {
-            --end;
-        }
-
-        std::string out;
-        out.reserve(end - start);
-        for (size_t i = start; i < end; ++i) {
-            out.push_back(static_cast<char>(
-                std::tolower(static_cast<unsigned char>(key[i]))));
-        }
-        return out;
-    }
-
-    void SchematicSymbolRegistry::registerSymbol(const std::string &key,
-                                                 SchematicSymbolDesc desc) {
-        const std::string norm = normalizeKey(key);
+    void SchematicSymbolRegistry::registerBuiltinSymbolUnlocked(
+        const std::string &key, SchematicSymbolDesc desc) {
+        const std::string norm = normalizeRegistryKey(key);
         if (norm.empty()) {
             return;
         }
         if (desc.diagram.getSize().x > 0.f && desc.diagram.getSize().y > 0.f) {
             desc.diagram.normalizePaths();
         }
-        m_symbols[norm] = std::move(desc);
-        ++m_version;
+        desc.ownerPlugin.clear();
+        m_builtinSymbols[norm] =
+            std::make_shared<const SchematicSymbolDesc>(std::move(desc));
+    }
+
+    void SchematicSymbolRegistry::registerSymbol(const std::string &key,
+                                                 SchematicSymbolDesc desc) {
+        const std::string norm = normalizeRegistryKey(key);
+        if (norm.empty()) {
+            return;
+        }
+        if (desc.diagram.getSize().x > 0.f && desc.diagram.getSize().y > 0.f) {
+            desc.diagram.normalizePaths();
+        }
+        auto entry =
+            std::make_shared<const SchematicSymbolDesc>(std::move(desc));
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_pluginSymbols[norm] = std::move(entry);
+        m_version.fetch_add(1, std::memory_order_release);
     }
 
     void SchematicSymbolRegistry::unregisterSymbol(const std::string &key) {
-        const std::string norm = normalizeKey(key);
-        if (m_symbols.erase(norm) > 0) {
-            ++m_version;
+        const std::string norm = normalizeRegistryKey(key);
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_pluginSymbols.erase(norm) > 0) {
+            m_version.fetch_add(1, std::memory_order_release);
         }
     }
 
-    const SchematicSymbolDesc *
+    void SchematicSymbolRegistry::unregisterByOwner(
+        const std::string &ownerPlugin) {
+        if (ownerPlugin.empty()) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(m_mutex);
+        bool removed = false;
+        for (auto it = m_pluginSymbols.begin(); it != m_pluginSymbols.end();) {
+            if (it->second && it->second->ownerPlugin == ownerPlugin) {
+                m_pluginSymbols.erase(it++);
+                removed = true;
+            } else {
+                ++it;
+            }
+        }
+        if (removed) {
+            m_version.fetch_add(1, std::memory_order_release);
+        }
+    }
+
+    void SchematicSymbolRegistry::clearPluginSymbols() {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_pluginSymbols.empty()) {
+            return;
+        }
+        m_pluginSymbols.clear();
+        m_version.fetch_add(1, std::memory_order_release);
+    }
+
+    std::shared_ptr<const SchematicSymbolDesc>
     SchematicSymbolRegistry::findSymbol(std::string_view key) const {
-        const std::string norm = normalizeKey(key);
+        const std::string norm = normalizeRegistryKey(key);
         if (norm.empty()) {
             return nullptr;
         }
-        const auto it = m_symbols.find(norm);
-        return it != m_symbols.end() ? &it->second : nullptr;
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (const auto it = m_pluginSymbols.find(norm);
+            it != m_pluginSymbols.end()) {
+            return it->second;
+        }
+        const auto it = m_builtinSymbols.find(norm);
+        return it != m_builtinSymbols.end() ? it->second : nullptr;
     }
 
     void SchematicSymbolRegistry::registerBuiltinSymbols() {
+        std::lock_guard<std::mutex> lock(m_mutex);
         if (m_builtinsRegistered) {
             return;
         }
@@ -239,8 +288,8 @@ namespace Bess::Core::Canvas {
         auto addPair = [&](const std::string &fullName,
                            const std::string &shortName,
                            const SchematicSymbolDesc &desc) {
-            registerSymbol(fullName, desc);
-            registerSymbol(shortName, desc);
+            registerBuiltinSymbolUnlocked(fullName, desc);
+            registerBuiltinSymbolUnlocked(shortName, desc);
         };
 
         addPair("AND Gate", "AND", makeAndSymbol());
@@ -251,8 +300,10 @@ namespace Bess::Core::Canvas {
         addPair("XNOR Gate", "XNOR", makeXnorSymbol());
         addPair("NOT Gate", "NOT", makeNotSymbol());
         const auto buf = makeBufSymbol();
-        registerSymbol("Buffer", buf);
-        registerSymbol("BUF Gate", buf);
-        registerSymbol("BUF", buf);
+        registerBuiltinSymbolUnlocked("Buffer Gate", buf);
+        registerBuiltinSymbolUnlocked("Buffer", buf);
+        registerBuiltinSymbolUnlocked("BUF Gate", buf);
+        registerBuiltinSymbolUnlocked("BUF", buf);
+        m_version.fetch_add(1, std::memory_order_release);
     }
 } // namespace Bess::Core::Canvas

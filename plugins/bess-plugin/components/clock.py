@@ -1,3 +1,4 @@
+import math
 from typing import override
 from enum import Enum
 from bessplug.api.common.time import TimeNS
@@ -65,8 +66,9 @@ class ClockDefinition(DigCompDef):
         return cloned
 
     def _period_seconds(self) -> float:
-        if self.frequency <= 0:
-            raise ValueError("Frequency must be greater than zero.")
+        freq = float(self.frequency)
+        if not math.isfinite(freq) or freq <= 0.0:
+            raise ValueError("Frequency must be finite and greater than zero.")
 
         frequency_multiplier = {
             FrequencyUnit.mHz: 1e-3,
@@ -74,16 +76,17 @@ class ClockDefinition(DigCompDef):
             FrequencyUnit.KHZ: 1e3,
         }[self.unit]
 
-        return 1.0 / (self.frequency * frequency_multiplier)
+        return 1.0 / (freq * frequency_multiplier)
 
     def _state_duration(self, state: LogicState) -> TimeNS:
         period = self._period_seconds()
-        phase_fraction = (
-            self.duty_cycle
-            if state == LogicState.HIGH
-            else 1.0 - self.duty_cycle
-        )
-        return TimeNS(int(period * phase_fraction * 1e9))
+        duty = float(self.duty_cycle)
+        if not math.isfinite(duty):
+            duty = 0.5
+        duty = min(0.99, max(0.01, duty))
+        phase_fraction = duty if state == LogicState.HIGH else 1.0 - duty
+        duration_ns = max(1, int(period * phase_fraction * 1e9))
+        return TimeNS(duration_ns)
 
     @override
     def get_initial_sim_delay(self) -> TimeNS:

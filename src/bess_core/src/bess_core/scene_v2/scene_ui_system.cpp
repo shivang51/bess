@@ -312,15 +312,17 @@ namespace Bess::Core::Canvas {
                            ? appCtx.getSubSystem<ProjectSession>()
                            : nullptr;
 
-        // Reconcile mounted EntityUI entries when providers change or an entity
-        // no longer matches its previous provider.
+        // Reconcile mounted EntityUI entries when providers change: only strip
+        // entities whose resolved provider disappeared, switched, or was
+        // re-registered with a new version.
         if (providersChanged) {
             std::vector<entt::entity> toStrip;
             auto mountedView = reg.view<ECS::Comps::EntityUI>();
             for (const auto ent : mountedView) {
                 const auto &ui = mountedView.get<ECS::Comps::EntityUI>(ent);
-                const auto *resolved = registry.resolve(reg, ent);
-                if (!resolved || resolved->id != ui.providerId) {
+                const auto resolved = registry.resolve(reg, ent);
+                if (!resolved || resolved->id != ui.providerId ||
+                    resolved->registrationVersion != ui.providerVersion) {
                     toStrip.push_back(ent);
                 }
             }
@@ -334,7 +336,7 @@ namespace Bess::Core::Canvas {
                 entt::exclude<ECS::Comps::Parent>);
 
         for (const auto ent : candidateView) {
-            const auto *provider = registry.resolve(reg, ent);
+            const auto provider = registry.resolve(reg, ent);
             auto *existingUI = reg.try_get<ECS::Comps::EntityUI>(ent);
 
             if (!provider) {
@@ -361,9 +363,10 @@ namespace Bess::Core::Canvas {
             const size_t portSig = computePortSignature(sceneState, reg, ent);
             bool rebuilt = false;
 
-            // Mount or rebuild if provider changed, port layout changed, or
-            // the widget root went missing.
+            // Mount or rebuild if provider changed, re-registered, port layout
+            // changed, or the widget root went missing.
             if (!existingUI || existingUI->providerId != provider->id ||
+                existingUI->providerVersion != provider->registrationVersion ||
                 existingUI->portSignature != portSig ||
                 existingUI->rootWidgetId == UUID::null ||
                 !m_uiHostState.isComponentValid(existingUI->rootWidgetId)) {
@@ -388,6 +391,7 @@ namespace Bess::Core::Canvas {
                 existingUI->rootWidgetId = built->getUuid();
                 existingUI->providerId = provider->id;
                 existingUI->syncedRevision = 0;
+                existingUI->providerVersion = provider->registrationVersion;
                 existingUI->portSignature = portSig;
                 existingUI->layoutDirty = true;
                 existingUI->forceSync = true;
@@ -401,8 +405,8 @@ namespace Bess::Core::Canvas {
             }
 
             if (provider->sync &&
-                (existingUI->forceSync || themeChanged ||
-                 existingUI->syncedRevision != simRevision)) {
+                (provider->syncEveryFrame || existingUI->forceSync ||
+                 themeChanged || existingUI->syncedRevision != simRevision)) {
                 provider->sync(uiCtx, *rootComp, simRevision);
                 existingUI->syncedRevision = simRevision;
                 existingUI->forceSync = false;

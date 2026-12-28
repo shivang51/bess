@@ -4,6 +4,7 @@
 #include "common/file_watcher.h"
 #include "plugin_handle.h"
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -55,8 +56,15 @@ namespace Bess::Plugins {
         std::shared_ptr<PluginHandle>
         getPlugin(const std::string &pluginName) const;
 
+        using PluginUnloadHook =
+            std::function<void(const std::string &pluginName)>;
+        void addUnloadHook(const std::string &hookId, PluginUnloadHook hook);
+        void removeUnloadHook(const std::string &hookId);
+
       private:
         PluginManager() = default;
+
+        void notifyUnloadHooks(const std::string &pluginName);
 
         bool loadPluginHandle(const std::filesystem::path &pluginPath,
                               bool reload,
@@ -65,6 +73,7 @@ namespace Bess::Plugins {
 
         std::unordered_map<std::string, std::shared_ptr<PluginHandle>>
             m_plugins;
+        std::unordered_map<std::string, PluginUnloadHook> m_unloadHooks;
 
 #ifdef DEBUG
         std::vector<std::unique_ptr<Bess::Common::FileWatcher>>
