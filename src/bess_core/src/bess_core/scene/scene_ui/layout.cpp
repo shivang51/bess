@@ -136,6 +136,11 @@ namespace Bess::Canvas::UI {
     } // namespace
 
     UINodeRegistry::UINodeRegistry() : m_ygConfig(YGConfigNew()) {
+        if (m_ygConfig != nullptr) {
+            // World-space scene UI is zoomed continuously, so disable Yoga's
+            // default 1.0 pixel-grid rounding to prevent fractional jitter.
+            YGConfigSetPointScaleFactor(m_ygConfig, 0.f);
+        }
     }
 
     UINodeRegistry::~UINodeRegistry() {
@@ -186,6 +191,7 @@ namespace Bess::Canvas::UI {
         for (const auto &childId : node.m_children) {
             if (auto *childNode = getNode(childId)) {
                 childNode->m_parentId = UUID::null;
+                childNode->applyPositionStyle();
                 childNode->setPosDirty();
             }
         }
@@ -651,6 +657,7 @@ namespace Bess::Canvas::UI {
             for (const auto &childId : m_children) {
                 if (auto *childNode = m_registry->getNode(childId)) {
                     childNode->m_parentId = UUID::null;
+                    childNode->applyPositionStyle();
                     childNode->setPosDirty();
                 }
             }
@@ -664,6 +671,7 @@ namespace Bess::Canvas::UI {
             for (const auto &childId : m_children) {
                 if (auto *childNode = m_registry->getNode(childId)) {
                     childNode->m_parentId = m_id;
+                    childNode->applyPositionStyle();
                     YGNodeInsertChild(m_ygNode, childNode->m_ygNode, i++);
                     childNode->setPosDirty();
                 }
@@ -740,6 +748,7 @@ namespace Bess::Canvas::UI {
 
         if (m_children.size() != previousSize || !alreadyYogaChild) {
             node->m_parentId = m_id;
+            node->applyPositionStyle();
             node->setPosDirty();
             setSizeDirty();
         }
@@ -749,6 +758,7 @@ namespace Bess::Canvas::UI {
         BESS_ASSERT(node != nullptr, "Cannot remove a null UI node child.");
         if (node != nullptr && m_children.erase(node->m_id) > 0) {
             node->m_parentId = UUID::null;
+            node->applyPositionStyle();
             YGNodeRemoveChild(m_ygNode, node->m_ygNode);
             node->setPosDirty();
             setSizeDirty();
@@ -764,6 +774,7 @@ namespace Bess::Canvas::UI {
             for (const auto &childId : m_children) {
                 if (auto *childNode = m_registry->getNode(childId)) {
                     childNode->m_parentId = UUID::null;
+                    childNode->applyPositionStyle();
                     childNode->setPosDirty();
                 }
             }
@@ -776,6 +787,9 @@ namespace Bess::Canvas::UI {
 
     glm::vec2 UINode::measure(UINodeRegistry &registry, const UUID &parentId) {
         if (parentId == UUID::null) {
+            if (!m_posDirty && !m_sizeDirty) {
+                return m_cachedSize;
+            }
             YGNodeCalculateLayout(
                 m_ygNode, YGUndefined, YGUndefined, YGDirectionLTR);
         }
@@ -859,6 +873,7 @@ namespace Bess::Canvas::UI {
         for (const auto &childId : m_children) {
             if (auto *childNode = m_registry->getNode(childId)) {
                 childNode->m_parentId = m_id;
+                childNode->applyPositionStyle();
                 YGNodeInsertChild(m_ygNode, childNode->m_ygNode, index++);
             }
         }
@@ -1097,6 +1112,13 @@ namespace Bess::Canvas::UI {
     }
 
     void UINode::applyPositionStyle() {
+        if (m_parentId == UUID::null) {
+            // Root node world position is applied directly in syncLayoutFromYoga,
+            // so keep Yoga's root layout origin at (0, 0) to stay position-invariant.
+            YGNodeStyleSetPosition(m_ygNode, YGEdgeTop, YGUndefined);
+            YGNodeStyleSetPosition(m_ygNode, YGEdgeLeft, YGUndefined);
+            return;
+        }
         if (m_posUnit == Unit::pixel) {
             YGNodeStyleSetPosition(m_ygNode, YGEdgeTop, m_pos.y);
             YGNodeStyleSetPosition(m_ygNode, YGEdgeLeft, m_pos.x);

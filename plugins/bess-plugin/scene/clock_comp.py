@@ -94,7 +94,6 @@ def _build_clock_ui(ctx: scene_v2.NodeUICtx):
         changed_callback=_on_duty_changed,
         style=slider_style,
     )
-    duty_slider.name = "clock_duty"
     duty_slider.thumb_radius = 4.0
     duty_slider.set_step(0.01)
     duty_slider.set_slider_size(vec2(44, 0))
@@ -143,7 +142,7 @@ def _sync_clock_ui(ctx: scene_v2.NodeUICtx, root, _sim_rev: int):
             if freq_tb.get_value() != expected:
                 freq_tb.set_value(expected)
 
-    duty_slider = ctx.find_widget(root, "clock_duty")
+    duty_slider = ctx.find_widget(root, "Duty")
     if isinstance(duty_slider, Slider):
         duty = _clamp_duty(float(getattr(comp_def, "duty_cycle", 0.5)))
         if abs(duty_slider.get_value() - duty) > 1e-4:

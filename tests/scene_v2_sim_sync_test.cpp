@@ -7595,7 +7595,7 @@ TEST_F(SceneV2SimSyncTest, BessPluginRegistersSceneV2SymbolsExtensionsAndClockUI
             freqTb = tb;
         }
         if (auto *sl = dynamic_cast<Bess::Canvas::UI::SliderComp *>(comp.get());
-            sl && sl->getName() == "clock_duty") {
+            sl && sl->getName() == "Duty") {
             dutySlider = sl;
         }
     }

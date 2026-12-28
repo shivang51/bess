@@ -2510,3 +2510,64 @@ TEST_F(UiLayoutTests, UINodeSameValueSettersDoNotInvalidateCleanTree) {
     EXPECT_FALSE(rootNode->getSizeDirty());
     EXPECT_FALSE(rootNode->getPosDirty());
 }
+
+TEST_F(UiLayoutTests, UINodeRootWorldPositionDoesNotOscillateFractionalLayout) {
+    Bess::Canvas::UI::UINodeRegistry registry;
+
+    auto *rootNode = registry.addNode(Bess::UUID());
+    auto *rowNode = registry.addNode(Bess::UUID());
+    auto *childNode = registry.addNode(Bess::UUID());
+    ASSERT_NE(rootNode, nullptr);
+    ASSERT_NE(rowNode, nullptr);
+    ASSERT_NE(childNode, nullptr);
+
+    rootNode->setDirection(Bess::Canvas::UI::LayoutDirection::vertical);
+    setFitContent(*rootNode);
+    rowNode->setDirection(Bess::Canvas::UI::LayoutDirection::horizontal);
+    setFitContent(*rowNode);
+    setPointSize(*childNode, glm::vec2(113.4f, 64.4f));
+
+    rowNode->addChild(childNode);
+    rootNode->addChild(rowNode);
+
+    rootNode->measure(registry, Bess::UUID::null);
+    const glm::vec2 baselineSize = rootNode->getDrawSize();
+    EXPECT_NEAR(baselineSize.x, 113.4f, 1e-3f);
+    EXPECT_NEAR(baselineSize.y, 64.4f, 1e-3f);
+
+    const std::array<glm::vec2, 12> basePositions = {
+        glm::vec2{100.0f, 50.0f},
+        glm::vec2{100.1f, 50.1f},
+        glm::vec2{100.2f, 50.2f},
+        glm::vec2{100.3f, 50.3f},
+        glm::vec2{100.4f, 50.4f},
+        glm::vec2{100.5f, 50.5f},
+        glm::vec2{100.6f, 50.6f},
+        glm::vec2{100.7f, 50.7f},
+        glm::vec2{100.8f, 50.8f},
+        glm::vec2{100.9f, 50.9f},
+        glm::vec2{-50.37f, -12.63f},
+        glm::vec2{-0.8f, 342.8f},
+    };
+
+    for (const glm::vec2 &base : basePositions) {
+        glm::vec2 anchor = base + (rootNode->getDrawSize() * 0.5f);
+        rootNode->setPos(anchor);
+        rootNode->measure(registry, Bess::UUID::null);
+
+        const glm::vec2 settledSize = rootNode->getDrawSize();
+        const glm::vec2 settledPos = rootNode->getCachedPos();
+        EXPECT_NEAR(settledSize.x, baselineSize.x, 1e-4f);
+        EXPECT_NEAR(settledSize.y, baselineSize.y, 1e-4f);
+
+        for (int frame = 0; frame < 20; ++frame) {
+            anchor = base + (rootNode->getDrawSize() * 0.5f);
+            rootNode->setPos(anchor);
+            rootNode->measure(registry, Bess::UUID::null);
+            EXPECT_FLOAT_EQ(rootNode->getDrawSize().x, settledSize.x);
+            EXPECT_FLOAT_EQ(rootNode->getDrawSize().y, settledSize.y);
+            EXPECT_FLOAT_EQ(rootNode->getCachedPos().x, settledPos.x);
+            EXPECT_FLOAT_EQ(rootNode->getCachedPos().y, settledPos.y);
+        }
+    }
+}
