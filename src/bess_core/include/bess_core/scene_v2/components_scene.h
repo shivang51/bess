@@ -12,11 +12,17 @@
 namespace Bess::Core::Canvas {
     class BESS_API ComponentsScene : public ISceneBase {
       public:
+        static constexpr float kNodeZBase = 0.0f;
+        static constexpr float kEntityZStride = 0.10f;
+
         void init() override;
         void destroy() override;
         void update(TimeMs ts) override;
         void draw(View2D &view) override;
         void clear() override;
+
+        void updateDrawOrder(bool allowSelectionBoost = true);
+        float getEntityDrawZ(entt::entity entity) const;
 
         SceneUISystem *getUISystem() override {
             return &m_uiSystem;
@@ -35,7 +41,8 @@ namespace Bess::Core::Canvas {
                         entt::entity entity,
                         const ECS::Comps::Transform &transform,
                         View2D &view,
-                        const glm::vec3 &parentPos = glm::vec3(0.f, 0.f, 0.f));
+                        const glm::vec3 &parentPos = glm::vec3(0.f, 0.f, 0.f),
+                        float baseZ = 0.f);
 
         void paintNodeBg(PickingId pickingId,
                          const glm::vec3 &pos,
@@ -69,6 +76,14 @@ namespace Bess::Core::Canvas {
       private:
         ECS::Systems::SimSyncSystem m_simSyncSystem;
         SceneUISystem m_uiSystem;
+        HashMap<UUID, uint64_t> m_drawOrder;
+        OrderedSet<UUID> m_prevSelected;
+        uint64_t m_nextDrawOrder = 1;
+        HashMap<entt::entity, float> m_entityBaseZ;
+        std::vector<std::pair<entt::entity, float>> m_orderedRoots;
+        float m_groupSliceStride = 0.05f;
+        float m_imageSliceStride = 0.05f;
+        float m_topEntityZ = 0.f;
         static uint32_t s_nodeShader;
         static uint32_t s_gridShader;
         bool m_loadShaders =

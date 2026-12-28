@@ -6253,3 +6253,305 @@ TEST_F(SceneV2SimSyncTest,
     EXPECT_NEAR(dupPositions[1].x, -150.f, 0.01f);
     EXPECT_NEAR(dupPositions[1].y, 150.f, 0.01f);
 }
+
+TEST_F(SceneV2SimSyncTest, UngroupActionShortcutMembersAutoPruneAndUndoRedo) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto digInpDef = catalog.getComponentDefinition("Digital Input");
+    auto digOutDef = catalog.getComponentDefinition("Digital Output");
+    ASSERT_NE(digInpDef, nullptr);
+    ASSERT_NE(digOutDef, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    const UUID sceneId = scene->getSceneId();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(session, &state, sceneId);
+
+    const uint64_t ctrlShiftGHash =
+        ActionSys::ActionTrigger::newTrigger()
+            .withMetaKey(ActionSys::MetaKey::ctrl | ActionSys::MetaKey::shift)
+            .withKey(Bess::KeyCode::g)
+            .withScope(ActionSys::ActionScope::scene)
+            .toUint64();
+    ASSERT_TRUE(actions.hasAction(ctrlShiftGHash));
+
+    const UUID compA =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = digInpDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID compB =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(140.f, 0.f, 0.f),
+                               .compDef = digOutDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(compA, UUID::null);
+    ASSERT_NE(compB, UUID::null);
+
+    // Ungrouping ungrouped components is disabled.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(compA));
+    EXPECT_FALSE(actions.canExecute("scene.ungroup", execCtx));
+
+    // Group both components, leaving the new GroupNode selected.
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(compB));
+    const UUID groupId =
+        actions
+            .executeAction("scene.add_group",
+                           execCtx,
+                           Actions::AddGroupPayload{
+                               .name = "Stage",
+                               .wrapSelectionIfEmpty = true,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(groupId, UUID::null);
+    ASSERT_TRUE(state.findEntity(groupId) != entt::null);
+    ASSERT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(groupId)));
+
+    // Case 1: Ctrl+Shift+G on a selected GroupNode dissolves it and selects
+    // its members while preserving them.
+    ASSERT_TRUE(actions.canExecute("scene.ungroup", execCtx));
+    ASSERT_TRUE(actions.executeAction(ctrlShiftGHash, execCtx).ok);
+    EXPECT_TRUE(state.findEntity(groupId) == entt::null);
+    EXPECT_TRUE(state.findEntity(compA) != entt::null);
+    EXPECT_TRUE(state.findEntity(compB) != entt::null);
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(compA)));
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(compB)));
+
+    // Undo restores the GroupNode and its membership; redo dissolves again.
+    txn->undo();
+    ASSERT_TRUE(state.findEntity(groupId) != entt::null);
+    {
+        const auto &grp =
+            reg.get<ECS::Comps::GroupNode>(state.findEntity(groupId));
+        EXPECT_EQ(grp.memberIds.size(), 2u);
+        EXPECT_TRUE(grp.memberIds.contains(compA));
+        EXPECT_TRUE(grp.memberIds.contains(compB));
+    }
+    txn->redo();
+    EXPECT_TRUE(state.findEntity(groupId) == entt::null);
+    EXPECT_TRUE(state.findEntity(compA) != entt::null);
+    EXPECT_TRUE(state.findEntity(compB) != entt::null);
+
+    // Restore group to test ungrouping individual members.
+    txn->undo();
+    ASSERT_TRUE(state.findEntity(groupId) != entt::null);
+
+    // Case 2a: Ungrouping one member removes it and keeps the group alive.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(compA));
+    ASSERT_TRUE(actions.canExecute("scene.ungroup", execCtx));
+    ASSERT_TRUE(actions.executeAction("scene.ungroup", execCtx).ok);
+    ASSERT_TRUE(state.findEntity(groupId) != entt::null);
+    {
+        const auto &grp =
+            reg.get<ECS::Comps::GroupNode>(state.findEntity(groupId));
+        EXPECT_EQ(grp.memberIds.size(), 1u);
+        EXPECT_FALSE(grp.memberIds.contains(compA));
+        EXPECT_TRUE(grp.memberIds.contains(compB));
+    }
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(compA)));
+    EXPECT_FALSE(actions.canExecute("scene.ungroup", execCtx));
+
+    // Case 2b: Ungrouping the final remaining member auto-prunes the empty
+    // group inside the same undoable transaction.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(compB));
+    ASSERT_TRUE(actions.canExecute("scene.ungroup", execCtx));
+    ASSERT_TRUE(actions.executeAction("scene.ungroup", execCtx).ok);
+    EXPECT_TRUE(state.findEntity(groupId) == entt::null);
+    EXPECT_TRUE(state.findEntity(compB) != entt::null);
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(compB)));
+
+    txn->undo();
+    ASSERT_TRUE(state.findEntity(groupId) != entt::null);
+    {
+        const auto &grp =
+            reg.get<ECS::Comps::GroupNode>(state.findEntity(groupId));
+        EXPECT_EQ(grp.memberIds.size(), 1u);
+        EXPECT_TRUE(grp.memberIds.contains(compB));
+    }
+
+    // Case 3: Ungrouped member alone cannot be ungrouped.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(compA));
+    EXPECT_FALSE(actions.canExecute("scene.ungroup", execCtx));
+}
+
+TEST_F(SceneV2SimSyncTest,
+       ComponentsSceneDrawOrderAssignsDisjointZSlicesAndPromotesSelection) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    using Bess::Core::Canvas::ComponentsScene;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto digInpDef = catalog.getComponentDefinition("Digital Input");
+    auto digOutDef = catalog.getComponentDefinition("Digital Output");
+    ASSERT_NE(digInpDef, nullptr);
+    ASSERT_NE(digOutDef, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    const UUID sceneId = scene->getSceneId();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(session, &state, sceneId);
+
+    const UUID compA =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = digInpDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID compB =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(20.f, 10.f, 0.f),
+                               .compDef = digOutDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID probeId =
+        actions
+            .executeAction("scene.add_probe",
+                           execCtx,
+                           Actions::AddProbePayload{
+                               .pos = glm::vec3(30.f, 10.f, 0.f),
+                               .name = "ProbeA",
+                           })
+            .valueOr(UUID::null);
+    const UUID textId =
+        actions
+            .executeAction("scene.add_text",
+                           execCtx,
+                           Actions::AddTextPayload{
+                               .pos = glm::vec3(40.f, 10.f, 0.f),
+                               .text = "Note",
+                               .fontSize = 14.f,
+                           })
+            .valueOr(UUID::null);
+    const UUID imageId =
+        actions
+            .executeAction("scene.add_image",
+                           execCtx,
+                           Actions::AddImagePayload{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .name = "RefDiagram",
+                           })
+            .valueOr(UUID::null);
+    const UUID groupId =
+        actions
+            .executeAction("scene.add_group",
+                           execCtx,
+                           Actions::AddGroupPayload{
+                               .name = "Backdrop",
+                               .memberIds = {compA, compB},
+                               .wrapSelectionIfEmpty = false,
+                           })
+            .valueOr(UUID::null);
+
+    ASSERT_NE(compA, UUID::null);
+    ASSERT_NE(compB, UUID::null);
+    ASSERT_NE(probeId, UUID::null);
+    ASSERT_NE(textId, UUID::null);
+    ASSERT_NE(imageId, UUID::null);
+    ASSERT_NE(groupId, UUID::null);
+
+    const entt::entity entA = state.findEntity(compA);
+    const entt::entity entB = state.findEntity(compB);
+    const entt::entity entProbe = state.findEntity(probeId);
+    const entt::entity entText = state.findEntity(textId);
+    const entt::entity entImage = state.findEntity(imageId);
+    const entt::entity entGroup = state.findEntity(groupId);
+
+    const float origZA = reg.get<ECS::Comps::Transform>(entA).position.z;
+    const float origZB = reg.get<ECS::Comps::Transform>(entB).position.z;
+    const float origZProbe =
+        reg.get<ECS::Comps::Transform>(entProbe).position.z;
+    const float origZText = reg.get<ECS::Comps::Transform>(entText).position.z;
+    const float origZImage =
+        reg.get<ECS::Comps::Transform>(entImage).position.z;
+    const float origZGroup =
+        reg.get<ECS::Comps::Transform>(entGroup).position.z;
+
+    reg.clear<ECS::Comps::Selected>();
+    scene->updateDrawOrder(true);
+
+    const float zGroup = scene->getEntityDrawZ(entGroup);
+    const float zImage = scene->getEntityDrawZ(entImage);
+    const std::array<float, 4> fgZ{
+        scene->getEntityDrawZ(entA),
+        scene->getEntityDrawZ(entB),
+        scene->getEntityDrawZ(entProbe),
+        scene->getEntityDrawZ(entText),
+    };
+
+    // Strict back-to-front layer bands: Group < Image < Foreground entities.
+    EXPECT_LT(zGroup, -5.0f);
+    EXPECT_GT(zImage, -5.0f);
+    EXPECT_LT(zImage, -1.5f);
+    for (float z : fgZ) {
+        EXPECT_GE(z, ComponentsScene::kNodeZBase);
+    }
+
+    // Every foreground entity must own an exclusive non-overlapping slice.
+    for (size_t i = 0; i < fgZ.size(); ++i) {
+        for (size_t j = i + 1; j < fgZ.size(); ++j) {
+            EXPECT_GE(std::abs(fgZ[i] - fgZ[j]),
+                      ComponentsScene::kEntityZStride - 1e-4f);
+        }
+    }
+
+    // Selecting the back component promotes it cleanly above the front one.
+    const entt::entity lowerEnt =
+        scene->getEntityDrawZ(entA) < scene->getEntityDrawZ(entB) ? entA : entB;
+    const entt::entity higherEnt = lowerEnt == entA ? entB : entA;
+
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(lowerEnt);
+    scene->updateDrawOrder(true);
+    EXPECT_GT(scene->getEntityDrawZ(lowerEnt),
+              scene->getEntityDrawZ(higherEnt));
+
+    // Deselecting preserves the promoted order without popping back behind.
+    reg.clear<ECS::Comps::Selected>();
+    scene->updateDrawOrder(true);
+    EXPECT_GT(scene->getEntityDrawZ(lowerEnt),
+              scene->getEntityDrawZ(higherEnt));
+
+    // Selecting the other component then brings it to the front.
+    reg.emplace<ECS::Comps::Selected>(higherEnt);
+    scene->updateDrawOrder(true);
+    EXPECT_GT(scene->getEntityDrawZ(higherEnt),
+              scene->getEntityDrawZ(lowerEnt));
+
+    // Draw ordering never mutates persisted Transform::position.z values.
+    EXPECT_FLOAT_EQ(reg.get<ECS::Comps::Transform>(entA).position.z, origZA);
+    EXPECT_FLOAT_EQ(reg.get<ECS::Comps::Transform>(entB).position.z, origZB);
+    EXPECT_FLOAT_EQ(reg.get<ECS::Comps::Transform>(entProbe).position.z,
+                    origZProbe);
+    EXPECT_FLOAT_EQ(reg.get<ECS::Comps::Transform>(entText).position.z,
+                    origZText);
+    EXPECT_FLOAT_EQ(reg.get<ECS::Comps::Transform>(entImage).position.z,
+                    origZImage);
+    EXPECT_FLOAT_EQ(reg.get<ECS::Comps::Transform>(entGroup).position.z,
+                    origZGroup);
+}

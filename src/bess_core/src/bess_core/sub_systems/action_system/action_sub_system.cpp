@@ -2455,6 +2455,199 @@ namespace Bess::Core::ActionSystem {
         };
         registerAction(std::move(addGroupAction));
 
+        ActionDesc ungroupAction{
+            .name = "scene.ungroup",
+            .description =
+                "Dissolves selected groups or removes selected items from "
+                "their groups",
+            .scope = ActionScope::scene,
+            .defaultTriggers =
+                {
+                    ActionTrigger::newTrigger()
+                        .withMetaKey(MetaKey::ctrl | MetaKey::shift)
+                        .withKey(KeyCode::g)
+                        .withScope(ActionScope::scene),
+                },
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    if (!ctx.sceneCtx.state || !ctx.resolveSession()) {
+                        return false;
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    OrderedSet<UUID> selectedIds;
+                    bool hasGroupSelected = false;
+                    reg.view<Canvas::ECS::Comps::Selected,
+                             Canvas::ECS::Comps::Id>()
+                        .each([&](entt::entity ent,
+                                  const Canvas::ECS::Comps::Selected &,
+                                  const Canvas::ECS::Comps::Id &id) {
+                            if (reg.all_of<Canvas::ECS::Comps::GroupNode>(ent)) {
+                                hasGroupSelected = true;
+                            } else {
+                                selectedIds.insert(id.id);
+                            }
+                        });
+                    if (hasGroupSelected) {
+                        return true;
+                    }
+                    if (selectedIds.empty()) {
+                        return false;
+                    }
+                    bool hasGroupedMember = false;
+                    reg.view<Canvas::ECS::Comps::GroupNode>().each(
+                        [&](entt::entity,
+                            const Canvas::ECS::Comps::GroupNode &group) {
+                            if (hasGroupedMember) {
+                                return;
+                            }
+                            for (const UUID &id : selectedIds) {
+                                if (group.memberIds.contains(id)) {
+                                    hasGroupedMember = true;
+                                    break;
+                                }
+                            }
+                        });
+                    return hasGroupedMember;
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    if (!ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context for scene.ungroup");
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+
+                    OrderedSet<UUID> groupsToDestroy;
+                    OrderedSet<UUID> selectedMembers;
+                    reg.view<Canvas::ECS::Comps::Selected,
+                             Canvas::ECS::Comps::Id>()
+                        .each([&](entt::entity ent,
+                                  const Canvas::ECS::Comps::Selected &,
+                                  const Canvas::ECS::Comps::Id &id) {
+                            if (reg.all_of<Canvas::ECS::Comps::GroupNode>(ent)) {
+                                groupsToDestroy.insert(id.id);
+                            } else {
+                                selectedMembers.insert(id.id);
+                            }
+                        });
+
+                    OrderedSet<UUID> nextSelection;
+                    for (const UUID &gId : groupsToDestroy) {
+                        const entt::entity gEnt = sceneState.findEntity(gId);
+                        if (gEnt == entt::null || !reg.valid(gEnt)) {
+                            continue;
+                        }
+                        const auto *grp =
+                            reg.try_get<Canvas::ECS::Comps::GroupNode>(gEnt);
+                        if (!grp) {
+                            continue;
+                        }
+                        for (const UUID &mId : grp->memberIds) {
+                            if (groupsToDestroy.contains(mId)) {
+                                continue;
+                            }
+                            const entt::entity mEnt = sceneState.findEntity(mId);
+                            if (mEnt != entt::null && reg.valid(mEnt)) {
+                                nextSelection.insert(mId);
+                            }
+                        }
+                    }
+
+                    bool anyMemberInSurvivingGroup = false;
+                    if (!selectedMembers.empty()) {
+                        reg.view<Canvas::ECS::Comps::Id,
+                                 Canvas::ECS::Comps::GroupNode>()
+                            .each([&](entt::entity,
+                                      const Canvas::ECS::Comps::Id &gId,
+                                      const Canvas::ECS::Comps::GroupNode &grp) {
+                                if (anyMemberInSurvivingGroup ||
+                                    groupsToDestroy.contains(gId.id)) {
+                                    return;
+                                }
+                                for (const UUID &mId : selectedMembers) {
+                                    if (grp.memberIds.contains(mId)) {
+                                        anyMemberInSurvivingGroup = true;
+                                        break;
+                                    }
+                                }
+                            });
+                    }
+
+                    if (groupsToDestroy.empty() && !anyMemberInSurvivingGroup) {
+                        return ActionResult::failure("Nothing to ungroup");
+                    }
+
+                    auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                    auto &txnCtx = txnScope.ctx();
+
+                    if (anyMemberInSurvivingGroup) {
+                        std::vector<UUID> emptiedGroups;
+                        reg.view<Canvas::ECS::Comps::Id,
+                                 Canvas::ECS::Comps::GroupNode>()
+                            .each([&](entt::entity,
+                                      const Canvas::ECS::Comps::Id &gId,
+                                      Canvas::ECS::Comps::GroupNode &group) {
+                                if (groupsToDestroy.contains(gId.id)) {
+                                    return;
+                                }
+                                std::vector<UUID> toRemove;
+                                for (const UUID &mId : selectedMembers) {
+                                    if (group.memberIds.contains(mId)) {
+                                        toRemove.push_back(mId);
+                                    }
+                                }
+                                if (toRemove.empty()) {
+                                    return;
+                                }
+                                for (const UUID &mId : toRemove) {
+                                    nextSelection.insert(mId);
+                                }
+                                if (toRemove.size() >= group.memberIds.size()) {
+                                    emptiedGroups.push_back(gId.id);
+                                    return;
+                                }
+                                auto ch = txnCtx.initChange<
+                                    Canvas::ECS::Comps::GroupNode>(
+                                    gId.id, ChangeType::update);
+                                for (const UUID &mId : toRemove) {
+                                    group.memberIds.erase(mId);
+                                }
+                                ch.valPtr = &group;
+                                txnCtx.submitChange(ch);
+                            });
+                        for (const UUID &gId : emptiedGroups) {
+                            groupsToDestroy.insert(gId);
+                        }
+                    }
+
+                    if (!groupsToDestroy.empty()) {
+                        Canvas::ConnectionsV2::detachAndDestroyEntities(
+                            sceneState, reg, groupsToDestroy, &txnCtx);
+                    }
+
+                    txnScope.commit();
+
+                    reg.clear<Canvas::ECS::Comps::Selected>();
+                    for (const UUID &mId : nextSelection) {
+                        const entt::entity mEnt = sceneState.findEntity(mId);
+                        if (mEnt != entt::null && reg.valid(mEnt)) {
+                            reg.emplace_or_replace<Canvas::ECS::Comps::Selected>(
+                                mEnt);
+                        }
+                    }
+                    return ActionResult::success();
+                },
+        };
+        registerAction(std::move(ungroupAction));
+
         ActionDesc setGroupStyleAction{
             .name = "scene.set_group_style",
             .description = "Updates visual style or membership of a GroupNode",

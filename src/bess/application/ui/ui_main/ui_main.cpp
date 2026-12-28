@@ -553,6 +553,9 @@ namespace Bess::UI {
             const bool canGroupSel =
                 actionSys && v2State &&
                 actionSys->canExecute("scene.add_group", sceneCtx);
+            const bool canUngroupSel =
+                actionSys && v2State &&
+                actionSys->canExecute("scene.ungroup", sceneCtx);
             const bool canCreateMod =
                 actionSys && v2State &&
                 actionSys->canExecute("scene.create_module", sceneCtx);
@@ -563,6 +566,10 @@ namespace Bess::UI {
             if (ImGui::MenuItem(
                     "Group Selection", "Ctrl+G", false, canGroupSel)) {
                 actionSys->executeAction("scene.add_group", sceneCtx);
+            }
+            if (ImGui::MenuItem(
+                    "Ungroup", "Ctrl+Shift+G", false, canUngroupSel)) {
+                actionSys->executeAction("scene.ungroup", sceneCtx);
             }
             if (ImGui::MenuItem(
                     "Create Empty Module", nullptr, false, canCreateMod)) {

@@ -286,7 +286,8 @@ namespace Bess::Core::Canvas {
         ISceneState &sceneState,
         const UUID &sceneId,
         uint64_t simRevision,
-        const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer) {
+        const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer,
+        const HashMap<entt::entity, float> *entityBaseZ) {
         auto &reg = sceneState.getRegistry();
         auto &registry = NodeUIRegistry::instance();
         registry.registerBuiltinProviders();
@@ -463,8 +464,15 @@ namespace Bess::Core::Canvas {
                     anchorPos = {
                         tf.position.x,
                         tf.position.y + (styles.headerHeight * 0.5f),
-                        tf.position.z + 0.50f,
+                        tf.position.z + kMountedUIOffsetZ,
                     };
+                }
+
+                if (entityBaseZ) {
+                    if (const auto it = entityBaseZ->find(ent);
+                        it != entityBaseZ->end()) {
+                        anchorPos.z = it->second + kMountedUIOffsetZ;
+                    }
                 }
 
                 rootComp->getTransform().position = anchorPos;

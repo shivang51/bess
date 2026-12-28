@@ -842,6 +842,10 @@ namespace Bess::UI {
                     ImGui::MenuItem("Group Selected", "Ctrl+G")) {
                     actionSys->executeAction("scene.add_group", sceneCtx);
                 }
+                if (actionSys->canExecute("scene.ungroup", sceneCtx) &&
+                    ImGui::MenuItem("Ungroup", "Ctrl+Shift+G")) {
+                    actionSys->executeAction("scene.ungroup", sceneCtx);
+                }
                 if (ImGui::MenuItem("Create Empty Group")) {
                     glm::vec2 pos{0.f};
                     if (auto vp = UIMain::getTargetSceneViewportPanel()) {

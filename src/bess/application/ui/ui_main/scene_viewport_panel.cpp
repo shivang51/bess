@@ -339,6 +339,17 @@ namespace Bess::UI {
                     });
             }
 
+            const bool canUngroup =
+                actionSys && v2State &&
+                actionSys->canExecute("scene.ungroup", makeCtx());
+            if (ImGui::MenuItemEx("Ungroup",
+                                  Icons::FontAwesomeIcons::FA_OBJECT_UNGROUP,
+                                  "Ctrl-Shift-G",
+                                  false,
+                                  canUngroup)) {
+                actionSys->executeAction("scene.ungroup", makeCtx());
+            }
+
             const bool canCreateModule =
                 actionSys && v2State &&
                 actionSys->canExecute("scene.create_module_from_selection",

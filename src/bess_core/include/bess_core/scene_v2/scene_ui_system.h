@@ -28,6 +28,7 @@ namespace Bess::Core::Canvas {
     class BESS_API SceneUISystem {
       public:
         static constexpr uint32_t kUIRuntimeIdBase = 0x80000000u;
+        static constexpr float kMountedUIOffsetZ = 0.045f;
 
         SceneUISystem() = default;
         ~SceneUISystem();
@@ -47,7 +48,8 @@ namespace Bess::Core::Canvas {
             const UUID &sceneId,
             uint64_t simRevision,
             const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer =
-                nullptr);
+                nullptr,
+            const HashMap<entt::entity, float> *entityBaseZ = nullptr);
 
         void drawMounted(ISceneState &sceneState, View2D &view);
 

@@ -9,11 +9,39 @@
 #include "entt/fwd.hpp"
 #include "shaders.h"
 
+#include <algorithm>
+#include <tuple>
+
 namespace Bess::Core::Canvas {
     uint32_t ComponentsScene::s_nodeShader = 0;
     uint32_t ComponentsScene::s_gridShader = 0;
 
     namespace {
+        // Non-overlapping z bands from back to front.
+        constexpr float kGridZ = -100.f;
+        constexpr float kGroupZStart = -20.f;
+        constexpr float kGroupZSpan = 15.f;
+        constexpr float kImageZStart = -4.5f;
+        constexpr float kImageZSpan = 3.0f;
+        constexpr float kGhostWireZ = -1.20f;
+        constexpr float kWireZ = -1.00f;
+        constexpr float kProbeLeaderZ = -0.90f;
+        constexpr float kWireHighlightZ = -0.85f;
+        constexpr float kJointZ = -0.60f;
+        constexpr float kJointHighlightZ = -0.45f;
+        constexpr float kJointPreviewZ = -0.35f;
+
+        // Per-entity sub-element offsets stay strictly inside kEntityZStride
+        // (0.10f) so overlapping components never interleave text, ports, or UI.
+        constexpr float kEntityHeaderTextOffsetZ = 0.010f;
+        constexpr float kProbeBadgeTextOffsetZ = 0.015f;
+        constexpr float kIndicatorGlowOffsetZ = 0.018f;
+        constexpr float kIndicatorLedOffsetZ = 0.020f;
+        constexpr float kIndicatorRingOffsetZ = 0.022f;
+        constexpr float kIndicatorTextOffsetZ = 0.024f;
+        constexpr float kPortOffsetZ = 0.030f;
+        constexpr float kPortInnerOffsetZ = 0.032f;
+        constexpr float kPortLabelOffsetZ = 0.034f;
         Renderer::Color
         resolvePortColor(const ECS::Comps::PortStateCache *stateCache) {
             if (!stateCache) {
@@ -252,7 +280,7 @@ namespace Bess::Core::Canvas {
                     maxP.y += group.padding;
                     auto &tf = groupView.get<ECS::Comps::Transform>(entity);
                     const glm::vec2 center = (minP + maxP) * 0.5f;
-                    tf.position = {center.x, center.y, -0.70f};
+                    tf.position = {center.x, center.y, tf.position.z};
                     tf.scale = glm::max(maxP - minP, glm::vec2(80.f, 60.f));
                 }
             }
@@ -286,6 +314,8 @@ namespace Bess::Core::Canvas {
                            entt::entity entity,
                            const ECS::Comps::Transform &transform,
                            bool isSelected,
+                           float baseZ,
+                           float sliceStride,
                            View2D &view) {
             const auto &group = reg.get<ECS::Comps::GroupNode>(entity);
             const auto *label = reg.try_get<ECS::Comps::Label>(entity);
@@ -294,7 +324,7 @@ namespace Bess::Core::Canvas {
             const PickingId pickingId{static_cast<uint32_t>(entity), 0u};
             const glm::vec2 size =
                 glm::max(transform.scale, glm::vec2(80.f, 60.f));
-            const float z = -0.70f;
+            const float z = baseZ;
 
             Core::Renderer::QuadProps frame;
             frame.position = {transform.position.x, transform.position.y};
@@ -317,7 +347,7 @@ namespace Bess::Core::Canvas {
                 transform.position.y - (size.y * 0.5f) + (kHeaderH * 0.5f),
             };
             headerBar.size = {size.x - 2.f, kHeaderH};
-            headerBar.zIndex = z + 0.005f;
+            headerBar.zIndex = z + (sliceStride * 0.2f);
             headerBar.color =
                 Core::Renderer::Color(group.borderColor).withAlpha(0.24f);
             headerBar.radius = glm::vec4(7.f, 7.f, 0.f, 0.f);
@@ -338,7 +368,7 @@ namespace Bess::Core::Canvas {
                         },
                     .fontSize = kFontSize,
                     .color = ViewportTheme::colors.text,
-                    .zIndex = z + 0.01f,
+                    .zIndex = z + (sliceStride * 0.4f),
                     .id = pickingId,
                 });
         }
@@ -347,6 +377,7 @@ namespace Bess::Core::Canvas {
                           entt::entity entity,
                           const ECS::Comps::Transform &transform,
                           bool isSelected,
+                          float baseZ,
                           View2D &view) {
             const auto &txt = reg.get<ECS::Comps::TextNode>(entity);
             const std::string &str =
@@ -354,7 +385,7 @@ namespace Bess::Core::Canvas {
             const PickingId pickingId{static_cast<uint32_t>(entity), 0u};
             const glm::vec2 size =
                 glm::max(transform.scale, glm::vec2(28.f, 18.f));
-            const float z = transform.position.z;
+            const float z = baseZ;
 
             Core::Renderer::QuadProps bg;
             bg.position = {transform.position.x, transform.position.y};
@@ -390,7 +421,7 @@ namespace Bess::Core::Canvas {
                         },
                     .fontSize = txt.fontSize,
                     .color = textColor,
-                    .zIndex = z + 0.01f,
+                    .zIndex = z + kEntityHeaderTextOffsetZ,
                     .id = pickingId,
                 });
         }
@@ -399,13 +430,15 @@ namespace Bess::Core::Canvas {
                            entt::entity entity,
                            const ECS::Comps::Transform &transform,
                            bool isSelected,
+                           float baseZ,
+                           float sliceStride,
                            View2D &view) {
             const auto &img = reg.get<ECS::Comps::ImageNode>(entity);
             const auto *px = reg.try_get<ECS::Comps::ImagePixels>(entity);
             const PickingId bodyId{static_cast<uint32_t>(entity), 0u};
             const glm::vec2 size =
                 glm::max(transform.scale, glm::vec2(16.f, 16.f));
-            const float z = transform.position.z;
+            const float z = baseZ;
 
             const bool validDims =
                 img.width > 0u && img.height > 0u &&
@@ -450,6 +483,7 @@ namespace Bess::Core::Canvas {
                 props.zIndex = z;
                 props.color = Core::Renderer::Color(1.f, 1.f, 1.f, 1.f);
                 props.texture = texHandle;
+                props.renderPass = Core::Renderer::QuadRenderPass::Transparent;
                 props.id = bodyId;
                 view.renderer->drawQuad(props);
             } else {
@@ -478,7 +512,7 @@ namespace Bess::Core::Canvas {
                     .p1 = {transform.position.x + half.x - inset.x,
                            transform.position.y + half.y - inset.y},
                     .thickness = 1.5f,
-                    .zIndex = z + 0.005f,
+                    .zIndex = z + (sliceStride * 0.2f),
                     .color = crossCol,
                     .id = bodyId,
                 });
@@ -488,7 +522,7 @@ namespace Bess::Core::Canvas {
                     .p1 = {transform.position.x - half.x + inset.x,
                            transform.position.y + half.y - inset.y},
                     .thickness = 1.5f,
-                    .zIndex = z + 0.005f,
+                    .zIndex = z + (sliceStride * 0.2f),
                     .color = crossCol,
                     .id = bodyId,
                 });
@@ -498,7 +532,7 @@ namespace Bess::Core::Canvas {
                 Core::Renderer::QuadProps outline;
                 outline.position = {transform.position.x, transform.position.y};
                 outline.size = size;
-                outline.zIndex = z + 0.01f;
+                outline.zIndex = z + (sliceStride * 0.4f);
                 outline.color = Core::Renderer::Color(0.f, 0.f, 0.f, 0.f);
                 outline.borderColor = ViewportTheme::colors.selectedComp;
                 outline.thickness = glm::vec4(1.5f);
@@ -523,7 +557,7 @@ namespace Bess::Core::Canvas {
                     handle.position = {transform.position.x + offset.x,
                                        transform.position.y + offset.y};
                     handle.size = {handleSide, handleSide};
-                    handle.zIndex = z + 0.02f;
+                    handle.zIndex = z + (sliceStride * 0.6f);
                     handle.color = ViewportTheme::colors.componentBG;
                     handle.borderColor = ViewportTheme::colors.selectedComp;
                     handle.thickness = glm::vec4(1.4f / zoom);
@@ -549,7 +583,7 @@ namespace Bess::Core::Canvas {
 
             const PickingId nodePickId{.runtimeId =
                                            static_cast<uint32_t>(entity)};
-            const float indZ = nodePos.z + 0.50f;
+            const float baseZ = nodePos.z;
             const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
             const float indX =
                 nodePos.x + (nodeScale.x * 0.5f) - styles.paddingX - 7.5f;
@@ -584,7 +618,7 @@ namespace Bess::Core::Canvas {
                     glowProps.position = indPos;
                     glowProps.radius = 10.f;
                     glowProps.thickness = 0.f;
-                    glowProps.zIndex = indZ - 0.01f;
+                    glowProps.zIndex = baseZ + kIndicatorGlowOffsetZ;
                     glowProps.color = ledColor.withAlpha(0.24f);
                     glowProps.renderPass =
                         Core::Renderer::QuadRenderPass::Transparent;
@@ -597,7 +631,7 @@ namespace Bess::Core::Canvas {
                 ledProps.position = indPos;
                 ledProps.radius = 6.5f;
                 ledProps.thickness = 0.f;
-                ledProps.zIndex = indZ;
+                ledProps.zIndex = baseZ + kIndicatorLedOffsetZ;
                 ledProps.color = ledColor;
                 ledProps.renderPass =
                     Core::Renderer::QuadRenderPass::Transparent;
@@ -609,7 +643,7 @@ namespace Bess::Core::Canvas {
                 ringProps.position = indPos;
                 ringProps.radius = 7.2f;
                 ringProps.thickness = 1.f;
-                ringProps.zIndex = indZ + 0.005f;
+                ringProps.zIndex = baseZ + kIndicatorRingOffsetZ;
                 ringProps.color = ViewportTheme::colors.componentBorder;
                 ringProps.renderPass =
                     Core::Renderer::QuadRenderPass::Transparent;
@@ -634,7 +668,7 @@ namespace Bess::Core::Canvas {
                         .fontSize = kLedFontSize,
                         .color = isHigh ? ViewportTheme::colors.background
                                         : ViewportTheme::colors.text,
-                        .zIndex = indZ + 0.01f,
+                        .zIndex = baseZ + kIndicatorTextOffsetZ,
                         .id = nodePickId,
                     });
             }
@@ -654,6 +688,7 @@ namespace Bess::Core::Canvas {
                            entt::entity entity,
                            const ECS::Comps::Transform &transform,
                            bool isSelected,
+                           float baseZ,
                            View2D &view) {
             const auto &probe = reg.get<ECS::Comps::PortProbe>(entity);
             const auto *label = reg.try_get<ECS::Comps::Label>(entity);
@@ -720,7 +755,8 @@ namespace Bess::Core::Canvas {
                                        .x +
                                    8.f + badgeWidth + 6.f);
 
-            const glm::vec3 pos = transform.position;
+            const glm::vec3 pos{
+                transform.position.x, transform.position.y, baseZ};
             const PickingId bodyPickId{
                 .runtimeId = static_cast<uint32_t>(entity),
                 .info = 0,
@@ -766,7 +802,7 @@ namespace Bess::Core::Canvas {
             Core::Renderer::QuadProps sepProps;
             sepProps.position = {leftEdge + 20.f, pos.y};
             sepProps.size = {1.f, 13.f};
-            sepProps.zIndex = pos.z + 0.01f;
+            sepProps.zIndex = pos.z + kEntityHeaderTextOffsetZ;
             sepProps.color = ViewportTheme::colors.componentBorder.withAlpha(0.45f);
             sepProps.renderPass = Core::Renderer::QuadRenderPass::Transparent;
             sepProps.id = PickingId::invalid();
@@ -781,7 +817,7 @@ namespace Bess::Core::Canvas {
                     .position = {leftEdge + 26.f, pos.y + nameOffY},
                     .fontSize = kNameFontSize,
                     .color = ViewportTheme::colors.text,
-                    .zIndex = pos.z + 0.01f,
+                    .zIndex = pos.z + kEntityHeaderTextOffsetZ,
                     .id = bodyPickId,
                 });
 
@@ -807,7 +843,7 @@ namespace Bess::Core::Canvas {
             Core::Renderer::QuadProps badgeProps;
             badgeProps.position = badgeCenter;
             badgeProps.size = {badgeWidth, 16.f};
-            badgeProps.zIndex = pos.z + 0.01f;
+            badgeProps.zIndex = pos.z + kEntityHeaderTextOffsetZ;
             badgeProps.color = badgeFill;
             badgeProps.borderColor = badgeBorder;
             badgeProps.thickness = glm::vec4(1.f);
@@ -826,14 +862,14 @@ namespace Bess::Core::Canvas {
                                  badgeCenter.y + badgeOffY},
                     .fontSize = kBadgeFontSize,
                     .color = badgeTextColor,
-                    .zIndex = pos.z + 0.02f,
+                    .zIndex = pos.z + kProbeBadgeTextOffsetZ,
                     .id = bodyPickId,
                 });
 
             // Inset left attach socket styled like a regular port so users can
             // drag directly from the probe to any port.
             const glm::vec2 anchorPos{leftEdge + 11.f, pos.y};
-            const float anchorZ = pos.z + 0.50f;
+            const float anchorZ = pos.z + kPortOffsetZ;
             const float anchorRadius = anchorHovered ? 4.8f : 4.0f;
 
             Renderer::Color socketColor = ViewportTheme::colors.componentBorder;
@@ -857,6 +893,7 @@ namespace Bess::Core::Canvas {
             hitProps.thickness = 0.f;
             hitProps.color = socketColor.withAlpha(0.f);
             hitProps.zIndex = anchorZ;
+            hitProps.renderPass = Core::Renderer::QuadRenderPass::Transparent;
             hitProps.id = anchorPickId;
             view.renderer->drawCircle(hitProps);
 
@@ -867,6 +904,7 @@ namespace Bess::Core::Canvas {
             ringProps.color = anchorHovered ? ViewportTheme::colors.selectedComp
                                             : socketColor;
             ringProps.zIndex = anchorZ;
+            ringProps.renderPass = Core::Renderer::QuadRenderPass::Transparent;
             ringProps.id = anchorPickId;
             view.renderer->drawCircle(ringProps);
 
@@ -876,7 +914,9 @@ namespace Bess::Core::Canvas {
                 dotProps.radius = 1.9f;
                 dotProps.thickness = 0.f;
                 dotProps.color = socketColor;
-                dotProps.zIndex = anchorZ + 0.005f;
+                dotProps.zIndex = pos.z + kPortInnerOffsetZ;
+                dotProps.renderPass =
+                    Core::Renderer::QuadRenderPass::Transparent;
                 dotProps.id = anchorPickId;
                 view.renderer->drawCircle(dotProps);
 
@@ -906,7 +946,7 @@ namespace Bess::Core::Canvas {
                     ECS::Comps::WireRouteMode::bezier,
                     leaderColor,
                     1.5f,
-                    -0.46f,
+                    kProbeLeaderZ,
                     PickingId::invalid());
             }
         }
@@ -924,6 +964,14 @@ namespace Bess::Core::Canvas {
     void ComponentsScene::destroy() {
         m_uiSystem.destroy();
         m_simSyncSystem.reset();
+        m_drawOrder.clear();
+        m_prevSelected.clear();
+        m_entityBaseZ.clear();
+        m_orderedRoots.clear();
+        m_nextDrawOrder = 1;
+        m_groupSliceStride = 0.05f;
+        m_imageSliceStride = 0.05f;
+        m_topEntityZ = 0.f;
     }
 
     void ComponentsScene::clear() {
@@ -931,11 +979,174 @@ namespace Bess::Core::Canvas {
             m_sceneState->clear();
         }
         m_simSyncSystem.reset();
+        m_drawOrder.clear();
+        m_prevSelected.clear();
+        m_entityBaseZ.clear();
+        m_orderedRoots.clear();
+        m_nextDrawOrder = 1;
+        m_groupSliceStride = 0.05f;
+        m_imageSliceStride = 0.05f;
+        m_topEntityZ = 0.f;
         m_uiSystem.init(m_sceneState);
     }
 
     void ComponentsScene::update(TimeMs ts) {
         m_uiSystem.update(ts);
+    }
+
+    void ComponentsScene::updateDrawOrder(bool allowSelectionBoost) {
+        m_entityBaseZ.clear();
+        m_orderedRoots.clear();
+        m_topEntityZ = 0.f;
+        m_groupSliceStride = 0.05f;
+        m_imageSliceStride = 0.05f;
+
+        if (!m_sceneState) {
+            return;
+        }
+
+        auto &reg = m_sceneState->getRegistry();
+        auto rootView = reg.view<ECS::Comps::Transform, ECS::Comps::Id>(
+            entt::exclude<ECS::Comps::Parent,
+                          ECS::Comps::Connection,
+                          ECS::Comps::ConnectionJoint>);
+
+        OrderedSet<UUID> liveIds;
+        std::vector<UUID> newlySelected;
+        OrderedSet<UUID> currentSelected;
+
+        for (const entt::entity entity : rootView) {
+            const UUID &id = rootView.get<ECS::Comps::Id>(entity).id;
+            liveIds.insert(id);
+            if (!m_drawOrder.contains(id)) {
+                m_drawOrder[id] = m_nextDrawOrder++;
+            }
+            if (allowSelectionBoost &&
+                reg.all_of<ECS::Comps::Selected>(entity)) {
+                currentSelected.insert(id);
+                if (!m_prevSelected.contains(id)) {
+                    newlySelected.push_back(id);
+                }
+            }
+        }
+
+        for (auto it = m_drawOrder.begin(); it != m_drawOrder.end();) {
+            if (!liveIds.contains(it->first)) {
+                m_drawOrder.erase(it++);
+            } else {
+                ++it;
+            }
+        }
+
+        if (allowSelectionBoost) {
+            std::ranges::sort(newlySelected, [](const UUID &a, const UUID &b) {
+                return static_cast<uint64_t>(a) < static_cast<uint64_t>(b);
+            });
+            for (const UUID &id : newlySelected) {
+                m_drawOrder[id] = m_nextDrawOrder++;
+            }
+            m_prevSelected = std::move(currentSelected);
+        }
+
+        struct OrderEntry {
+            entt::entity entity = entt::null;
+            UUID id = UUID::null;
+            float storedZ = 0.f;
+            float area = 0.f;
+            uint64_t order = 0;
+            bool isSelected = false;
+        };
+
+        std::vector<OrderEntry> groups;
+        std::vector<OrderEntry> images;
+        std::vector<OrderEntry> foreground;
+
+        for (const entt::entity entity : rootView) {
+            const auto &tf = rootView.get<ECS::Comps::Transform>(entity);
+            const UUID &id = rootView.get<ECS::Comps::Id>(entity).id;
+            OrderEntry entry{
+                .entity = entity,
+                .id = id,
+                .storedZ = tf.position.z,
+                .area = std::max(0.f, tf.scale.x) * std::max(0.f, tf.scale.y),
+                .order = m_drawOrder[id],
+                .isSelected = allowSelectionBoost &&
+                              reg.all_of<ECS::Comps::Selected>(entity),
+            };
+            if (reg.all_of<ECS::Comps::GroupNode>(entity)) {
+                groups.push_back(entry);
+            } else if (reg.all_of<ECS::Comps::ImageNode>(entity)) {
+                images.push_back(entry);
+            } else {
+                foreground.push_back(entry);
+            }
+        }
+
+        std::ranges::sort(groups, [](const OrderEntry &a, const OrderEntry &b) {
+            return std::tuple(a.isSelected ? 1 : 0,
+                              -a.area,
+                              a.order,
+                              static_cast<uint64_t>(a.id)) <
+                   std::tuple(b.isSelected ? 1 : 0,
+                              -b.area,
+                              b.order,
+                              static_cast<uint64_t>(b.id));
+        });
+
+        auto byZSelectionAndRecency = [](const OrderEntry &a,
+                                         const OrderEntry &b) {
+            return std::tuple(a.storedZ,
+                              a.isSelected ? 1 : 0,
+                              a.order,
+                              static_cast<uint64_t>(a.id)) <
+                   std::tuple(b.storedZ,
+                              b.isSelected ? 1 : 0,
+                              b.order,
+                              static_cast<uint64_t>(b.id));
+        };
+        std::ranges::sort(images, byZSelectionAndRecency);
+        std::ranges::sort(foreground, byZSelectionAndRecency);
+
+        m_orderedRoots.reserve(groups.size() + images.size() +
+                               foreground.size());
+
+        if (!groups.empty()) {
+            m_groupSliceStride = std::min(
+                0.05f, kGroupZSpan / static_cast<float>(groups.size()));
+            for (size_t i = 0; i < groups.size(); ++i) {
+                const float z =
+                    kGroupZStart + (static_cast<float>(i) * m_groupSliceStride);
+                m_entityBaseZ[groups[i].entity] = z;
+                m_orderedRoots.emplace_back(groups[i].entity, z);
+            }
+        }
+
+        if (!images.empty()) {
+            m_imageSliceStride = std::min(
+                0.05f, kImageZSpan / static_cast<float>(images.size()));
+            for (size_t i = 0; i < images.size(); ++i) {
+                const float z =
+                    kImageZStart + (static_cast<float>(i) * m_imageSliceStride);
+                m_entityBaseZ[images[i].entity] = z;
+                m_orderedRoots.emplace_back(images[i].entity, z);
+            }
+        }
+
+        for (size_t i = 0; i < foreground.size(); ++i) {
+            const float z =
+                kNodeZBase + (static_cast<float>(i) * kEntityZStride);
+            m_entityBaseZ[foreground[i].entity] = z;
+            m_orderedRoots.emplace_back(foreground[i].entity, z);
+            m_topEntityZ = std::max(m_topEntityZ, z + kEntityZStride);
+        }
+    }
+
+    float ComponentsScene::getEntityDrawZ(entt::entity entity) const {
+        if (const auto it = m_entityBaseZ.find(entity);
+            it != m_entityBaseZ.end()) {
+            return it->second;
+        }
+        return 0.f;
     }
 
     void ComponentsScene::draw(View2D &view) {
@@ -949,10 +1160,14 @@ namespace Bess::Core::Canvas {
 
         if (m_sceneState && view.renderer) {
             syncEntityBounds(*m_sceneState, view.renderer);
+            updateDrawOrder(view.viewportCtx != nullptr);
             m_uiSystem.syncEntities(*m_sceneState,
                                     m_uuid,
                                     m_simSyncSystem.getLastSyncedRevision(),
-                                    view.renderer);
+                                    view.renderer,
+                                    &m_entityBaseZ);
+        } else if (m_sceneState) {
+            updateDrawOrder(view.viewportCtx != nullptr);
         }
 
         view.beginFrame(ViewportTheme::colors.background);
@@ -970,7 +1185,7 @@ namespace Bess::Core::Canvas {
         view.renderer->drawCustomQuad(
             {.position = {0.f, 0.f},
              .size = view.camera->getSize(),
-             .zIndex = -100.f,
+             .zIndex = kGridZ,
              .color = {1.f, 1.f, 1.f, 1.f},
              .id = PickingId::invalid(),
              .renderPass = Core::Renderer::QuadRenderPass::Opaque},
@@ -981,6 +1196,8 @@ namespace Bess::Core::Canvas {
              ViewportTheme::colors.gridAxisYColor},
             Core::Renderer::CustomQuadTransformMode::Screen);
 
+        const float overlayZ = std::max(100.f, m_topEntityZ + 10.f);
+
 #ifdef DEBUG
         if (view.viewportCtx) {
             view.renderer->drawFont(
@@ -989,6 +1206,7 @@ namespace Bess::Core::Canvas {
                 {
                     .position = glm::vec3(-100.f, -100.f, 2.f),
                     .color = ViewportTheme::colors.text,
+                    .zIndex = overlayZ,
                 });
 
             if (view.viewportCtx->isFocused) {
@@ -997,6 +1215,7 @@ namespace Bess::Core::Canvas {
                     {
                         .position = glm::vec3(-100.f, -150.f, 2.f),
                         .color = ViewportTheme::colors.text,
+                        .zIndex = overlayZ,
                     });
             }
         }
@@ -1014,7 +1233,7 @@ namespace Bess::Core::Canvas {
             quadProps.position = pos;
             quadProps.size = glm::abs(size);
             quadProps.color = ViewportTheme::colors.selectionBoxFill;
-            quadProps.zIndex = 6.f;
+            quadProps.zIndex = overlayZ;
             quadProps.renderPass = Core::Renderer::QuadRenderPass::Transparent;
             quadProps.borderColor = ViewportTheme::colors.selectionBoxBorder;
             quadProps.thickness = glm::vec4(1.f, 1.f, 1.f, 1.f);
@@ -1027,12 +1246,13 @@ namespace Bess::Core::Canvas {
     }
 
     void ComponentsScene::drawReg(entt::registry &reg, View2D &view) {
-        auto regView = reg.view<ECS::Comps::Transform, ECS::Comps::Id>(
-            entt::exclude<ECS::Comps::Parent>);
-
-        for (auto entity : regView) {
-            const auto &transform = regView.get<ECS::Comps::Transform>(entity);
-            drawEntity(reg, entity, transform, view);
+        for (const auto &[entity, baseZ] : m_orderedRoots) {
+            if (!reg.valid(entity) ||
+                !reg.all_of<ECS::Comps::Transform>(entity)) {
+                continue;
+            }
+            const auto &transform = reg.get<ECS::Comps::Transform>(entity);
+            drawEntity(reg, entity, transform, view, glm::vec3(0.f), baseZ);
         }
     }
 
@@ -1079,10 +1299,8 @@ namespace Bess::Core::Canvas {
             }
 
             const float thickness = isSelected ? 3.2f : 2.4f;
-            // Always render connections below components (0.0f) and ports
-            // (+0.50f), and above the grid (-100.0f) and ghost preview (-0.60f).
             const float zIndex =
-                cache.cachedBaseZ + ((isSelected || isHovered) ? -0.44f : -0.50f);
+                (isSelected || isHovered) ? kWireHighlightZ : kWireZ;
             ConnectionsV2::drawWirePath(
                 view.renderer,
                 cache.points,
@@ -1132,16 +1350,15 @@ namespace Bess::Core::Canvas {
                                           : ViewportTheme::colors.text;
 
             const float side = (isHovered || isSelected) ? 9.f : 7.f;
-            // Render joints crisp above wires (-0.50..-0.44f) and below
-            // components (0.0f).
-            const float jointZ = (isHovered || isSelected) ? -0.34f : -0.40f;
+            const float jointZ =
+                (isHovered || isSelected) ? kJointHighlightZ : kJointZ;
 
             if (isHovered || isSelected) {
                 Core::Renderer::QuadProps haloProps;
                 haloProps.position = {worldPos3.x, worldPos3.y};
                 haloProps.size = {side + 5.f, side + 5.f};
                 haloProps.rotation = kJointDiamondRotRad;
-                haloProps.zIndex = jointZ - 0.01f;
+                haloProps.zIndex = jointZ - 0.02f;
                 haloProps.color =
                     (isSelected ? ViewportTheme::colors.selectedComp : fillColor)
                         .withAlpha(0.24f);
@@ -1162,6 +1379,8 @@ namespace Bess::Core::Canvas {
             diamondProps.borderColor = borderColor;
             diamondProps.thickness = glm::vec4(1.2f);
             diamondProps.radius = glm::vec4(1.5f);
+            diamondProps.renderPass =
+                Core::Renderer::QuadRenderPass::Transparent;
             diamondProps.id =
                 PickingId{.runtimeId = static_cast<uint32_t>(entity)};
             view.renderer->drawQuad(diamondProps);
@@ -1216,17 +1435,14 @@ namespace Bess::Core::Canvas {
                         : ViewportTheme::colors.error.withAlpha(0.85f);
         }
 
-        // Keep ghost preview translucent and below connected wires (-0.50f),
-        // joints (-0.40f), components (0.0f), and ports (+0.50f) so GPU
-        // picking always reads the target port, joint, or wire segment under
-        // the cursor.
-        constexpr float kPreviewZ = -0.60f;
+        // Keep ghost preview below connected wires, joints, and components so
+        // GPU picking always hits the target port, joint, or wire segment.
         ConnectionsV2::drawWirePath(view.renderer,
                                     previewPoints,
                                     routeIn.mode,
                                     color,
                                     2.5f,
-                                    kPreviewZ,
+                                    kGhostWireZ,
                                     PickingId::invalid());
 
         if (connCtx.isHoveringWireForJoint) {
@@ -1235,7 +1451,7 @@ namespace Bess::Core::Canvas {
             previewJoint.position = connCtx.endWorldPos;
             previewJoint.size = {8.5f, 8.5f};
             previewJoint.rotation = kJointDiamondRotRad;
-            previewJoint.zIndex = -0.32f;
+            previewJoint.zIndex = kJointPreviewZ;
             previewJoint.color = color;
             previewJoint.borderColor =
                 ViewportTheme::colors.text.withAlpha(0.9f);
@@ -1253,7 +1469,8 @@ namespace Bess::Core::Canvas {
                                      entt::entity entity,
                                      const ECS::Comps::Transform &transform,
                                      View2D &view,
-                                     const glm::vec3 &parentPos) {
+                                     const glm::vec3 &parentPos,
+                                     float baseZ) {
         const bool isSelected =
             view.viewportCtx != nullptr && reg.all_of<ECS::Comps::Selected>(entity);
 
@@ -1263,7 +1480,11 @@ namespace Bess::Core::Canvas {
             const auto &label = reg.get<ECS::Comps::Label>(entity);
 
             const auto pickingId = PickingId{.runtimeId = (uint32_t)entity};
-            const auto pos = transform.position + parentPos;
+            const glm::vec3 pos{
+                transform.position.x + parentPos.x,
+                transform.position.y + parentPos.y,
+                baseZ,
+            };
 
             glm::vec2 drawScale = transform.scale;
             if (const auto *fx =
@@ -1283,7 +1504,7 @@ namespace Bess::Core::Canvas {
                 pickingId, pos, drawScale, view, isSelected, headerColor);
 
             const auto labelPos =
-                pos + glm::vec3(-drawScale / 2.f, 0.0001f) +
+                pos + glm::vec3(-drawScale / 2.f, kEntityHeaderTextOffsetZ) +
                 glm::vec3(
                     styles.paddingX,
                     styles.paddingY + (styles.headerFontSize / 2.f) +
@@ -1309,20 +1530,36 @@ namespace Bess::Core::Canvas {
 
         } else if (reg.all_of<ECS::Comps::PortProbe>(entity) && m_sceneState) {
             drawPortProbe(
-                reg, *m_sceneState, entity, transform, isSelected, view);
+                reg, *m_sceneState, entity, transform, isSelected, baseZ, view);
 
         } else if (reg.all_of<ECS::Comps::GroupNode>(entity)) {
-            drawGroupNode(reg, entity, transform, isSelected, view);
+            drawGroupNode(reg,
+                          entity,
+                          transform,
+                          isSelected,
+                          baseZ,
+                          m_groupSliceStride,
+                          view);
 
         } else if (reg.all_of<ECS::Comps::TextNode>(entity)) {
-            drawTextNode(reg, entity, transform, isSelected, view);
+            drawTextNode(reg, entity, transform, isSelected, baseZ, view);
 
         } else if (reg.all_of<ECS::Comps::ImageNode>(entity)) {
-            drawImageNode(reg, entity, transform, isSelected, view);
+            drawImageNode(reg,
+                          entity,
+                          transform,
+                          isSelected,
+                          baseZ,
+                          m_imageSliceStride,
+                          view);
 
         } else if (auto *port = reg.try_get<ECS::Comps::Port>(entity)) {
             const auto pickingId = PickingId{.runtimeId = (uint32_t)entity};
-            const auto pos = transform.position + parentPos;
+            const glm::vec3 pos{
+                transform.position.x + parentPos.x,
+                transform.position.y + parentPos.y,
+                parentPos.z,
+            };
             if (port->isResizeTrigger) {
                 const bool isHovered =
                     reg.all_of<ECS::Comps::EntityHovered>(entity);
@@ -1353,8 +1590,12 @@ namespace Bess::Core::Canvas {
         const auto &children = reg.try_get<ECS::Comps::Children>(entity);
 
         if (children && !children->children.empty() && m_sceneState) {
-            const auto parentPos_ =
-                parentPos + reg.get<ECS::Comps::Transform>(entity).position;
+            const auto &entityTf = reg.get<ECS::Comps::Transform>(entity);
+            const glm::vec3 childParentPos{
+                parentPos.x + entityTf.position.x,
+                parentPos.y + entityTf.position.y,
+                baseZ,
+            };
             for (const auto &child : children->children) {
                 const entt::entity ent = m_sceneState->findEntity(child);
                 if (ent == entt::null)
@@ -1364,7 +1605,8 @@ namespace Bess::Core::Canvas {
                            ent,
                            reg.get<ECS::Comps::Transform>(ent),
                            view,
-                           parentPos_);
+                           childParentPos,
+                           baseZ);
             }
         }
     }
@@ -1426,10 +1668,7 @@ namespace Bess::Core::Canvas {
             ::Bess::Canvas::Styles::simCompStyles.slotBorderSize;
         const float slotRadius =
             ::Bess::Canvas::Styles::simCompStyles.slotRadius;
-        // Render ports above gate backgrounds (0.0f), ghost preview (+0.15f),
-        // and connected wires (+0.20f..+0.28f) so ports always remain directly
-        // pickable.
-        const float slotZ = pos.z + 0.50f;
+        const float slotZ = pos.z + kPortOffsetZ;
 
         // Invisible interior picking hit disc so clicking/hovering the hollow
         // center of a slot writes the slot's PickingId without altering visuals.
@@ -1438,6 +1677,7 @@ namespace Bess::Core::Canvas {
         hitProps.radius = slotRadius;
         hitProps.thickness = 0.f;
         hitProps.color = color.withAlpha(0.f);
+        hitProps.renderPass = Core::Renderer::QuadRenderPass::Transparent;
         hitProps.id = pickingId;
         hitProps.zIndex = slotZ;
         view.renderer->drawCircle(hitProps);
@@ -1447,6 +1687,7 @@ namespace Bess::Core::Canvas {
         circleProps.radius = slotRadius;
         circleProps.thickness = slotBorderSize / 2.f;
         circleProps.color = color;
+        circleProps.renderPass = Core::Renderer::QuadRenderPass::Transparent;
         circleProps.id = pickingId;
         circleProps.zIndex = slotZ;
         view.renderer->drawCircle(circleProps);
@@ -1454,6 +1695,7 @@ namespace Bess::Core::Canvas {
         if (isConnected) {
             circleProps.radius = slotRadius - (slotBorderSize * 3.f);
             circleProps.thickness = 0.f;
+            circleProps.zIndex = pos.z + kPortInnerOffsetZ;
             view.renderer->drawCircle(circleProps);
         }
 
@@ -1478,7 +1720,7 @@ namespace Bess::Core::Canvas {
                     .position = {pos.x + textOffsetX, pos.y + textOffsetY},
                     .fontSize = fontSize,
                     .color = ViewportTheme::colors.text,
-                    .zIndex = slotZ,
+                    .zIndex = pos.z + kPortLabelOffsetZ,
                     .id = pickingId,
                 });
         }
@@ -1490,7 +1732,7 @@ namespace Bess::Core::Canvas {
                                           View2D &view) {
         const float slotRadius =
             ::Bess::Canvas::Styles::simCompStyles.slotRadius;
-        const float slotZ = pos.z + 0.50f;
+        const float slotZ = pos.z + kPortOffsetZ;
 
         // Invisible hit disc so hovering and dragging onto the plus trigger
         // stays forgiving at all zoom levels.
@@ -1499,6 +1741,7 @@ namespace Bess::Core::Canvas {
         hitProps.radius = slotRadius + 1.f;
         hitProps.thickness = 0.f;
         hitProps.color = ViewportTheme::colors.componentBorder.withAlpha(0.f);
+        hitProps.renderPass = Core::Renderer::QuadRenderPass::Transparent;
         hitProps.id = pickingId;
         hitProps.zIndex = slotZ;
         view.renderer->drawCircle(hitProps);
@@ -1525,7 +1768,7 @@ namespace Bess::Core::Canvas {
                       : ViewportTheme::colors.componentBorder.withAlpha(0.75f);
         ringProps.renderPass = Core::Renderer::QuadRenderPass::Transparent;
         ringProps.id = pickingId;
-        ringProps.zIndex = slotZ + 0.005f;
+        ringProps.zIndex = pos.z + kPortInnerOffsetZ;
         view.renderer->drawCircle(ringProps);
 
         const Renderer::Color plusColor =
@@ -1535,7 +1778,7 @@ namespace Bess::Core::Canvas {
         Core::Renderer::QuadProps hBar;
         hBar.position = {pos.x, pos.y};
         hBar.size = {4.6f, 1.1f};
-        hBar.zIndex = slotZ + 0.01f;
+        hBar.zIndex = pos.z + kPortLabelOffsetZ;
         hBar.color = plusColor;
         hBar.radius = glm::vec4(0.5f);
         hBar.renderPass = Core::Renderer::QuadRenderPass::Transparent;

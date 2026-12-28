@@ -9,6 +9,7 @@
 #include "bess_core/scene/scene_ui/controls/toggle_btn_comp.h"
 #include "bess_core/scene/scene_ui/ui_view.h"
 #include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/scene_v2/scene_ui_system.h"
 #include "bess_core/scene_v2/slot_ops.h"
 #include "bess_core/settings/viewport_theme.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
@@ -421,7 +422,7 @@ namespace Bess::Core::Canvas {
                 return {
                     leftX + (uiSize.x * 0.5f),
                     topY + (uiSize.y * 0.5f),
-                    tf.position.z + 0.50f,
+                    tf.position.z + SceneUISystem::kMountedUIOffsetZ,
                 };
             };
 
@@ -569,7 +570,7 @@ namespace Bess::Core::Canvas {
                 return {
                     rightX - (uiSize.x * 0.5f),
                     topY + (uiSize.y * 0.5f),
-                    tf.position.z + 0.50f,
+                    tf.position.z + SceneUISystem::kMountedUIOffsetZ,
                 };
             };
 
@@ -819,7 +820,7 @@ namespace Bess::Core::Canvas {
                 return {
                     leftX + (uiSize.x * 0.5f),
                     topY + (uiSize.y * 0.5f),
-                    tf.position.z + 0.50f,
+                    tf.position.z + SceneUISystem::kMountedUIOffsetZ,
                 };
             };
 
