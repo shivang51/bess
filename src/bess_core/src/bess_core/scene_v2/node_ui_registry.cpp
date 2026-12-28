@@ -56,6 +56,90 @@ namespace Bess::Core::Canvas {
                 });
         }
 
+        void dispatchSetInputPortValue(
+            ISceneState *sceneState,
+            const UUID &sceneId,
+            const UUID &entityId,
+            const std::shared_ptr<ActionSystem::ActionSubSystem> &actions,
+            const std::shared_ptr<ProjectSession> &session,
+            int portIdx,
+            const ::Bess::SimEngine::PortState &state) {
+            auto &appCtx = GAppContext::getInstance();
+            auto actionSys = actions;
+            if (!actionSys &&
+                appCtx.hasSubSystem<ActionSystem::ActionSubSystem>()) {
+                actionSys =
+                    appCtx.getSubSystem<ActionSystem::ActionSubSystem>();
+            }
+            if (!actionSys || !sceneState) {
+                return;
+            }
+
+            auto resolvedSession =
+                session ? session
+                        : (appCtx.hasSubSystem<ProjectSession>()
+                               ? appCtx.getSubSystem<ProjectSession>()
+                               : nullptr);
+            actionSys->executeAction(
+                "sim.set_input_port_value",
+                ActionSystem::ActionExecCtx::forScene(
+                    std::move(resolvedSession), sceneState, sceneId),
+                ActionSystem::Actions::SetInputPortValuePayload{
+                    .entityId = entityId,
+                    .portIdx = portIdx,
+                    .state = state,
+                });
+        }
+
+        float measureMaxPortLabelWidth(const NodeUICtx &ctx,
+                                       ::Bess::SimEngine::PortDirection dir) {
+            if (!ctx.sceneState || !ctx.renderer) {
+                return 0.f;
+            }
+            const auto &reg = ctx.sceneState->getRegistry();
+            const auto ports = SlotsV2::collectOrderedPorts(
+                *ctx.sceneState, reg, ctx.entity, dir);
+            const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
+            float maxW = 0.f;
+            for (const entt::entity pEnt : ports) {
+                if (const auto *lbl = reg.try_get<ECS::Comps::Label>(pEnt);
+                    lbl && !lbl->text.empty()) {
+                    const auto sz = ctx.renderer->measureText(
+                        lbl->text, {.fontSize = styles.slotLabelSize});
+                    maxW = std::max(maxW, sz.x);
+                }
+            }
+            return maxW;
+        }
+
+        float computeInputBoxLeftInset(const NodeUICtx &ctx) {
+            const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
+            const float maxInW = measureMaxPortLabelWidth(
+                ctx, ::Bess::SimEngine::PortDirection::input);
+            return styles.paddingX + (styles.slotRadius * 2.f) + 4.f +
+                   (maxInW > 0.f ? maxInW + 5.f : 2.f);
+        }
+
+        float computeOutputRightInset(const NodeUICtx &ctx) {
+            const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
+            if (!ctx.sceneState) {
+                return styles.paddingX;
+            }
+            const auto &reg = ctx.sceneState->getRegistry();
+            const auto outPorts = SlotsV2::collectOrderedPorts(
+                *ctx.sceneState,
+                reg,
+                ctx.entity,
+                ::Bess::SimEngine::PortDirection::output);
+            if (outPorts.empty()) {
+                return styles.paddingX;
+            }
+            const float maxOutW = measureMaxPortLabelWidth(
+                ctx, ::Bess::SimEngine::PortDirection::output);
+            return styles.paddingX + (styles.slotRadius * 2.f) + 4.f +
+                   (maxOutW > 0.f ? maxOutW + 5.f : 2.f);
+        }
+
         void applyDigitalToggleColors(UI::ToggleBtnComp &toggle) {
             const auto offTrack =
                 ViewportTheme::isDark
@@ -491,6 +575,266 @@ namespace Bess::Core::Canvas {
 
             return provider;
         }
+
+        NodeUIProvider makeUnconnectedInputBoxesProvider() {
+            NodeUIProvider provider;
+            provider.id = "core.unconnected_input_boxes";
+            provider.priority = 5;
+            provider.autoFitEntityScale = true;
+
+            provider.matches = [](const entt::registry &reg,
+                                  entt::entity ent) -> bool {
+                if (reg.all_of<ECS::Comps::ModuleBoundary>(ent)) {
+                    return false;
+                }
+                const auto *handle =
+                    reg.try_get<ECS::Comps::SimEngineHandle>(ent);
+                if (!handle || handle->simId == UUID::null || !handle->def) {
+                    return false;
+                }
+                const auto behavior = handle->def->getBehaviorType();
+                if (behavior ==
+                        ::Bess::SimEngine::ComponentBehaviorType::input ||
+                    behavior ==
+                        ::Bess::SimEngine::ComponentBehaviorType::output) {
+                    return false;
+                }
+                const auto inDesc = handle->def->getInputPortDescriptor();
+                for (size_t i = 0; i < inDesc.portCount(); ++i) {
+                    const auto kind = inDesc.signalKindAt(i);
+                    if (kind == ::Bess::SimEngine::SignalKind::scalar ||
+                        kind == ::Bess::SimEngine::SignalKind::string) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+
+            provider.build =
+                [](const NodeUICtx &ctx) -> std::shared_ptr<UI::UISceneComponent> {
+                if (!ctx.sceneState || !ctx.uiHostState) {
+                    return nullptr;
+                }
+                const auto &reg = ctx.sceneState->getRegistry();
+                const auto ports = SlotsV2::collectOrderedPorts(
+                    *ctx.sceneState,
+                    reg,
+                    ctx.entity,
+                    ::Bess::SimEngine::PortDirection::input);
+                if (ports.empty()) {
+                    return nullptr;
+                }
+
+                bool hasEditablePort = false;
+                for (const entt::entity portEnt : ports) {
+                    const auto &port = reg.get<ECS::Comps::Port>(portEnt);
+                    const auto *pc =
+                        reg.try_get<ECS::Comps::PortConnections>(portEnt);
+                    const bool isConnected = pc && !pc->connections.empty();
+                    if (!isConnected &&
+                        (port.kind == ::Bess::SimEngine::SignalKind::scalar ||
+                         port.kind == ::Bess::SimEngine::SignalKind::string)) {
+                        hasEditablePort = true;
+                        break;
+                    }
+                }
+                if (!hasEditablePort) {
+                    return nullptr;
+                }
+
+                UI::View ui{*ctx.uiHostState};
+                std::vector<std::shared_ptr<UI::UISceneComponent>> rows;
+                rows.reserve(ports.size());
+
+                for (const entt::entity portEnt : ports) {
+                    const auto &port = reg.get<ECS::Comps::Port>(portEnt);
+                    const auto *pc =
+                        reg.try_get<ECS::Comps::PortConnections>(portEnt);
+                    const bool isConnected = pc && !pc->connections.empty();
+                    const auto *cache =
+                        reg.try_get<ECS::Comps::PortStateCache>(portEnt);
+                    const int portIdx = port.idx;
+
+                    std::shared_ptr<UI::UISceneComponent> ctrl;
+                    if (!isConnected &&
+                        port.kind == ::Bess::SimEngine::SignalKind::scalar) {
+                        const double initVal =
+                            cache ? cache->state.scalarValue : 0.0;
+                        auto onScalar = [sceneState = ctx.sceneState,
+                                         sceneId = ctx.sceneId,
+                                         entityId = ctx.entityId,
+                                         actions = ctx.actions,
+                                         session = ctx.session,
+                                         portIdx](double val) {
+                            dispatchSetInputPortValue(
+                                sceneState,
+                                sceneId,
+                                entityId,
+                                actions,
+                                session,
+                                portIdx,
+                                ::Bess::SimEngine::PortState::scalar(val));
+                        };
+                        auto scalar = ui.scalarInput(initVal, onScalar);
+                        scalar->setSubmittedCallback(onScalar);
+                        scalar->setPlaceholder("0");
+                        scalar->setMaxLength(32);
+                        scalar->setInputSize({46.f, 15.f});
+                        scalar->getStyle().fontSize = 7.5f;
+                        scalar->getStyle().padding =
+                            Core::Style::Padding::fromSymmetric(3.f, 1.f);
+                        scalar->getStyle().margin = Core::Style::Margin(0.f);
+                        ctrl = std::move(scalar);
+                    } else if (!isConnected &&
+                               port.kind ==
+                                   ::Bess::SimEngine::SignalKind::string) {
+                        const std::string initStr =
+                            cache ? cache->state.stringValue : "";
+                        auto onStr = [sceneState = ctx.sceneState,
+                                      sceneId = ctx.sceneId,
+                                      entityId = ctx.entityId,
+                                      actions = ctx.actions,
+                                      session = ctx.session,
+                                      portIdx](const std::string &val) {
+                            dispatchSetInputPortValue(
+                                sceneState,
+                                sceneId,
+                                entityId,
+                                actions,
+                                session,
+                                portIdx,
+                                ::Bess::SimEngine::PortState::string(val));
+                        };
+                        auto tb = ui.textBox(initStr, onStr);
+                        tb->setSubmittedCallback(onStr);
+                        tb->setPlaceholder("...");
+                        tb->setMaxLength(64);
+                        tb->setTextBoxSize({54.f, 15.f});
+                        tb->getStyle().width = 54.f;
+                        tb->getStyle().height = 15.f;
+                        tb->getStyle().fontSize = 7.5f;
+                        tb->getStyle().padding =
+                            Core::Style::Padding::fromSymmetric(3.f, 1.f);
+                        tb->getStyle().margin = Core::Style::Margin(0.f);
+                        ctrl = std::move(tb);
+                    }
+
+                    UI::UIElementStyle rowStyle;
+                    rowStyle.drawBg = false;
+                    rowStyle.height =
+                        ::Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE;
+                    rowStyle.crossAxisAlignment = UI::LayoutAlignment::center;
+                    rowStyle.padding = Core::Style::Padding(0.f);
+                    rowStyle.margin = Core::Style::Margin(0.f);
+
+                    if (ctrl) {
+                        rows.push_back(ui.row(UI::CompConfig{
+                            .children = {ctrl},
+                            .style = rowStyle,
+                        }));
+                    } else {
+                        rowStyle.width = 1.f;
+                        rows.push_back(ui.row(UI::CompConfig{
+                            .style = rowStyle,
+                        }));
+                    }
+                }
+
+                UI::UIElementStyle colStyle;
+                colStyle.drawBg = false;
+                colStyle.crossAxisAlignment = UI::LayoutAlignment::start;
+                colStyle.padding = Core::Style::Padding(0.f);
+                colStyle.margin = Core::Style::Margin(0.f);
+
+                return ui.column(UI::CompConfig{
+                    .children = std::move(rows),
+                    .style = colStyle,
+                });
+            };
+
+            provider.sync = [](const NodeUICtx &ctx,
+                               UI::UISceneComponent &root,
+                               uint64_t) {
+                if (!ctx.sceneState || !ctx.uiHostState) {
+                    return;
+                }
+                const auto &reg = ctx.sceneState->getRegistry();
+                const auto ports = SlotsV2::collectOrderedPorts(
+                    *ctx.sceneState,
+                    reg,
+                    ctx.entity,
+                    ::Bess::SimEngine::PortDirection::input);
+
+                size_t idx = 0;
+                for (const UUID &rowId : root.getChildComponents()) {
+                    if (idx >= ports.size()) {
+                        break;
+                    }
+                    auto *rowComp =
+                        ctx.uiHostState->getComponentByUuid(rowId);
+                    if (!rowComp || rowComp->getChildComponents().empty()) {
+                        ++idx;
+                        continue;
+                    }
+                    auto *ctrlComp = ctx.uiHostState->getComponentByUuid(
+                        *rowComp->getChildComponents().begin());
+                    const auto *cache =
+                        reg.try_get<ECS::Comps::PortStateCache>(ports[idx]);
+                    if (ctrlComp && cache) {
+                        if (auto *scalar =
+                                dynamic_cast<UI::ScalarInputComp *>(ctrlComp)) {
+                            if (!scalar->getFocused() &&
+                                scalar->getValue() !=
+                                    cache->state.scalarValue) {
+                                scalar->setValue(cache->state.scalarValue);
+                            }
+                        } else if (auto *tb = dynamic_cast<UI::TextBoxComp *>(
+                                       ctrlComp)) {
+                            if (!tb->getFocused() &&
+                                tb->getValue() != cache->state.stringValue) {
+                                tb->setValue(cache->state.stringValue);
+                            }
+                        }
+                    }
+                    ++idx;
+                }
+            };
+
+            provider.computeAnchorPos =
+                [](const NodeUICtx &ctx,
+                   const UI::UISceneComponent &root) -> glm::vec3 {
+                const auto &reg = ctx.sceneState->getRegistry();
+                const auto &tf = reg.get<ECS::Comps::Transform>(ctx.entity);
+                const glm::vec2 uiSize =
+                    root.getUINode() ? root.getUINode()->getDrawSize()
+                                     : glm::vec2{0.f};
+                const float leftX = tf.position.x - (tf.scale.x * 0.5f) +
+                                    computeInputBoxLeftInset(ctx);
+                const float topY = resolveFirstPortRowTopY(
+                    *ctx.sceneState,
+                    reg,
+                    ctx.entity,
+                    ::Bess::SimEngine::PortDirection::input,
+                    tf);
+                return {
+                    leftX + (uiSize.x * 0.5f),
+                    topY + (uiSize.y * 0.5f),
+                    tf.position.z + 0.50f,
+                };
+            };
+
+            provider.computeMinNodeWidth =
+                [](const NodeUICtx &ctx,
+                   const UI::UISceneComponent &root) -> float {
+                const glm::vec2 uiSize =
+                    root.getUINode() ? root.getUINode()->getDrawSize()
+                                     : glm::vec2{0.f};
+                return computeInputBoxLeftInset(ctx) + uiSize.x + 8.f +
+                       computeOutputRightInset(ctx);
+            };
+
+            return provider;
+        }
     } // namespace
 
     NodeUIRegistry &NodeUIRegistry::instance() {
@@ -577,6 +921,7 @@ namespace Bess::Core::Canvas {
         m_builtinsRegistered = true;
         registerProvider(makeSimInputProvider());
         registerProvider(makeSimOutputReadoutProvider());
+        registerProvider(makeUnconnectedInputBoxesProvider());
     }
 
     void NodeUIRegistry::clear() {

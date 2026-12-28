@@ -227,11 +227,32 @@ namespace Bess::Core::ActionSystem {
                                 }));
                         }
                     }
+                    std::vector<std::pair<int, ::Bess::SimEngine::PortState>>
+                        initInputStates;
+                    const auto inDesc = def->getInputPortDescriptor();
+                    for (size_t idx = 0; idx < inDesc.portCount(); ++idx) {
+                        const int pIdx = static_cast<int>(idx);
+                        const auto kind = inDesc.signalKindAt(pIdx);
+                        if (kind != ::Bess::SimEngine::SignalKind::scalar &&
+                            kind != ::Bess::SimEngine::SignalKind::string) {
+                            continue;
+                        }
+                        initInputStates.emplace_back(
+                            pIdx,
+                            sim.getPortState(::Bess::SimEngine::PortRef{
+                                .componentId = simId,
+                                .direction =
+                                    ::Bess::SimEngine::PortDirection::input,
+                                .signalKind = kind,
+                                .index = pIdx,
+                            }));
+                    }
                     txnCtx.recordSimOp(SimTxnOp{
                         .type = SimOpType::removeComp,
                         .compId = simId,
                         .def = std::move(defSnap),
                         .initialOutputStates = std::move(initStates),
+                        .initialInputStates = std::move(initInputStates),
                     });
                 }
             }
@@ -781,6 +802,89 @@ namespace Bess::Core::ActionSystem {
         };
 
         registerAction(std::move(setInputStateAction));
+
+        auto resolveEditableInputPortHandle =
+            [](const ActionExecCtx &ctx,
+               const UUID &entityId,
+               int portIdx,
+               ::Bess::SimEngine::SignalKind expectedKind)
+            -> const Canvas::ECS::Comps::SimEngineHandle * {
+            if (!ctx.sceneCtx.state || entityId == UUID::null || portIdx < 0) {
+                return nullptr;
+            }
+            if (expectedKind != ::Bess::SimEngine::SignalKind::scalar &&
+                expectedKind != ::Bess::SimEngine::SignalKind::string) {
+                return nullptr;
+            }
+            const auto &reg = ctx.sceneCtx.state->getRegistry();
+            const entt::entity ent = ctx.sceneCtx.state->findEntity(entityId);
+            if (ent == entt::null || !reg.valid(ent)) {
+                return nullptr;
+            }
+            const auto *handle =
+                reg.try_get<Canvas::ECS::Comps::SimEngineHandle>(ent);
+            if (!handle || handle->simId == UUID::null || !handle->def) {
+                return nullptr;
+            }
+            auto sess = ctx.resolveSession();
+            const auto liveDef =
+                sess ? sess->sim().getComponentDefinition(handle->simId)
+                     : nullptr;
+            const auto &effectiveDef = liveDef ? liveDef : handle->def;
+            const auto inDesc = effectiveDef->getInputPortDescriptor();
+            if (static_cast<size_t>(portIdx) >= inDesc.portCount() ||
+                inDesc.signalKindAt(portIdx) != expectedKind) {
+                return nullptr;
+            }
+            return handle;
+        };
+
+        ActionDesc setInputPortValueAction{
+            .name = "sim.set_input_port_value",
+            .description = "Sets a component's unconnected input port value",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [resolveEditableInputPortHandle](const ActionExecCtx &ctx) {
+                    const auto *data =
+                        ctx.getPayload<Actions::SetInputPortValuePayload>();
+                    if (!data || !ctx.resolveSession()) {
+                        return false;
+                    }
+                    return resolveEditableInputPortHandle(
+                               ctx,
+                               data->entityId,
+                               data->portIdx,
+                               data->state.signalKind) != nullptr;
+                },
+            .executeCB =
+                [resolveEditableInputPortHandle](
+                    ActionExecCtx ctx) -> ActionResult {
+                    const auto *data =
+                        ctx.getPayload<Actions::SetInputPortValuePayload>();
+                    auto sess = ctx.resolveSession();
+                    if (!data || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for "
+                            "sim.set_input_port_value");
+                    }
+                    const auto *handle = resolveEditableInputPortHandle(
+                        ctx,
+                        data->entityId,
+                        data->portIdx,
+                        data->state.signalKind);
+                    if (!handle) {
+                        return ActionResult::failure(
+                            "Target input port does not accept this value");
+                    }
+
+                    sess->sim().setInputPortState(
+                        handle->simId, data->portIdx, data->state);
+                    return ActionResult::success(data->state);
+                },
+        };
+
+        registerAction(std::move(setInputPortValueAction));
 
         ActionDesc addProbeAction{
             .name = "scene.add_probe",

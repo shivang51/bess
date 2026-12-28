@@ -114,6 +114,7 @@ namespace Bess {
         SimEngine::PortRef src = {};
         SimEngine::PortRef dst = {};
         std::vector<std::pair<int, SimEngine::PortState>> initialOutputStates;
+        std::vector<std::pair<int, SimEngine::PortState>> initialInputStates;
     };
 
     enum class SceneOpType : uint8_t {

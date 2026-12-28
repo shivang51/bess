@@ -89,8 +89,14 @@ namespace Bess::UI {
         m_editingName = false;
         m_draggingPos = false;
         m_editingConnColor = false;
+        m_editingInputScalarPort = -1;
+        m_inputScalarBuffers.clear();
         m_editingInputStrPort = -1;
         m_inputStrBuffers.clear();
+        m_editingPortInputScalar = -1;
+        m_portInputScalarBuffers.clear();
+        m_editingPortInputStr = -1;
+        m_portInputStrBuffers.clear();
     }
 
     void PropertiesPanel::onDraw() {
@@ -389,13 +395,17 @@ namespace Bess::UI {
                                 });
                         }
                     } else if (port.kind == SimEngine::SignalKind::scalar) {
-                        double val = cache ? cache->state.scalarValue : 0.0;
-                        ImGui::InputDouble(ctrlLabel.c_str(),
-                                           &val,
-                                           0.0,
-                                           0.0,
-                                           "%.4g",
-                                           ImGuiInputTextFlags_EnterReturnsTrue);
+                        auto &val = m_inputScalarBuffers[port.idx];
+                        if (m_editingInputScalarPort != port.idx) {
+                            val = cache ? cache->state.scalarValue : 0.0;
+                        }
+                        ImGui::InputDouble(
+                            ctrlLabel.c_str(), &val, 0.0, 0.0, "%.4g");
+                        if (ImGui::IsItemActive()) {
+                            m_editingInputScalarPort = port.idx;
+                        } else if (m_editingInputScalarPort == port.idx) {
+                            m_editingInputScalarPort = -1;
+                        }
                         if (ImGui::IsItemDeactivatedAfterEdit()) {
                             actionSys->executeAction(
                                 "sim.set_input_state",
@@ -431,6 +441,99 @@ namespace Bess::UI {
                         }
                     }
                     ImGui::PopID();
+                }
+            }
+
+            // Allow editing unconnected scalar/string input port values on
+            // processing/math nodes directly from the inspector.
+            if (effectiveDef->getBehaviorType() !=
+                    SimEngine::ComponentBehaviorType::input &&
+                effectiveDef->getBehaviorType() !=
+                    SimEngine::ComponentBehaviorType::output &&
+                !reg.all_of<ECS::Comps::ModuleBoundary>(ent) &&
+                !inputPorts.empty() && actionSys) {
+                std::vector<entt::entity> editableInputs;
+                for (const entt::entity portEnt : inputPorts) {
+                    if (!reg.valid(portEnt)) {
+                        continue;
+                    }
+                    const auto &port = reg.get<ECS::Comps::Port>(portEnt);
+                    const auto *pc =
+                        reg.try_get<ECS::Comps::PortConnections>(portEnt);
+                    if (pc && !pc->connections.empty()) {
+                        continue;
+                    }
+                    if (port.kind == SimEngine::SignalKind::scalar ||
+                        port.kind == SimEngine::SignalKind::string) {
+                        editableInputs.push_back(portEnt);
+                    }
+                }
+
+                if (!editableInputs.empty()) {
+                    ImGui::Separator();
+                    ImGui::TextDisabled("Input Values");
+                    for (const entt::entity portEnt : editableInputs) {
+                        const auto &port = reg.get<ECS::Comps::Port>(portEnt);
+                        const auto *cache =
+                            reg.try_get<ECS::Comps::PortStateCache>(portEnt);
+                        const auto *portLbl =
+                            reg.try_get<ECS::Comps::Label>(portEnt);
+                        const std::string ctrlLabel =
+                            (portLbl && !portLbl->text.empty())
+                                ? portLbl->text
+                                : std::format("In {}", port.idx);
+
+                        ImGui::PushID(10000 + port.idx);
+                        if (port.kind == SimEngine::SignalKind::scalar) {
+                            auto &val = m_portInputScalarBuffers[port.idx];
+                            if (m_editingPortInputScalar != port.idx) {
+                                val = cache ? cache->state.scalarValue : 0.0;
+                            }
+                            ImGui::InputDouble(
+                                ctrlLabel.c_str(), &val, 0.0, 0.0, "%.4g");
+                            if (ImGui::IsItemActive()) {
+                                m_editingPortInputScalar = port.idx;
+                            } else if (m_editingPortInputScalar == port.idx) {
+                                m_editingPortInputScalar = -1;
+                            }
+                            if (ImGui::IsItemDeactivatedAfterEdit()) {
+                                actionSys->executeAction(
+                                    "sim.set_input_port_value",
+                                    Core::ActionSystem::ActionExecCtx::forScene(
+                                        session, sceneState.get(), sceneId),
+                                    Actions::SetInputPortValuePayload{
+                                        .entityId = primaryId,
+                                        .portIdx = port.idx,
+                                        .state =
+                                            SimEngine::PortState::scalar(val),
+                                    });
+                            }
+                        } else if (port.kind == SimEngine::SignalKind::string) {
+                            auto &buf = m_portInputStrBuffers[port.idx];
+                            if (m_editingPortInputStr != port.idx) {
+                                buf = cache ? cache->state.stringValue : "";
+                            }
+                            Widgets::TextBox(ctrlLabel, buf);
+                            if (ImGui::IsItemActive()) {
+                                m_editingPortInputStr = port.idx;
+                            } else if (m_editingPortInputStr == port.idx) {
+                                m_editingPortInputStr = -1;
+                            }
+                            if (ImGui::IsItemDeactivatedAfterEdit()) {
+                                actionSys->executeAction(
+                                    "sim.set_input_port_value",
+                                    Core::ActionSystem::ActionExecCtx::forScene(
+                                        session, sceneState.get(), sceneId),
+                                    Actions::SetInputPortValuePayload{
+                                        .entityId = primaryId,
+                                        .portIdx = port.idx,
+                                        .state =
+                                            SimEngine::PortState::string(buf),
+                                    });
+                            }
+                        }
+                        ImGui::PopID();
+                    }
                 }
             }
 

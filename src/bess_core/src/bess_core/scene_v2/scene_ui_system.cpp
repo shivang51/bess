@@ -64,10 +64,22 @@ namespace Bess::Core::Canvas {
                 if (!port || port->isResizeTrigger || port->idx < 0) {
                     continue;
                 }
-                const uint64_t token =
+                const auto *pc =
+                    reg.try_get<ECS::Comps::PortConnections>(cEnt);
+                const bool isConnected = pc && !pc->connections.empty();
+                const uint64_t baseKey =
                     (static_cast<uint64_t>(port->dir) << 40) |
                     (static_cast<uint64_t>(port->kind) << 32) |
                     static_cast<uint64_t>(static_cast<uint32_t>(port->idx));
+                uint64_t token = std::hash<uint64_t>{}(baseKey);
+                if (isConnected) {
+                    token ^= 0x517cc1b727220a95ULL + (token << 6) + (token >> 2);
+                }
+                if (const auto *lbl = reg.try_get<ECS::Comps::Label>(cEnt)) {
+                    token ^= std::hash<std::string>{}(lbl->text) +
+                             0x9e3779b97f4a7c15ULL + (token << 6) +
+                             (token >> 2);
+                }
                 tokens.push_back(token);
             }
             std::ranges::sort(tokens);
@@ -79,20 +91,62 @@ namespace Bess::Core::Canvas {
             return hash;
         }
 
-        void autoFitNodeAndRepositionPorts(ISceneState &sceneState,
-                                           entt::registry &reg,
-                                           entt::entity ent,
-                                           const glm::vec2 &uiSize) {
+        float computeHeaderMinWidth(
+            const entt::registry &reg,
+            entt::entity ent,
+            const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer) {
+            const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
+            if (!renderer) {
+                return 120.f;
+            }
+            const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
+            if (!lbl || lbl->text.empty()) {
+                return 120.f;
+            }
+            const auto textSize = renderer->measureText(
+                lbl->text, {.fontSize = styles.headerFontSize});
+            return std::max(120.f, (styles.paddingX * 2.f) + textSize.x + 8.f);
+        }
+
+        void restoreNodeCompactWidth(
+            ISceneState &sceneState,
+            entt::registry &reg,
+            entt::entity ent,
+            const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer) {
+            auto *tf = reg.try_get<ECS::Comps::Transform>(ent);
+            if (!tf) {
+                return;
+            }
+            const float targetW = computeHeaderMinWidth(reg, ent, renderer);
+            if (std::abs(targetW - tf->scale.x) <= 0.5f) {
+                return;
+            }
+            tf->scale.x = targetW;
+            SlotsV2::relayoutNodePorts(sceneState, reg, ent, nullptr);
+        }
+
+        void autoFitNodeAndRepositionPorts(
+            ISceneState &sceneState,
+            entt::registry &reg,
+            entt::entity ent,
+            const glm::vec2 &uiSize,
+            const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer,
+            float customMinWidth) {
             auto *tf = reg.try_get<ECS::Comps::Transform>(ent);
             if (!tf || uiSize.x <= 0.f || uiSize.y <= 0.f) {
                 return;
             }
 
             const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
-            const float minW =
+            const float headerMinW = computeHeaderMinWidth(reg, ent, renderer);
+            const float defaultMinW =
                 std::max(100.f,
                          uiSize.x + (styles.paddingX * 3.f) +
                              (styles.slotRadius * 4.f));
+            const float targetW =
+                customMinWidth > 0.f
+                    ? std::max({120.f, headerMinW, customMinWidth})
+                    : std::max(headerMinW, defaultMinW);
 
             const auto *children = reg.try_get<ECS::Comps::Children>(ent);
             size_t inRealCount = 0;
@@ -134,14 +188,16 @@ namespace Bess::Core::Canvas {
                 SlotsV2::computeNodeHeightForRows(maxVisualRows),
                 styles.headerHeight + (styles.paddingY * 2.f) + uiSize.y);
 
-            const bool widthChanged = minW > tf->scale.x + 0.5f;
+            const bool widthChanged =
+                customMinWidth > 0.f ? (std::abs(targetW - tf->scale.x) > 0.5f)
+                                     : (targetW > tf->scale.x + 0.5f);
             const bool heightChanged = std::abs(targetH - tf->scale.y) > 0.5f;
             if (!widthChanged && !heightChanged) {
                 return;
             }
 
             if (widthChanged) {
-                tf->scale.x = minW;
+                tf->scale.x = targetW;
             }
 
             SlotsV2::relayoutNodePorts(sceneState, reg, ent, nullptr, targetH);
@@ -317,6 +373,10 @@ namespace Bess::Core::Canvas {
                 if (!built) {
                     if (existingUI) {
                         reg.remove<ECS::Comps::EntityUI>(ent);
+                        if (provider->autoFitEntityScale) {
+                            restoreNodeCompactWidth(
+                                sceneState, reg, ent, renderer);
+                        }
                     }
                     continue;
                 }
@@ -381,8 +441,16 @@ namespace Bess::Core::Canvas {
             if (auto *node = rootComp->getUINode()) {
                 if (provider->autoFitEntityScale &&
                     (rebuilt || subtreeDirty)) {
-                    autoFitNodeAndRepositionPorts(
-                        sceneState, reg, ent, node->getDrawSize());
+                    const float customMinW =
+                        provider->computeMinNodeWidth
+                            ? provider->computeMinNodeWidth(uiCtx, *rootComp)
+                            : 0.f;
+                    autoFitNodeAndRepositionPorts(sceneState,
+                                                  reg,
+                                                  ent,
+                                                  node->getDrawSize(),
+                                                  renderer,
+                                                  customMinW);
                 }
 
                 glm::vec3 anchorPos{0.f};

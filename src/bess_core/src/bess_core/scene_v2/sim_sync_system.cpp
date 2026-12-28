@@ -88,6 +88,11 @@ namespace Bess::Core::Canvas::ECS::Systems {
 
                 auto &hist =
                     reg.get_or_emplace<ECS::Comps::PortProbeHistory>(probeEnt);
+                if (!hist.samples.empty() &&
+                    portCache->state.lastChangeTime <
+                        hist.samples.back().time) {
+                    hist.samples.clear();
+                }
                 if (hist.samples.empty() ||
                     !samePortState(hist.samples.back().state, portCache->state)) {
                     hist.samples.push_back(ECS::Comps::PortProbeSample{

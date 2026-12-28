@@ -71,6 +71,8 @@ namespace Bess::Core::Canvas {
             std::shared_ptr<::Bess::SimEngine::Drivers::CompDef> compDef;
             std::vector<std::pair<int, ::Bess::SimEngine::PortState>>
                 inputPortStates;
+            std::vector<std::pair<int, ::Bess::SimEngine::PortState>>
+                nodeInputPortStates;
             std::unique_ptr<SceneClipboardV2> innerModuleClip;
             UUID origModuleInputEntityId = UUID::null;
             UUID origModuleOutputEntityId = UUID::null;

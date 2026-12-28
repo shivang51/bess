@@ -76,6 +76,9 @@ namespace Bess {
             for (const auto &[portIdx, state] : op.initialOutputStates) {
                 sim.setOutputPortState(op.compId, portIdx, state);
             }
+            for (const auto &[portIdx, state] : op.initialInputStates) {
+                sim.setInputPortState(op.compId, portIdx, state);
+            }
         }
 
         void applySimOpAddPort(SimEngine::SimulationEngine &sim,

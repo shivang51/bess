@@ -300,6 +300,25 @@ namespace Bess::Core::Canvas {
                                 portIdx, sim.getPortState(ref));
                         }
                     }
+
+                    const auto inDesc = effectiveDef->getInputPortDescriptor();
+                    for (size_t idx = 0; idx < inDesc.portCount(); ++idx) {
+                        const int portIdx = static_cast<int>(idx);
+                        const auto kind = inDesc.signalKindAt(portIdx);
+                        if (kind != ::Bess::SimEngine::SignalKind::scalar &&
+                            kind != ::Bess::SimEngine::SignalKind::string) {
+                            continue;
+                        }
+                        const ::Bess::SimEngine::PortRef ref{
+                            .componentId = handle->simId,
+                            .direction =
+                                ::Bess::SimEngine::PortDirection::input,
+                            .signalKind = kind,
+                            .index = portIdx,
+                        };
+                        entry.nodeInputPortStates.emplace_back(
+                            portIdx, sim.getPortState(ref));
+                    }
                 }
             }
 
@@ -567,11 +586,15 @@ namespace Bess::Core::Canvas {
                     .compId = newSimId,
                     .def = clonedDef->clone(),
                     .initialOutputStates = entry.inputPortStates,
+                    .initialInputStates = entry.nodeInputPortStates,
                 });
             }
 
             for (const auto &[portIdx, state] : entry.inputPortStates) {
                 sim.setOutputPortState(newSimId, portIdx, state);
+            }
+            for (const auto &[portIdx, state] : entry.nodeInputPortStates) {
+                sim.setInputPortState(newSimId, portIdx, state);
             }
         }
 

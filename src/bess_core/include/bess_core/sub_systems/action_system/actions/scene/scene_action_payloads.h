@@ -21,6 +21,12 @@ namespace Bess::Core::ActionSystem::Actions {
         ::Bess::SimEngine::PortState state{};
     };
 
+    struct BESS_API SetInputPortValuePayload {
+        UUID entityId = UUID::null;
+        int portIdx = 0;
+        ::Bess::SimEngine::PortState state{};
+    };
+
     struct BESS_API AddProbePayload {
         glm::vec3 pos{0.f};
         std::string name = "Probe";

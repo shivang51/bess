@@ -54,6 +54,10 @@ namespace Bess::Core::Canvas {
             const NodeUICtx &ctx,
             const ::Bess::Canvas::UI::UISceneComponent &root)>
             computeAnchorPos;
+
+        std::function<float(const NodeUICtx &ctx,
+                            const ::Bess::Canvas::UI::UISceneComponent &root)>
+            computeMinNodeWidth;
     };
 
     class BESS_API NodeUIRegistry {

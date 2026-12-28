@@ -28,7 +28,13 @@ namespace Bess::UI {
         glm::vec3 m_dragStartPos{0.f};
         bool m_editingConnColor = false;
         glm::vec4 m_editStartConnColor{1.f};
+        int m_editingInputScalarPort = -1;
+        std::unordered_map<int, double> m_inputScalarBuffers;
         int m_editingInputStrPort = -1;
         std::unordered_map<int, std::string> m_inputStrBuffers;
+        int m_editingPortInputScalar = -1;
+        std::unordered_map<int, double> m_portInputScalarBuffers;
+        int m_editingPortInputStr = -1;
+        std::unordered_map<int, std::string> m_portInputStrBuffers;
     };
 } // namespace Bess::UI

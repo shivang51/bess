@@ -63,6 +63,33 @@ namespace Bess::Core::Canvas::ModulesV2 {
             return states;
         }
 
+        std::vector<std::pair<int, PortState>>
+        captureNodeInputPortStates(SimulationEngine &sim,
+                                   const UUID &simId,
+                                   const std::shared_ptr<CompDef> &def) {
+            std::vector<std::pair<int, PortState>> states;
+            if (!def) {
+                return states;
+            }
+            const auto inDesc = def->getInputPortDescriptor();
+            const size_t count = inDesc.portCount();
+            for (size_t idx = 0; idx < count; ++idx) {
+                const int portIdx = static_cast<int>(idx);
+                const auto kind = inDesc.signalKindAt(portIdx);
+                if (kind != SignalKind::scalar && kind != SignalKind::string) {
+                    continue;
+                }
+                const PortRef ref{
+                    .componentId = simId,
+                    .direction = PortDirection::input,
+                    .signalKind = kind,
+                    .index = portIdx,
+                };
+                states.emplace_back(portIdx, sim.getPortState(ref));
+            }
+            return states;
+        }
+
         void collectWithDescendants(const ISceneState &state,
                                     const entt::registry &reg,
                                     const UUID &rootId,
@@ -476,6 +503,8 @@ namespace Bess::Core::Canvas::ModulesV2 {
                         .def = snapshotDefSafe(def),
                         .initialOutputStates =
                             captureInputPortStates(sim, simId, def),
+                        .initialInputStates =
+                            captureNodeInputPortStates(sim, simId, def),
                     });
                 }
             }
