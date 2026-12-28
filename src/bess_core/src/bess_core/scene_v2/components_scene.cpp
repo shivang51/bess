@@ -200,6 +200,340 @@ namespace Bess::Core::Canvas {
                 auto &tf = probeView.get<ECS::Comps::Transform>(entity);
                 tf.scale = {pillWidth, kProbePillHeight};
             }
+
+            // Size TextNode bounds to fit rendered text + padding.
+            const auto &compStyles = ::Bess::Canvas::Styles::componentStyles;
+            auto textView =
+                reg.view<ECS::Comps::TextNode, ECS::Comps::Transform>();
+            for (const entt::entity entity : textView) {
+                const auto &txt = textView.get<ECS::Comps::TextNode>(entity);
+                const std::string &str =
+                    txt.text.empty() ? std::string("Text") : txt.text;
+                const glm::vec2 sz =
+                    renderer->measureText(str, {.fontSize = txt.fontSize});
+                auto &tf = textView.get<ECS::Comps::Transform>(entity);
+                tf.scale = {
+                    std::max(28.f, sz.x + (compStyles.paddingX * 2.f)),
+                    std::max(18.f, sz.y + (compStyles.paddingY * 2.f)),
+                };
+            }
+
+            // Wrap non-empty GroupNode frames tightly around their members.
+            constexpr float kGroupHeaderExtra = 22.f;
+            auto groupView =
+                reg.view<ECS::Comps::GroupNode, ECS::Comps::Transform>();
+            for (const entt::entity entity : groupView) {
+                const auto &group = groupView.get<ECS::Comps::GroupNode>(entity);
+                if (group.memberIds.empty()) {
+                    continue;
+                }
+                glm::vec2 minP{std::numeric_limits<float>::max()};
+                glm::vec2 maxP{std::numeric_limits<float>::lowest()};
+                bool anyBounds = false;
+                for (const UUID &mId : group.memberIds) {
+                    const entt::entity mEnt = sceneState.findEntity(mId);
+                    if (mEnt == entt::null || !reg.valid(mEnt)) {
+                        continue;
+                    }
+                    if (const auto *mTf =
+                            reg.try_get<ECS::Comps::Transform>(mEnt)) {
+                        const glm::vec2 half = mTf->scale * 0.5f;
+                        minP.x = std::min(minP.x, mTf->position.x - half.x);
+                        minP.y = std::min(minP.y, mTf->position.y - half.y);
+                        maxP.x = std::max(maxP.x, mTf->position.x + half.x);
+                        maxP.y = std::max(maxP.y, mTf->position.y + half.y);
+                        anyBounds = true;
+                    }
+                }
+                if (anyBounds) {
+                    minP.x -= group.padding;
+                    minP.y -= (group.padding + kGroupHeaderExtra);
+                    maxP.x += group.padding;
+                    maxP.y += group.padding;
+                    auto &tf = groupView.get<ECS::Comps::Transform>(entity);
+                    const glm::vec2 center = (minP + maxP) * 0.5f;
+                    tf.position = {center.x, center.y, -0.70f};
+                    tf.scale = glm::max(maxP - minP, glm::vec2(80.f, 60.f));
+                }
+            }
+        }
+
+        uint64_t hashImagePixels(uint32_t w,
+                                 uint32_t h,
+                                 const std::vector<uint8_t> &bytes) {
+            uint64_t hVal = 1469598103934665603ULL;
+            auto mix = [&](uint64_t v) {
+                hVal ^= v;
+                hVal *= 1099511628211ULL;
+            };
+            mix(w);
+            mix(h);
+            mix(bytes.size());
+            // Sample up to 64 evenly spaced bytes plus ends so hashing large
+            // textures stays negligible per frame while catching pixel edits.
+            const size_t n = bytes.size();
+            if (n > 0) {
+                const size_t step = std::max<size_t>(1, n / 64);
+                for (size_t i = 0; i < n; i += step) {
+                    mix(bytes[i]);
+                }
+                mix(bytes[n - 1]);
+            }
+            return hVal;
+        }
+
+        void drawGroupNode(entt::registry &reg,
+                           entt::entity entity,
+                           const ECS::Comps::Transform &transform,
+                           bool isSelected,
+                           View2D &view) {
+            const auto &group = reg.get<ECS::Comps::GroupNode>(entity);
+            const auto *label = reg.try_get<ECS::Comps::Label>(entity);
+            const std::string title =
+                (label && !label->text.empty()) ? label->text : "Group";
+            const PickingId pickingId{static_cast<uint32_t>(entity), 0u};
+            const glm::vec2 size =
+                glm::max(transform.scale, glm::vec2(80.f, 60.f));
+            const float z = -0.70f;
+
+            Core::Renderer::QuadProps frame;
+            frame.position = {transform.position.x, transform.position.y};
+            frame.size = size;
+            frame.zIndex = z;
+            frame.color = Core::Renderer::Color(group.color);
+            frame.borderColor =
+                isSelected ? ViewportTheme::colors.selectedComp
+                           : Core::Renderer::Color(group.borderColor);
+            frame.thickness = glm::vec4(isSelected ? 1.8f : 1.2f);
+            frame.radius = glm::vec4(8.f);
+            frame.renderPass = Core::Renderer::QuadRenderPass::Transparent;
+            frame.id = pickingId;
+            view.renderer->drawQuad(frame);
+
+            constexpr float kHeaderH = 22.f;
+            Core::Renderer::QuadProps headerBar;
+            headerBar.position = {
+                transform.position.x,
+                transform.position.y - (size.y * 0.5f) + (kHeaderH * 0.5f),
+            };
+            headerBar.size = {size.x - 2.f, kHeaderH};
+            headerBar.zIndex = z + 0.005f;
+            headerBar.color =
+                Core::Renderer::Color(group.borderColor).withAlpha(0.24f);
+            headerBar.radius = glm::vec4(7.f, 7.f, 0.f, 0.f);
+            headerBar.renderPass = Core::Renderer::QuadRenderPass::Transparent;
+            headerBar.id = pickingId;
+            view.renderer->drawQuad(headerBar);
+
+            constexpr float kFontSize = 10.f;
+            const float textOffY = view.renderer->textCenterOffsetY(
+                title, {.fontSize = kFontSize});
+            view.renderer->drawFont(
+                title,
+                {
+                    .position =
+                        {
+                            transform.position.x - (size.x * 0.5f) + 10.f,
+                            headerBar.position.y + textOffY,
+                        },
+                    .fontSize = kFontSize,
+                    .color = ViewportTheme::colors.text,
+                    .zIndex = z + 0.01f,
+                    .id = pickingId,
+                });
+        }
+
+        void drawTextNode(entt::registry &reg,
+                          entt::entity entity,
+                          const ECS::Comps::Transform &transform,
+                          bool isSelected,
+                          View2D &view) {
+            const auto &txt = reg.get<ECS::Comps::TextNode>(entity);
+            const std::string &str =
+                txt.text.empty() ? std::string("Text") : txt.text;
+            const PickingId pickingId{static_cast<uint32_t>(entity), 0u};
+            const glm::vec2 size =
+                glm::max(transform.scale, glm::vec2(28.f, 18.f));
+            const float z = transform.position.z;
+
+            Core::Renderer::QuadProps bg;
+            bg.position = {transform.position.x, transform.position.y};
+            bg.size = size;
+            bg.zIndex = z;
+            bg.color = isSelected
+                           ? ViewportTheme::colors.componentBG.withAlpha(0.85f)
+                           : Core::Renderer::Color(0.f, 0.f, 0.f, 0.f);
+            bg.borderColor =
+                isSelected ? ViewportTheme::colors.selectedComp
+                           : Core::Renderer::Color(0.f, 0.f, 0.f, 0.f);
+            bg.thickness = glm::vec4(isSelected ? 1.2f : 0.f);
+            bg.radius = glm::vec4(4.f);
+            bg.renderPass = Core::Renderer::QuadRenderPass::Transparent;
+            bg.id = pickingId;
+            view.renderer->drawQuad(bg);
+
+            const glm::vec2 textSz =
+                view.renderer->measureText(str, {.fontSize = txt.fontSize});
+            const float textOffY = view.renderer->textCenterOffsetY(
+                str, {.fontSize = txt.fontSize});
+            const Core::Renderer::Color textColor =
+                txt.useThemeColor ? ViewportTheme::colors.text
+                                  : Core::Renderer::Color(txt.color);
+
+            view.renderer->drawFont(
+                str,
+                {
+                    .position =
+                        {
+                            transform.position.x - (textSz.x * 0.5f),
+                            transform.position.y + textOffY,
+                        },
+                    .fontSize = txt.fontSize,
+                    .color = textColor,
+                    .zIndex = z + 0.01f,
+                    .id = pickingId,
+                });
+        }
+
+        void drawImageNode(entt::registry &reg,
+                           entt::entity entity,
+                           const ECS::Comps::Transform &transform,
+                           bool isSelected,
+                           View2D &view) {
+            const auto &img = reg.get<ECS::Comps::ImageNode>(entity);
+            const auto *px = reg.try_get<ECS::Comps::ImagePixels>(entity);
+            const PickingId bodyId{static_cast<uint32_t>(entity), 0u};
+            const glm::vec2 size =
+                glm::max(transform.scale, glm::vec2(16.f, 16.f));
+            const float z = transform.position.z;
+
+            const bool validDims =
+                img.width > 0u && img.height > 0u &&
+                static_cast<size_t>(img.width) <=
+                    (std::numeric_limits<size_t>::max() / 4u) /
+                        static_cast<size_t>(img.height);
+            const size_t expectedBytes =
+                validDims ? static_cast<size_t>(img.width) *
+                                static_cast<size_t>(img.height) * 4u
+                          : 0u;
+            const bool hasPixels =
+                validDims && px && px->rgba8.size() >= expectedBytes;
+
+            Core::Renderer::TextureHandle texHandle = 0;
+            if (hasPixels) {
+                auto &cache =
+                    reg.get_or_emplace<ECS::Comps::ImageTextureCache>(entity);
+                const uint64_t h =
+                    hashImagePixels(img.width, img.height, px->rgba8);
+                if (!cache.texture || cache.uploadedWidth != img.width ||
+                    cache.uploadedHeight != img.height ||
+                    cache.uploadedByteCount != px->rgba8.size() ||
+                    cache.uploadedHash != h) {
+                    cache.texture = view.renderer->createTextureFromPixels(
+                        px->rgba8.data(), img.width, img.height);
+                    cache.uploadedWidth = img.width;
+                    cache.uploadedHeight = img.height;
+                    cache.uploadedByteCount = px->rgba8.size();
+                    cache.uploadedHash = h;
+                }
+                if (cache.texture) {
+                    texHandle = cache.texture->getHandle();
+                }
+            } else {
+                reg.remove<ECS::Comps::ImageTextureCache>(entity);
+            }
+
+            if (texHandle != 0) {
+                Core::Renderer::QuadProps props;
+                props.position = {transform.position.x, transform.position.y};
+                props.size = size;
+                props.zIndex = z;
+                props.color = Core::Renderer::Color(1.f, 1.f, 1.f, 1.f);
+                props.texture = texHandle;
+                props.id = bodyId;
+                view.renderer->drawQuad(props);
+            } else {
+                Core::Renderer::QuadProps bg;
+                bg.position = {transform.position.x, transform.position.y};
+                bg.size = size;
+                bg.zIndex = z;
+                bg.color = ViewportTheme::colors.componentBG;
+                bg.borderColor = isSelected
+                                     ? ViewportTheme::colors.selectedComp
+                                     : ViewportTheme::colors.componentBorder;
+                bg.thickness = glm::vec4(1.2f);
+                bg.radius = glm::vec4(4.f);
+                bg.renderPass = Core::Renderer::QuadRenderPass::Transparent;
+                bg.id = bodyId;
+                view.renderer->drawQuad(bg);
+
+                const glm::vec2 half = size * 0.5f;
+                const glm::vec2 inset =
+                    glm::vec2(std::min(half.x, half.y) * 0.25f);
+                const Core::Renderer::Color crossCol =
+                    ViewportTheme::colors.componentBorder;
+                view.renderer->drawLine({
+                    .p0 = {transform.position.x - half.x + inset.x,
+                           transform.position.y - half.y + inset.y},
+                    .p1 = {transform.position.x + half.x - inset.x,
+                           transform.position.y + half.y - inset.y},
+                    .thickness = 1.5f,
+                    .zIndex = z + 0.005f,
+                    .color = crossCol,
+                    .id = bodyId,
+                });
+                view.renderer->drawLine({
+                    .p0 = {transform.position.x + half.x - inset.x,
+                           transform.position.y - half.y + inset.y},
+                    .p1 = {transform.position.x - half.x + inset.x,
+                           transform.position.y + half.y - inset.y},
+                    .thickness = 1.5f,
+                    .zIndex = z + 0.005f,
+                    .color = crossCol,
+                    .id = bodyId,
+                });
+            }
+
+            if (isSelected) {
+                Core::Renderer::QuadProps outline;
+                outline.position = {transform.position.x, transform.position.y};
+                outline.size = size;
+                outline.zIndex = z + 0.01f;
+                outline.color = Core::Renderer::Color(0.f, 0.f, 0.f, 0.f);
+                outline.borderColor = ViewportTheme::colors.selectedComp;
+                outline.thickness = glm::vec4(1.5f);
+                outline.renderPass =
+                    Core::Renderer::QuadRenderPass::Transparent;
+                outline.id = PickingId::invalid();
+                outline.writePicking = false;
+                view.renderer->drawQuad(outline);
+
+                const float zoom =
+                    view.camera ? std::max(0.05f, view.camera->getZoom()) : 1.f;
+                const float handleSide = 8.f / zoom;
+                const glm::vec2 half = size * 0.5f;
+                const std::array<std::pair<glm::vec2, uint32_t>, 4> corners{{
+                    {{-half.x, -half.y}, ECS::PickingTags::kImageResizeTL},
+                    {{half.x, -half.y}, ECS::PickingTags::kImageResizeTR},
+                    {{half.x, half.y}, ECS::PickingTags::kImageResizeBR},
+                    {{-half.x, half.y}, ECS::PickingTags::kImageResizeBL},
+                }};
+                for (const auto &[offset, tag] : corners) {
+                    Core::Renderer::QuadProps handle;
+                    handle.position = {transform.position.x + offset.x,
+                                       transform.position.y + offset.y};
+                    handle.size = {handleSide, handleSide};
+                    handle.zIndex = z + 0.02f;
+                    handle.color = ViewportTheme::colors.componentBG;
+                    handle.borderColor = ViewportTheme::colors.selectedComp;
+                    handle.thickness = glm::vec4(1.4f / zoom);
+                    handle.radius = glm::vec4(1.5f / zoom);
+                    handle.renderPass =
+                        Core::Renderer::QuadRenderPass::Transparent;
+                    handle.id = PickingId{static_cast<uint32_t>(entity), tag};
+                    view.renderer->drawQuad(handle);
+                }
+            }
         }
 
         void drawOutputIndicators(entt::registry &reg,
@@ -648,24 +982,27 @@ namespace Bess::Core::Canvas {
             Core::Renderer::CustomQuadTransformMode::Screen);
 
 #ifdef DEBUG
-        view.renderer->drawFont(
-            std::format("{}", view.viewportCtx->inputCtx.pickingId.runtimeId),
-            {
-                .position = glm::vec3(-100.f, -100.f, 2.f),
-                .color = ViewportTheme::colors.text,
-            });
-
-        if (view.viewportCtx->isFocused) {
+        if (view.viewportCtx) {
             view.renderer->drawFont(
-                std::format("{}", m_uuid),
+                std::format("{}",
+                            view.viewportCtx->inputCtx.pickingId.runtimeId),
                 {
-                    .position = glm::vec3(-100.f, -150.f, 2.f),
+                    .position = glm::vec3(-100.f, -100.f, 2.f),
                     .color = ViewportTheme::colors.text,
                 });
+
+            if (view.viewportCtx->isFocused) {
+                view.renderer->drawFont(
+                    std::format("{}", m_uuid),
+                    {
+                        .position = glm::vec3(-100.f, -150.f, 2.f),
+                        .color = ViewportTheme::colors.text,
+                    });
+            }
         }
 #endif
 
-        if (view.viewportCtx->selBoxCtx.draw) {
+        if (view.viewportCtx && view.viewportCtx->selBoxCtx.draw) {
             const auto &selBoxCtx = view.viewportCtx->selBoxCtx;
             const auto start = view.camera->toWorldPos(selBoxCtx.start);
             const auto end = view.camera->toWorldPos(selBoxCtx.end);
@@ -721,7 +1058,8 @@ namespace Bess::Core::Canvas {
             const entt::entity sourceEnt =
                 m_sceneState->findEntity(sourcePortId);
 
-            const bool isSelected = reg.all_of<ECS::Comps::Selected>(entity);
+            const bool isSelected =
+            view.viewportCtx != nullptr && reg.all_of<ECS::Comps::Selected>(entity);
             const auto *hoveredComp =
                 reg.try_get<ECS::Comps::EntityHovered>(entity);
             const bool isHovered = hoveredComp != nullptr;
@@ -772,7 +1110,8 @@ namespace Bess::Core::Canvas {
             const glm::vec3 worldPos3 =
                 ConnectionsV2::getJointWorldPos(*m_sceneState, reg, entity);
 
-            const bool isSelected = reg.all_of<ECS::Comps::Selected>(entity);
+            const bool isSelected =
+            view.viewportCtx != nullptr && reg.all_of<ECS::Comps::Selected>(entity);
             const bool isHovered =
                 reg.all_of<ECS::Comps::EntityHovered>(entity);
 
@@ -915,7 +1254,8 @@ namespace Bess::Core::Canvas {
                                      const ECS::Comps::Transform &transform,
                                      View2D &view,
                                      const glm::vec3 &parentPos) {
-        const bool isSelected = reg.all_of<ECS::Comps::Selected>(entity);
+        const bool isSelected =
+            view.viewportCtx != nullptr && reg.all_of<ECS::Comps::Selected>(entity);
 
         if (const auto *handle =
                 reg.try_get<ECS::Comps::SimEngineHandle>(entity)) {
@@ -970,6 +1310,15 @@ namespace Bess::Core::Canvas {
         } else if (reg.all_of<ECS::Comps::PortProbe>(entity) && m_sceneState) {
             drawPortProbe(
                 reg, *m_sceneState, entity, transform, isSelected, view);
+
+        } else if (reg.all_of<ECS::Comps::GroupNode>(entity)) {
+            drawGroupNode(reg, entity, transform, isSelected, view);
+
+        } else if (reg.all_of<ECS::Comps::TextNode>(entity)) {
+            drawTextNode(reg, entity, transform, isSelected, view);
+
+        } else if (reg.all_of<ECS::Comps::ImageNode>(entity)) {
+            drawImageNode(reg, entity, transform, isSelected, view);
 
         } else if (auto *port = reg.try_get<ECS::Comps::Port>(entity)) {
             const auto pickingId = PickingId{.runtimeId = (uint32_t)entity};

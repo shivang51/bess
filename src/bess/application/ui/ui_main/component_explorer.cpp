@@ -10,10 +10,12 @@
 #include "component_catalog.h"
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "pages/main_page/scene_components/image_scene_component.h"
 #include "pages/main_page/scene_components/non_sim_scene_component.h"
 #include "pages/main_page/scene_components/sim_scene_component.h"
 #include "pages/main_page/scene_components/slot_probe_scene_component.h"
 #include "pages/main_page/scene_components/slot_scene_component.h"
+#include "pages/main_page/scene_components/text_scene_component.h"
 #include "services/plugin_service/plugin_service.h"
 #include "sim_driver/sim_driver.h"
 #include "ui/icons/CodIcons_Remapped.h"
@@ -168,6 +170,40 @@ namespace Bess::UI {
 
         if (Widgets::TreeNode(
                 ++key, "Miscellaneous", ImGuiTreeNodeFlags_DefaultOpen)) {
+            const std::string groupLabel = "Group Frame";
+            if (m_searchQuery.empty() ||
+                Common::Helpers::toLowerCase(groupLabel)
+                    .contains(m_searchQuery)) {
+                if (Widgets::ButtonWithPopup(groupLabel, "", false)) {
+                    auto &appCtx = GAppContext::getInstance();
+                    auto targetPanel = UI::UIMain::getTargetSceneViewportPanel();
+                    auto actionSubSystem =
+                        appCtx.getSubSystem<
+                            Bess::Core::ActionSystem::ActionSubSystem>();
+                    if (actionSubSystem && targetPanel &&
+                        targetPanel->getAttachedSceneV2() &&
+                        targetPanel->getAttachedSceneV2()->getSceneState()) {
+                        const auto cam = targetPanel->getCamera();
+                        const glm::vec2 pos = cam ? cam->getPos() : glm::vec2{};
+                        actionSubSystem->executeAction(
+                            "scene.add_group",
+                            Core::ActionSystem::ActionExecCtx::forScene(
+                                appCtx.getSubSystem<ProjectSession>(),
+                                targetPanel->getAttachedSceneV2()
+                                    ->getSceneState()
+                                    .get(),
+                                targetPanel->getAttachedSceneV2()
+                                    ->getSceneId()),
+                            Core::ActionSystem::Actions::AddGroupPayload{
+                                .pos = glm::vec3(pos.x, pos.y, 0.f),
+                                .name = "Group",
+                                .wrapSelectionIfEmpty = true,
+                            });
+                    }
+                    hide();
+                }
+            }
+
             static auto nonSimComponents =
                 Canvas::NonSimSceneComponent::getRegistry();
             for (auto &comp : nonSimComponents) {
@@ -247,25 +283,48 @@ namespace Bess::UI {
     UUID ComponentExplorer::createComponent(std::type_index tIdx,
                                             const glm::vec2 &pos) {
         auto &appCtx = Bess::GAppContext::getInstance();
-        if (tIdx == typeid(Canvas::SlotProbeSceneComponent)) {
-            auto targetPanel = UI::UIMain::getTargetSceneViewportPanel();
-            auto actionSubSystem =
-                appCtx.getSubSystem<Bess::Core::ActionSystem::ActionSubSystem>();
-            if (actionSubSystem && targetPanel &&
-                targetPanel->getAttachedSceneV2() &&
-                targetPanel->getAttachedSceneV2()->getSceneState()) {
-                Core::ActionSystem::ActionExecCtx ctx;
-                ctx.projCtx.projSession = appCtx.getSubSystem<ProjectSession>();
-                ctx.sceneCtx.state =
-                    targetPanel->getAttachedSceneV2()->getSceneState().get();
-                ctx.sceneCtx.sceneId =
-                    targetPanel->getAttachedSceneV2()->getSceneId();
-                ctx.withPayload(Core::ActionSystem::Actions::AddProbePayload{
-                    .pos = glm::vec3(pos.x, pos.y, 0.f),
-                    .name = "Probe",
-                });
+        auto targetPanel = UI::UIMain::getTargetSceneViewportPanel();
+        auto actionSubSystem =
+            appCtx.getSubSystem<Bess::Core::ActionSystem::ActionSubSystem>();
+        if (actionSubSystem && targetPanel &&
+            targetPanel->getAttachedSceneV2() &&
+            targetPanel->getAttachedSceneV2()->getSceneState()) {
+            auto makeCtx = [&]() {
+                return Core::ActionSystem::ActionExecCtx::forScene(
+                    appCtx.getSubSystem<ProjectSession>(),
+                    targetPanel->getAttachedSceneV2()->getSceneState().get(),
+                    targetPanel->getAttachedSceneV2()->getSceneId());
+            };
+
+            if (tIdx == typeid(Canvas::SlotProbeSceneComponent)) {
                 const auto res = actionSubSystem->executeAction(
-                    "scene.add_probe", std::move(ctx));
+                    "scene.add_probe",
+                    makeCtx(),
+                    Core::ActionSystem::Actions::AddProbePayload{
+                        .pos = glm::vec3(pos.x, pos.y, 0.f),
+                        .name = "Probe",
+                    });
+                return res.valueOr(UUID::null);
+            }
+            if (tIdx == typeid(Canvas::TextComponent)) {
+                const auto res = actionSubSystem->executeAction(
+                    "scene.add_text",
+                    makeCtx(),
+                    Core::ActionSystem::Actions::AddTextPayload{
+                        .pos = glm::vec3(pos.x, pos.y, 0.f),
+                        .text = "New Text",
+                        .fontSize = 14.f,
+                    });
+                return res.valueOr(UUID::null);
+            }
+            if (tIdx == typeid(Canvas::ImageSceneComponent)) {
+                const auto res = actionSubSystem->executeAction(
+                    "scene.add_image",
+                    makeCtx(),
+                    Core::ActionSystem::Actions::AddImagePayload{
+                        .pos = glm::vec3(pos.x, pos.y, 0.f),
+                        .name = "Image",
+                    });
                 return res.valueOr(UUID::null);
             }
         }

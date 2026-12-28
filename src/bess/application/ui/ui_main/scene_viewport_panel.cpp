@@ -24,6 +24,7 @@
 #include "ui/ui_main/component_explorer.h"
 #include "ui/ui_main/ui_main.h"
 #include "ui/ui_panel.h"
+#include <limits>
 
 namespace Bess::UI {
     SceneViewportPanel::SceneViewportPanel(const std::string &viewportName)
@@ -313,10 +314,45 @@ namespace Bess::UI {
             ImGui::PopStyleColor();
         }
 
-        const auto &pickingId = m_viewportCtx->inputCtx.pickingId;
-
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4, 4));
-        if (!pickingId.isValid() && ImGui::BeginPopupContextWindow()) {
+        if (m_viewportCtx->drawMode !=
+                Core::Viewport::ViewportDrawMode::connection &&
+            ImGui::BeginPopupContextWindow(
+                "ViewportContextMenu", ImGuiPopupFlags_MouseButtonRight)) {
+            static glm::vec2 popupWorldPos{0.f};
+            if (ImGui::IsWindowAppearing() && m_camera) {
+                popupWorldPos = getSceneMousePos();
+            }
+
+            auto &appCtx = GAppContext::getInstance();
+            auto session = appCtx.getSubSystem<ProjectSession>();
+            auto actionSys =
+                appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
+                    ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
+                    : nullptr;
+            auto *v2State =
+                m_attachedSceneV2 ? m_attachedSceneV2->getSceneState().get()
+                                  : nullptr;
+            const UUID v2SceneId =
+                m_attachedSceneV2 ? m_attachedSceneV2->getSceneId()
+                                  : UUID::null;
+
+            size_t selItems = 0;
+            if (v2State) {
+                selItems =
+                    v2State->getRegistry()
+                        .view<Core::Canvas::ECS::Comps::Selected>()
+                        .size();
+            } else if (m_attachedScene) {
+                selItems =
+                    m_attachedScene->getState().getSelectedComponents().size();
+            }
+
+            auto makeCtx = [&]() {
+                return Core::ActionSystem::ActionExecCtx::forScene(
+                    session, v2State, v2SceneId);
+            };
+
             if (ImGui::MenuItemEx("Add Component",
                                   Icons::FontAwesomeIcons::FA_PLUS,
                                   "Shift-A")) {
@@ -325,12 +361,89 @@ namespace Bess::UI {
 
             ImGui::Separator();
 
-            const auto selItems =
-                m_attachedScene->getState().getSelectedComponents().size();
-
             if (ImGui::MenuItem("Select Net", "", false, selItems != 0)) {
                 selectNets();
-            } // Select Net
+            }
+
+            if (ImGui::MenuItemEx("Group Selection",
+                                  Icons::FontAwesomeIcons::FA_OBJECT_GROUP,
+                                  "Ctrl-G",
+                                  false,
+                                  selItems != 0 && actionSys && v2State)) {
+                actionSys->executeAction(
+                    "scene.add_group",
+                    makeCtx(),
+                    Core::ActionSystem::Actions::AddGroupPayload{
+                        .pos = glm::vec3(popupWorldPos.x, popupWorldPos.y, 0.f),
+                        .name = "Group",
+                        .wrapSelectionIfEmpty = true,
+                    });
+            }
+
+            const bool canCreateModule =
+                actionSys && v2State &&
+                actionSys->canExecute("scene.create_module_from_selection",
+                                      makeCtx());
+            if (ImGui::MenuItemEx("Convert to Module",
+                                  Icons::FontAwesomeIcons::FA_CUBES,
+                                  "Ctrl-M",
+                                  false,
+                                  canCreateModule)) {
+                actionSys->executeAction(
+                    "scene.create_module_from_selection", makeCtx());
+            }
+
+            ImGui::Separator();
+
+            if (ImGui::MenuItemEx("Copy",
+                                  Icons::FontAwesomeIcons::FA_COPY,
+                                  "Ctrl-C",
+                                  false,
+                                  selItems != 0 && actionSys && v2State)) {
+                actionSys->executeAction("scene.copy", makeCtx());
+            }
+
+            if (ImGui::MenuItemEx("Cut",
+                                  Icons::FontAwesomeIcons::FA_SCISSORS,
+                                  "Ctrl-X",
+                                  false,
+                                  selItems != 0 && actionSys && v2State)) {
+                actionSys->executeAction("scene.cut", makeCtx());
+            }
+
+            const bool canPaste =
+                actionSys && v2State &&
+                actionSys->canExecute("scene.paste", makeCtx());
+            if (ImGui::MenuItemEx("Paste",
+                                  Icons::FontAwesomeIcons::FA_PASTE,
+                                  "Ctrl-V",
+                                  false,
+                                  canPaste)) {
+                actionSys->executeAction(
+                    "scene.paste",
+                    makeCtx(),
+                    Core::ActionSystem::Actions::PasteEntitiesPayload{
+                        .targetPos = popupWorldPos,
+                    });
+            }
+
+            if (ImGui::MenuItemEx("Duplicate",
+                                  Icons::FontAwesomeIcons::FA_CLONE,
+                                  "Ctrl-D",
+                                  false,
+                                  selItems != 0 && actionSys && v2State)) {
+                actionSys->executeAction("scene.duplicate", makeCtx());
+            }
+
+            ImGui::Separator();
+
+            if (ImGui::MenuItemEx("Focus Selected",
+                                  Icons::FontAwesomeIcons::FA_EXPAND,
+                                  "F")) {
+                focusCameraOnSelected();
+            }
+
+            ImGui::Separator();
 
             if (ImGui::MenuItemEx("Delete",
                                   Icons::FontAwesomeIcons::FA_TRASH,
@@ -670,9 +783,28 @@ namespace Bess::UI {
     }
 
     void SceneViewportPanel::deleteSelComps() {
-        const auto targetScene = m_attachedScene;
         auto &appCtx = GAppContext::getInstance();
         auto sess = appCtx.getSubSystem<ProjectSession>();
+        if (m_attachedSceneV2 && m_attachedSceneV2->getSceneState()) {
+            if (auto actionSys =
+                    appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
+                        ? appCtx.getSubSystem<
+                              Core::ActionSystem::ActionSubSystem>()
+                        : nullptr) {
+                actionSys->executeAction(
+                    "scene.del_sel",
+                    Core::ActionSystem::ActionExecCtx::forScene(
+                        sess,
+                        m_attachedSceneV2->getSceneState().get(),
+                        m_attachedSceneV2->getSceneId()));
+            }
+            return;
+        }
+
+        const auto targetScene = m_attachedScene;
+        if (!targetScene) {
+            return;
+        }
 
         const auto &sceneState = targetScene->getState();
         auto selectedIds = sceneState.getSelectedComponents() |
@@ -754,6 +886,27 @@ namespace Bess::UI {
     }
 
     void SceneViewportPanel::selectNets() {
+        auto &appCtx = GAppContext::getInstance();
+        if (m_attachedSceneV2 && m_attachedSceneV2->getSceneState()) {
+            if (auto actionSys =
+                    appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
+                        ? appCtx.getSubSystem<
+                              Core::ActionSystem::ActionSubSystem>()
+                        : nullptr) {
+                actionSys->executeAction(
+                    "scene.select_net",
+                    Core::ActionSystem::ActionExecCtx::forScene(
+                        appCtx.getSubSystem<ProjectSession>(),
+                        m_attachedSceneV2->getSceneState().get(),
+                        m_attachedSceneV2->getSceneId()));
+            }
+            return;
+        }
+
+        if (!m_attachedScene) {
+            return;
+        }
+
         auto &sceneState = m_attachedScene->getState();
         const auto selectedIds = sceneState.getSelectedComponents() |
                                  std::views::keys |
@@ -884,37 +1037,52 @@ namespace Bess::UI {
 
         if (m_attachedSceneV2 && m_attachedSceneV2->getSceneState()) {
             auto &reg = m_attachedSceneV2->getSceneState()->getRegistry();
-            glm::vec2 sumPos{0.f};
-            size_t count = 0;
+            glm::vec2 minPt{std::numeric_limits<float>::max()};
+            glm::vec2 maxPt{std::numeric_limits<float>::lowest()};
+            bool hasBounds = false;
 
-            auto tfView =
-                reg.view<Core::Canvas::ECS::Comps::Selected,
-                         Core::Canvas::ECS::Comps::Transform>();
-            for (const auto ent : tfView) {
-                const auto &tf =
-                    tfView.get<Core::Canvas::ECS::Comps::Transform>(ent);
-                sumPos += glm::vec2(tf.position.x, tf.position.y);
-                ++count;
+            auto includePoint = [&](const glm::vec2 &pt) {
+                minPt = glm::min(minPt, pt);
+                maxPt = glm::max(maxPt, pt);
+                hasBounds = true;
+            };
+
+            auto includeEntity = [&](entt::entity ent) {
+                if (const auto *tf =
+                        reg.try_get<Core::Canvas::ECS::Comps::Transform>(ent)) {
+                    const glm::vec2 half =
+                        glm::abs(glm::vec2(tf->scale.x, tf->scale.y)) * 0.5f;
+                    const glm::vec2 center{tf->position.x, tf->position.y};
+                    includePoint(center - half);
+                    includePoint(center + half);
+                }
+                if (const auto *cache = reg.try_get<
+                        Core::Canvas::ECS::Comps::ConnectionRouteCache>(ent)) {
+                    for (const auto &pt : cache->points) {
+                        includePoint(pt);
+                    }
+                }
+            };
+
+            auto selView = reg.view<Core::Canvas::ECS::Comps::Selected>();
+            for (const auto ent : selView) {
+                includeEntity(ent);
             }
 
-            if (count == 0) {
-                auto connView =
-                    reg.view<Core::Canvas::ECS::Comps::Selected,
-                             Core::Canvas::ECS::Comps::ConnectionRouteCache>();
-                for (const auto ent : connView) {
-                    const auto &cache = connView.get<
-                        Core::Canvas::ECS::Comps::ConnectionRouteCache>(ent);
-                    if (!cache.points.empty()) {
-                        sumPos += cache.points[cache.points.size() / 2];
-                        ++count;
-                    }
+            // Fall back to framing all root entities when nothing is selected.
+            if (!hasBounds) {
+                auto rootView = reg.view<Core::Canvas::ECS::Comps::Id>(
+                    entt::exclude<Core::Canvas::ECS::Comps::Parent,
+                                  Core::Canvas::ECS::Comps::ConnectionJoint>);
+                for (const auto ent : rootView) {
+                    includeEntity(ent);
                 }
             }
 
-            if (count > 0) {
-                m_camera->focusAtPoint(sumPos / static_cast<float>(count));
-                return;
+            if (hasBounds) {
+                m_camera->focusAtPoint((minPt + maxPt) * 0.5f);
             }
+            return;
         }
 
         if (m_attachedScene) {

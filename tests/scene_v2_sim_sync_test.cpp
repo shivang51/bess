@@ -5414,3 +5414,596 @@ TEST_F(SceneV2SimSyncTest,
     ASSERT_EQ(mutSclHist.samples.size(), 1u);
     EXPECT_DOUBLE_EQ(mutSclHist.samples.front().state.scalarValue, 1.0);
 }
+
+TEST_F(SceneV2SimSyncTest,
+       SelectNetSelectsConnectedNodesWiresAndJointsAcrossDigitalAndMath) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace ConnsV2 = Bess::Core::Canvas::ConnectionsV2;
+    namespace SlotsV2 = Bess::Core::Canvas::SlotsV2;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto txn = session->getSubSystem<Bess::ProjectTxV2>();
+    ASSERT_NE(txn, nullptr);
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto digInpDef = catalog.getComponentDefinition("Digital Input");
+    auto digOutDef = catalog.getComponentDefinition("Digital Output");
+    auto scalarInpDef = catalog.getComponentDefinition("Scalar Input");
+    auto addDef = catalog.getComponentDefinition("Add");
+    ASSERT_NE(digInpDef, nullptr);
+    ASSERT_NE(digOutDef, nullptr);
+    ASSERT_NE(scalarInpDef, nullptr);
+    ASSERT_NE(addDef, nullptr);
+
+    auto gateDef = makeDigitalDef("NetTestGate", 2, 1);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    const UUID sceneId = scene->getSceneId();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(session, &state, sceneId);
+
+    // Digital net: Input -> Gate -> Out1, plus joint branching to Gate in1,
+    // and an unrelated disconnected gate.
+    const UUID digInpId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = digInpDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID gateId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(200.f, 0.f, 0.f),
+                               .compDef = gateDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID digOutId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(400.f, 0.f, 0.f),
+                               .compDef = digOutDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID strayDigId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 250.f, 0.f),
+                               .compDef = gateDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(digInpId, UUID::null);
+    ASSERT_NE(gateId, UUID::null);
+    ASSERT_NE(digOutId, UUID::null);
+    ASSERT_NE(strayDigId, UUID::null);
+
+    const UUID inpOutPort =
+        reg.get<ECS::Comps::Id>(SlotsV2::collectOrderedPorts(
+                                    state, reg, state.findEntity(digInpId), PortDirection::output)[0])
+            .id;
+    const auto gateIns = SlotsV2::collectOrderedPorts(
+        state, reg, state.findEntity(gateId), PortDirection::input);
+    const UUID gateIn0 = reg.get<ECS::Comps::Id>(gateIns[0]).id;
+    const UUID gateIn1 = reg.get<ECS::Comps::Id>(gateIns[1]).id;
+    const UUID gateOutPort =
+        reg.get<ECS::Comps::Id>(SlotsV2::collectOrderedPorts(
+                                    state, reg, state.findEntity(gateId), PortDirection::output)[0])
+            .id;
+    const UUID outInPort =
+        reg.get<ECS::Comps::Id>(SlotsV2::collectOrderedPorts(
+                                    state, reg, state.findEntity(digOutId), PortDirection::input)[0])
+            .id;
+
+    const UUID wire1 = ConnsV2::connectPortEntities(
+        *session, sceneId, inpOutPort, gateIn0);
+    ASSERT_NE(wire1, UUID::null);
+    ASSERT_TRUE(ConnsV2::ensureConnectionRoute(
+        state, reg, state.findEntity(wire1)));
+    const auto [jointId, branchWire] = ConnsV2::createJointAndConnect(
+        *session, sceneId, wire1, 0u, 0.5f, gateIn1);
+    ASSERT_NE(jointId, UUID::null);
+    ASSERT_NE(branchWire, UUID::null);
+    const UUID wire2 = ConnsV2::connectPortEntities(
+        *session, sceneId, gateOutPort, outInPort);
+    ASSERT_NE(wire2, UUID::null);
+
+    // Select only the Digital Input and expand to the entire net.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(digInpId));
+    ASSERT_TRUE(actions.executeAction("scene.select_net", execCtx).ok);
+
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(digInpId)));
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(gateId)));
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(digOutId)));
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(wire1)));
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(branchWire)));
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(wire2)));
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(jointId)));
+    EXPECT_FALSE(
+        reg.all_of<ECS::Comps::Selected>(state.findEntity(strayDigId)));
+
+    // Delete Net (select_net + del_sel) and undo cleanly.
+    ASSERT_TRUE(actions.executeAction("scene.del_sel", execCtx).ok);
+    EXPECT_TRUE(state.findEntity(digInpId) == entt::null);
+    EXPECT_TRUE(state.findEntity(gateId) == entt::null);
+    EXPECT_TRUE(state.findEntity(digOutId) == entt::null);
+    EXPECT_TRUE(state.findEntity(wire1) == entt::null);
+    EXPECT_TRUE(state.findEntity(jointId) == entt::null);
+    EXPECT_TRUE(state.findEntity(strayDigId) != entt::null);
+
+    txn->undo();
+    EXPECT_TRUE(state.findEntity(digInpId) != entt::null);
+    EXPECT_TRUE(state.findEntity(gateId) != entt::null);
+    EXPECT_TRUE(state.findEntity(digOutId) != entt::null);
+    EXPECT_TRUE(state.findEntity(wire1) != entt::null);
+    EXPECT_TRUE(state.findEntity(jointId) != entt::null);
+
+    // Math net with simulation stopped: Scalar Input -> Add, plus disconnected Add.
+    session->sim().setSimulationState(SimulationState::stopped);
+    const UUID sclId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 450.f, 0.f),
+                               .compDef = scalarInpDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID addId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(200.f, 450.f, 0.f),
+                               .compDef = addDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID strayAddId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(450.f, 450.f, 0.f),
+                               .compDef = addDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(sclId, UUID::null);
+    ASSERT_NE(addId, UUID::null);
+    ASSERT_NE(strayAddId, UUID::null);
+
+    const UUID sclOut =
+        reg.get<ECS::Comps::Id>(SlotsV2::collectOrderedPorts(
+                                    state, reg, state.findEntity(sclId), PortDirection::output)[0])
+            .id;
+    const UUID addIn =
+        reg.get<ECS::Comps::Id>(SlotsV2::collectOrderedPorts(
+                                    state, reg, state.findEntity(addId), PortDirection::input)[0])
+            .id;
+    const UUID mathWire =
+        ConnsV2::connectPortEntities(*session, sceneId, sclOut, addIn);
+    ASSERT_NE(mathWire, UUID::null);
+
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(addId));
+    ASSERT_TRUE(actions.executeAction("scene.select_net", execCtx).ok);
+
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(sclId)));
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(addId)));
+    EXPECT_TRUE(reg.all_of<ECS::Comps::Selected>(state.findEntity(mathWire)));
+    EXPECT_FALSE(
+        reg.all_of<ECS::Comps::Selected>(state.findEntity(strayAddId)));
+    EXPECT_FALSE(reg.all_of<ECS::Comps::Selected>(state.findEntity(digInpId)));
+}
+
+TEST_F(SceneV2SimSyncTest,
+       NonSimTextGroupAndImageActionsUndoClipboardAndBinaryRoundTrip) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+
+    Bess::Core::Canvas::SceneClipboardV2::instance().clear();
+    ArchiveTestTempDir tmp;
+    const auto filePath = tmp.path / "non_sim_roundtrip.bproj";
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto txn = session->getSubSystem<Bess::ProjectTxV2>();
+    ASSERT_NE(txn, nullptr);
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto digInpDef = catalog.getComponentDefinition("Digital Input");
+    ASSERT_NE(digInpDef, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    const UUID sceneId = scene->getSceneId();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(session, &state, sceneId);
+
+    // 1. TextNode add, style edit, undo/redo.
+    const UUID textId =
+        actions
+            .executeAction("scene.add_text",
+                           execCtx,
+                           Actions::AddTextPayload{
+                               .pos = glm::vec3(10.f, 20.f, 0.f),
+                               .text = "Hello V2",
+                               .fontSize = 18.f,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(textId, UUID::null);
+    ASSERT_TRUE(
+        actions
+            .executeAction("scene.set_text_style",
+                           execCtx,
+                           Actions::SetTextStylePayload{
+                               .entityId = textId,
+                               .text = std::string("Updated Label"),
+                               .fontSize = 24.f,
+                               .useThemeColor = false,
+                               .color = glm::vec4(0.9f, 0.4f, 0.1f, 1.f),
+                           })
+            .ok);
+    {
+        const auto &tn = reg.get<ECS::Comps::TextNode>(state.findEntity(textId));
+        EXPECT_EQ(tn.text, "Updated Label");
+        EXPECT_FLOAT_EQ(tn.fontSize, 24.f);
+        EXPECT_FALSE(tn.useThemeColor);
+        EXPECT_NEAR(tn.color.r, 0.9f, 0.001f);
+    }
+    txn->undo();
+    EXPECT_EQ(reg.get<ECS::Comps::TextNode>(state.findEntity(textId)).text,
+              "Hello V2");
+    txn->redo();
+    EXPECT_EQ(reg.get<ECS::Comps::TextNode>(state.findEntity(textId)).text,
+              "Updated Label");
+
+    // 2. GroupNode wrapping selection, member pruning on member delete, and
+    // member preservation when deleting the GroupNode itself.
+    const UUID compA =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(100.f, 0.f, 0.f),
+                               .compDef = digInpDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID compB =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(260.f, 40.f, 0.f),
+                               .compDef = digInpDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(compA, UUID::null);
+    ASSERT_NE(compB, UUID::null);
+
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(compA));
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(compB));
+
+    const UUID groupId =
+        actions
+            .executeAction("scene.add_group",
+                           execCtx,
+                           Actions::AddGroupPayload{
+                               .name = "InputsGroup",
+                               .wrapSelectionIfEmpty = true,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(groupId, UUID::null);
+    {
+        const auto &grp =
+            reg.get<ECS::Comps::GroupNode>(state.findEntity(groupId));
+        EXPECT_EQ(grp.memberIds.size(), 2u);
+        EXPECT_TRUE(grp.memberIds.contains(compA));
+        EXPECT_TRUE(grp.memberIds.contains(compB));
+    }
+
+    ASSERT_TRUE(
+        actions
+            .executeAction("scene.set_group_style",
+                           execCtx,
+                           Actions::SetGroupStylePayload{
+                               .entityId = groupId,
+                               .color = glm::vec4(0.1f, 0.2f, 0.5f, 0.25f),
+                               .borderColor = glm::vec4(0.3f, 0.6f, 1.f, 0.9f),
+                               .padding = 32.f,
+                           })
+            .ok);
+    EXPECT_FLOAT_EQ(
+        reg.get<ECS::Comps::GroupNode>(state.findEntity(groupId)).padding,
+        32.f);
+
+    // Deleting a member prunes it from GroupNode::memberIds and undoes cleanly.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(compB));
+    ASSERT_TRUE(actions.executeAction("scene.del_sel", execCtx).ok);
+    EXPECT_TRUE(state.findEntity(compB) == entt::null);
+    EXPECT_EQ(reg.get<ECS::Comps::GroupNode>(state.findEntity(groupId))
+                  .memberIds.size(),
+              1u);
+    EXPECT_FALSE(reg.get<ECS::Comps::GroupNode>(state.findEntity(groupId))
+                     .memberIds.contains(compB));
+
+    txn->undo();
+    EXPECT_TRUE(state.findEntity(compB) != entt::null);
+    EXPECT_EQ(reg.get<ECS::Comps::GroupNode>(state.findEntity(groupId))
+                  .memberIds.size(),
+              2u);
+    EXPECT_TRUE(reg.get<ECS::Comps::GroupNode>(state.findEntity(groupId))
+                    .memberIds.contains(compB));
+
+    // Deleting the GroupNode itself preserves both members.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(groupId));
+    ASSERT_TRUE(actions.executeAction("scene.del_sel", execCtx).ok);
+    EXPECT_TRUE(state.findEntity(groupId) == entt::null);
+    EXPECT_TRUE(state.findEntity(compA) != entt::null);
+    EXPECT_TRUE(state.findEntity(compB) != entt::null);
+    txn->undo();
+    ASSERT_TRUE(state.findEntity(groupId) != entt::null);
+
+    // 3. ImageNode + ImagePixels add, set data, set style, undo/redo.
+    const std::vector<uint8_t> pixels4x2 = {
+        255, 0,   0,   255, 0,   255, 0,   255,
+        0,   0,   255, 255, 255, 255, 0,   255,
+        12,  34,  56,  255, 78,  90,  123, 255,
+        200, 150, 100, 255, 10,  20,  30,  255,
+    };
+    const UUID imageId =
+        actions
+            .executeAction("scene.add_image",
+                           execCtx,
+                           Actions::AddImagePayload{
+                               .pos = glm::vec3(400.f, 120.f, 0.f),
+                               .name = "PlaceholderImg",
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(imageId, UUID::null);
+    ASSERT_TRUE(actions
+                    .executeAction("scene.set_image_data",
+                                   execCtx,
+                                   Actions::SetImageDataPayload{
+                                       .entityId = imageId,
+                                       .width = 4,
+                                       .height = 2,
+                                       .rgba8 = pixels4x2,
+                                       .name = std::string("Logo.png"),
+                                   })
+                    .ok);
+    ASSERT_TRUE(actions
+                    .executeAction("scene.set_image_style",
+                                   execCtx,
+                                   Actions::SetImageStylePayload{
+                                       .entityId = imageId,
+                                       .maintainAspectRatio = false,
+                                       .scale = glm::vec2(240.f, 120.f),
+                                   })
+                    .ok);
+    {
+        const entt::entity imgEnt = state.findEntity(imageId);
+        const auto &img = reg.get<ECS::Comps::ImageNode>(imgEnt);
+        const auto &px = reg.get<ECS::Comps::ImagePixels>(imgEnt);
+        const auto &tf = reg.get<ECS::Comps::Transform>(imgEnt);
+        EXPECT_EQ(img.width, 4u);
+        EXPECT_EQ(img.height, 2u);
+        EXPECT_FALSE(img.maintainAspectRatio);
+        EXPECT_EQ(px.rgba8, pixels4x2);
+        EXPECT_FLOAT_EQ(tf.scale.x, 240.f);
+        EXPECT_FLOAT_EQ(tf.scale.y, 120.f);
+    }
+
+    // 4. Copy & paste remaps GroupNode::memberIds to the newly pasted members.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(textId));
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(groupId));
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(compA));
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(compB));
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(imageId));
+
+    ASSERT_TRUE(actions.executeAction("scene.copy", execCtx).ok);
+    const auto pasteRes = actions.executeAction("scene.paste", execCtx);
+    ASSERT_TRUE(pasteRes.ok);
+    const auto pastedIds = pasteRes.valueOr(std::vector<UUID>{});
+    ASSERT_EQ(pastedIds.size(), 5u);
+
+    UUID pastedGroupId = UUID::null;
+    Bess::OrderedSet<UUID> pastedSimIds;
+    for (const UUID &pid : pastedIds) {
+        const entt::entity pe = state.findEntity(pid);
+        ASSERT_TRUE(pe != entt::null && reg.valid(pe));
+        if (reg.all_of<ECS::Comps::GroupNode>(pe)) {
+            pastedGroupId = pid;
+        } else if (reg.all_of<ECS::Comps::SimEngineHandle>(pe)) {
+            pastedSimIds.insert(pid);
+        }
+    }
+    ASSERT_NE(pastedGroupId, UUID::null);
+    ASSERT_EQ(pastedSimIds.size(), 2u);
+    {
+        const auto &pastedGrp =
+            reg.get<ECS::Comps::GroupNode>(state.findEntity(pastedGroupId));
+        EXPECT_EQ(pastedGrp.memberIds.size(), 2u);
+        for (const UUID &mid : pastedGrp.memberIds) {
+            EXPECT_NE(mid, compA);
+            EXPECT_NE(mid, compB);
+            EXPECT_TRUE(pastedSimIds.contains(mid));
+        }
+    }
+
+    // 5. Binary archive save & reload preserves TextNode, GroupNode, ImageNode,
+    // and ImagePixels bit-for-bit.
+    ASSERT_TRUE(session->saveAs(filePath));
+    ASSERT_TRUE(session->newProj("Fresh"));
+    ASSERT_TRUE(session->load(filePath));
+
+    auto loadedScene = session->scenesV2().getActiveScene();
+    ASSERT_NE(loadedScene, nullptr);
+    auto &loadedState = *loadedScene->getSceneState();
+    auto &loadedReg = loadedState.getRegistry();
+
+    const entt::entity lText = loadedState.findEntity(textId);
+    ASSERT_TRUE(lText != entt::null);
+    EXPECT_EQ(loadedReg.get<ECS::Comps::TextNode>(lText).text, "Updated Label");
+    EXPECT_FLOAT_EQ(loadedReg.get<ECS::Comps::TextNode>(lText).fontSize, 24.f);
+    EXPECT_FALSE(loadedReg.get<ECS::Comps::TextNode>(lText).useThemeColor);
+
+    const entt::entity lGroup = loadedState.findEntity(groupId);
+    ASSERT_TRUE(lGroup != entt::null);
+    const auto &lGrpComp = loadedReg.get<ECS::Comps::GroupNode>(lGroup);
+    EXPECT_EQ(lGrpComp.memberIds.size(), 2u);
+    EXPECT_TRUE(lGrpComp.memberIds.contains(compA));
+    EXPECT_TRUE(lGrpComp.memberIds.contains(compB));
+    EXPECT_FLOAT_EQ(lGrpComp.padding, 32.f);
+
+    const entt::entity lImg = loadedState.findEntity(imageId);
+    ASSERT_TRUE(lImg != entt::null);
+    const auto &lImgComp = loadedReg.get<ECS::Comps::ImageNode>(lImg);
+    const auto &lImgPx = loadedReg.get<ECS::Comps::ImagePixels>(lImg);
+    EXPECT_EQ(lImgComp.width, 4u);
+    EXPECT_EQ(lImgComp.height, 2u);
+    EXPECT_FALSE(lImgComp.maintainAspectRatio);
+    EXPECT_EQ(lImgPx.rgba8, pixels4x2);
+}
+
+TEST_F(SceneV2SimSyncTest,
+       GroupAndModuleShortcutTriggersAndSingleGroupMembership) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto txn = session->getSubSystem<Bess::ProjectTxV2>();
+    ASSERT_NE(txn, nullptr);
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto digInpDef = catalog.getComponentDefinition("Digital Input");
+    auto digOutDef = catalog.getComponentDefinition("Digital Output");
+    ASSERT_NE(digInpDef, nullptr);
+    ASSERT_NE(digOutDef, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    const UUID sceneId = scene->getSceneId();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(session, &state, sceneId);
+
+    const uint64_t ctrlGHash =
+        ActionSys::ActionTrigger::newTrigger()
+            .withMetaKey(ActionSys::MetaKey::ctrl)
+            .withKey(Bess::KeyCode::g)
+            .withScope(ActionSys::ActionScope::scene)
+            .toUint64();
+    const uint64_t ctrlMHash =
+        ActionSys::ActionTrigger::newTrigger()
+            .withMetaKey(ActionSys::MetaKey::ctrl)
+            .withKey(Bess::KeyCode::m)
+            .withScope(ActionSys::ActionScope::scene)
+            .toUint64();
+
+    ASSERT_TRUE(actions.hasAction(ctrlGHash));
+    ASSERT_TRUE(actions.hasAction(ctrlMHash));
+
+    // Ctrl+G should not execute when nothing is selected.
+    reg.clear<ECS::Comps::Selected>();
+    EXPECT_FALSE(actions.canExecute("scene.add_group", execCtx));
+
+    const UUID compA =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = digInpDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID compB =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(180.f, 0.f, 0.f),
+                               .compDef = digOutDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(compA, UUID::null);
+    ASSERT_NE(compB, UUID::null);
+
+    // Ctrl+G groups selected components.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(compA));
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(compB));
+    ASSERT_TRUE(actions.canExecute("scene.add_group", execCtx));
+    const UUID group1Id =
+        actions.executeAction(ctrlGHash, execCtx).valueOr(UUID::null);
+    ASSERT_NE(group1Id, UUID::null);
+    const entt::entity g1Ent = state.findEntity(group1Id);
+    ASSERT_TRUE(g1Ent != entt::null && reg.all_of<ECS::Comps::GroupNode>(g1Ent));
+    EXPECT_EQ(reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.size(), 2u);
+
+    // Grouping compB into a second group atomically moves it out of group1.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(compB));
+    const UUID group2Id =
+        actions.executeAction(ctrlGHash, execCtx).valueOr(UUID::null);
+    ASSERT_NE(group2Id, UUID::null);
+    const entt::entity g2Ent = state.findEntity(group2Id);
+    ASSERT_TRUE(g2Ent != entt::null);
+    EXPECT_EQ(reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.size(), 1u);
+    EXPECT_TRUE(reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.contains(compA));
+    EXPECT_FALSE(
+        reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.contains(compB));
+    EXPECT_EQ(reg.get<ECS::Comps::GroupNode>(g2Ent).memberIds.size(), 1u);
+    EXPECT_TRUE(reg.get<ECS::Comps::GroupNode>(g2Ent).memberIds.contains(compB));
+
+    // Moving compA into group2 via set_group_style(addMembers) moves it out of
+    // group1 atomically; undo restores it back to group1.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.set_group_style",
+                                   execCtx,
+                                   Actions::SetGroupStylePayload{
+                                       .entityId = group2Id,
+                                       .addMembers = std::vector<UUID>{compA},
+                                   })
+                    .ok);
+    EXPECT_TRUE(reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.empty());
+    EXPECT_EQ(reg.get<ECS::Comps::GroupNode>(g2Ent).memberIds.size(), 2u);
+    txn->undo();
+    EXPECT_TRUE(reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.contains(compA));
+    EXPECT_EQ(reg.get<ECS::Comps::GroupNode>(g2Ent).memberIds.size(), 1u);
+
+    // Removing compB from group2 via set_group_style(removeMembers) ungroups it.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.set_group_style",
+                                   execCtx,
+                                   Actions::SetGroupStylePayload{
+                                       .entityId = group2Id,
+                                       .removeMembers =
+                                           std::vector<UUID>{compB},
+                                   })
+                    .ok);
+    EXPECT_TRUE(reg.get<ECS::Comps::GroupNode>(g2Ent).memberIds.empty());
+    txn->undo();
+    EXPECT_TRUE(reg.get<ECS::Comps::GroupNode>(g2Ent).memberIds.contains(compB));
+
+    // Ctrl+M wraps selected components into a Module.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(compA));
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(compB));
+    const UUID modId =
+        actions.executeAction(ctrlMHash, execCtx).valueOr(UUID::null);
+    ASSERT_NE(modId, UUID::null);
+    const entt::entity modEnt = state.findEntity(modId);
+    ASSERT_TRUE(modEnt != entt::null && reg.all_of<ECS::Comps::Module>(modEnt));
+}

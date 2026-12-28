@@ -7,13 +7,19 @@
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/helpers.h"
+#include "common/logger.h"
+#include "stb_image.h"
 #include "ui/icons/CodIcons_Remapped.h"
+#include "ui/ui_main/dialogs.h"
 #include "ui/widgets/m_widgets.h"
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <filesystem>
 #include <format>
 #include <imgui.h>
+#include <limits>
 #include <vector>
 
 namespace Bess::UI {
@@ -65,7 +71,10 @@ namespace Bess::UI {
     void PropertiesPanel::resetEditBuffers(
         Core::Canvas::ISceneState *sceneState, const UUID &nextEntityId) {
         if (sceneState && m_editingEntityId != UUID::null &&
-            (m_draggingPos || m_editingConnColor)) {
+            (m_draggingPos || m_editingConnColor || m_draggingTextFontSize ||
+             m_editingTextColor || m_editingGroupColor ||
+             m_editingGroupBorderColor || m_draggingGroupPadding ||
+             m_draggingImageScale)) {
             auto &reg = sceneState->getRegistry();
             const entt::entity prevEnt =
                 sceneState->findEntity(m_editingEntityId);
@@ -79,6 +88,30 @@ namespace Bess::UI {
                     if (auto *conn =
                             reg.try_get<ECS::Comps::Connection>(prevEnt)) {
                         conn->customColor = m_editStartConnColor;
+                    }
+                }
+                if (auto *txt = reg.try_get<ECS::Comps::TextNode>(prevEnt)) {
+                    if (m_draggingTextFontSize) {
+                        txt->fontSize = m_dragStartTextFontSize;
+                    }
+                    if (m_editingTextColor) {
+                        txt->color = m_editStartTextColor;
+                    }
+                }
+                if (auto *grp = reg.try_get<ECS::Comps::GroupNode>(prevEnt)) {
+                    if (m_editingGroupColor) {
+                        grp->color = m_editStartGroupColor;
+                    }
+                    if (m_editingGroupBorderColor) {
+                        grp->borderColor = m_editStartGroupBorderColor;
+                    }
+                    if (m_draggingGroupPadding) {
+                        grp->padding = m_dragStartGroupPadding;
+                    }
+                }
+                if (m_draggingImageScale) {
+                    if (auto *tf = reg.try_get<ECS::Comps::Transform>(prevEnt)) {
+                        tf->scale = m_dragStartImageScale;
                     }
                 }
             }
@@ -97,6 +130,14 @@ namespace Bess::UI {
         m_portInputScalarBuffers.clear();
         m_editingPortInputStr = -1;
         m_portInputStrBuffers.clear();
+        m_textContentBuffer.clear();
+        m_editingTextContent = false;
+        m_draggingTextFontSize = false;
+        m_editingTextColor = false;
+        m_editingGroupColor = false;
+        m_editingGroupBorderColor = false;
+        m_draggingGroupPadding = false;
+        m_draggingImageScale = false;
     }
 
     void PropertiesPanel::onDraw() {
@@ -153,6 +194,18 @@ namespace Bess::UI {
                 return;
             }
             if (actionSys) {
+                ImGui::SameLine();
+                if (ImGui::Button("Group Selected")) {
+                    actionSys->executeAction(
+                        "scene.add_group",
+                        Core::ActionSystem::ActionExecCtx::forScene(
+                            session, sceneState.get(), sceneId),
+                        Actions::AddGroupPayload{
+                            .name = "Group",
+                            .wrapSelectionIfEmpty = true,
+                        });
+                    return;
+                }
                 const auto wrapCtx = Core::ActionSystem::ActionExecCtx::forScene(
                     session, sceneState.get(), sceneId);
                 if (actionSys->canExecute("scene.create_module_from_selection",
@@ -201,8 +254,12 @@ namespace Bess::UI {
         }
 
         // Transform position editing with one undo entry per drag.
+        const auto *groupForPosCheck = reg.try_get<ECS::Comps::GroupNode>(ent);
+        const bool isAutoWrappedGroup =
+            groupForPosCheck && !groupForPosCheck->memberIds.empty();
         if (auto *tf = reg.try_get<ECS::Comps::Transform>(ent);
-            tf && !reg.all_of<ECS::Comps::Connection>(ent)) {
+            tf && !reg.all_of<ECS::Comps::Connection>(ent) &&
+            !isAutoWrappedGroup) {
             const glm::vec3 beforePos = tf->position;
             float posArr[2] = {tf->position.x, tf->position.y};
             const bool changed = ImGui::DragFloat2("Position", posArr, 1.f);
@@ -753,6 +810,348 @@ namespace Bess::UI {
                         ImGui::TextUnformatted(valTxt.c_str());
                     }
                     ImGui::EndTable();
+                }
+            }
+        }
+
+        // Non-sim TextNode properties.
+        if (auto *textNode = reg.try_get<ECS::Comps::TextNode>(ent)) {
+            ImGui::Separator();
+            ImGui::TextDisabled("Text");
+
+            if (!m_editingTextContent) {
+                m_textContentBuffer = textNode->text;
+            }
+            Widgets::TextBox("Content", m_textContentBuffer);
+            m_editingTextContent = ImGui::IsItemActive();
+            if (ImGui::IsItemDeactivatedAfterEdit() && actionSys &&
+                m_textContentBuffer != textNode->text) {
+                actionSys->executeAction(
+                    "scene.set_text_style",
+                    Core::ActionSystem::ActionExecCtx::forScene(
+                        session, sceneState.get(), sceneId),
+                    Actions::SetTextStylePayload{
+                        .entityId = primaryId,
+                        .text = m_textContentBuffer,
+                    });
+            }
+
+            const float beforeSize = textNode->fontSize;
+            float fontSize = textNode->fontSize;
+            const bool sizeChanged =
+                ImGui::DragFloat("Font Size", &fontSize, 0.5f, 6.f, 96.f, "%.1f");
+            if (ImGui::IsItemActivated()) {
+                m_draggingTextFontSize = true;
+                m_dragStartTextFontSize = beforeSize;
+            }
+            if (sizeChanged) {
+                textNode->fontSize = std::clamp(fontSize, 6.f, 96.f);
+            }
+            if (ImGui::IsItemDeactivatedAfterEdit() && m_draggingTextFontSize &&
+                actionSys) {
+                const float nextSize = textNode->fontSize;
+                textNode->fontSize = m_dragStartTextFontSize;
+                m_draggingTextFontSize = false;
+                actionSys->executeAction(
+                    "scene.set_text_style",
+                    Core::ActionSystem::ActionExecCtx::forScene(
+                        session, sceneState.get(), sceneId),
+                    Actions::SetTextStylePayload{
+                        .entityId = primaryId,
+                        .fontSize = nextSize,
+                    });
+            } else if (!ImGui::IsItemActive() && m_draggingTextFontSize) {
+                textNode->fontSize = m_dragStartTextFontSize;
+                m_draggingTextFontSize = false;
+            }
+
+            bool useTheme = textNode->useThemeColor;
+            if (Widgets::CheckboxWithLabel("Use Theme Color", &useTheme) &&
+                actionSys) {
+                actionSys->executeAction(
+                    "scene.set_text_style",
+                    Core::ActionSystem::ActionExecCtx::forScene(
+                        session, sceneState.get(), sceneId),
+                    Actions::SetTextStylePayload{
+                        .entityId = primaryId,
+                        .useThemeColor = useTheme,
+                    });
+            }
+
+            if (!textNode->useThemeColor) {
+                const glm::vec4 beforeCol = textNode->color;
+                float colArr[4] = {textNode->color.x,
+                                   textNode->color.y,
+                                   textNode->color.z,
+                                   textNode->color.w};
+                const bool colChanged = ImGui::ColorEdit4("Text Color", colArr);
+                if (ImGui::IsItemActivated()) {
+                    m_editingTextColor = true;
+                    m_editStartTextColor = beforeCol;
+                }
+                if (colChanged) {
+                    textNode->color = {
+                        colArr[0], colArr[1], colArr[2], colArr[3]};
+                }
+                if (ImGui::IsItemDeactivatedAfterEdit() && m_editingTextColor &&
+                    actionSys) {
+                    const glm::vec4 nextCol = textNode->color;
+                    textNode->color = m_editStartTextColor;
+                    m_editingTextColor = false;
+                    actionSys->executeAction(
+                        "scene.set_text_style",
+                        Core::ActionSystem::ActionExecCtx::forScene(
+                            session, sceneState.get(), sceneId),
+                        Actions::SetTextStylePayload{
+                            .entityId = primaryId,
+                            .color = nextCol,
+                        });
+                } else if (!ImGui::IsItemActive() && m_editingTextColor) {
+                    textNode->color = m_editStartTextColor;
+                    m_editingTextColor = false;
+                }
+            }
+        }
+
+        // Non-sim GroupNode properties.
+        if (auto *groupNode = reg.try_get<ECS::Comps::GroupNode>(ent)) {
+            ImGui::Separator();
+            ImGui::TextDisabled("Group Frame");
+            ImGui::Text("Members: %zu", groupNode->memberIds.size());
+
+            {
+                const glm::vec4 beforeFill = groupNode->color;
+                float colArr[4] = {groupNode->color.x,
+                                   groupNode->color.y,
+                                   groupNode->color.z,
+                                   groupNode->color.w};
+                const bool changed = ImGui::ColorEdit4("Fill Color", colArr);
+                if (ImGui::IsItemActivated()) {
+                    m_editingGroupColor = true;
+                    m_editStartGroupColor = beforeFill;
+                }
+                if (changed) {
+                    groupNode->color = {
+                        colArr[0], colArr[1], colArr[2], colArr[3]};
+                }
+                if (ImGui::IsItemDeactivatedAfterEdit() &&
+                    m_editingGroupColor && actionSys) {
+                    const glm::vec4 nextCol = groupNode->color;
+                    groupNode->color = m_editStartGroupColor;
+                    m_editingGroupColor = false;
+                    actionSys->executeAction(
+                        "scene.set_group_style",
+                        Core::ActionSystem::ActionExecCtx::forScene(
+                            session, sceneState.get(), sceneId),
+                        Actions::SetGroupStylePayload{
+                            .entityId = primaryId,
+                            .color = nextCol,
+                        });
+                } else if (!ImGui::IsItemActive() && m_editingGroupColor) {
+                    groupNode->color = m_editStartGroupColor;
+                    m_editingGroupColor = false;
+                }
+            }
+
+            {
+                const glm::vec4 beforeBorder = groupNode->borderColor;
+                float colArr[4] = {groupNode->borderColor.x,
+                                   groupNode->borderColor.y,
+                                   groupNode->borderColor.z,
+                                   groupNode->borderColor.w};
+                const bool changed = ImGui::ColorEdit4("Border Color", colArr);
+                if (ImGui::IsItemActivated()) {
+                    m_editingGroupBorderColor = true;
+                    m_editStartGroupBorderColor = beforeBorder;
+                }
+                if (changed) {
+                    groupNode->borderColor = {
+                        colArr[0], colArr[1], colArr[2], colArr[3]};
+                }
+                if (ImGui::IsItemDeactivatedAfterEdit() &&
+                    m_editingGroupBorderColor && actionSys) {
+                    const glm::vec4 nextCol = groupNode->borderColor;
+                    groupNode->borderColor = m_editStartGroupBorderColor;
+                    m_editingGroupBorderColor = false;
+                    actionSys->executeAction(
+                        "scene.set_group_style",
+                        Core::ActionSystem::ActionExecCtx::forScene(
+                            session, sceneState.get(), sceneId),
+                        Actions::SetGroupStylePayload{
+                            .entityId = primaryId,
+                            .borderColor = nextCol,
+                        });
+                } else if (!ImGui::IsItemActive() && m_editingGroupBorderColor) {
+                    groupNode->borderColor = m_editStartGroupBorderColor;
+                    m_editingGroupBorderColor = false;
+                }
+            }
+
+            {
+                const float beforePad = groupNode->padding;
+                float pad = groupNode->padding;
+                const bool changed =
+                    ImGui::DragFloat("Padding", &pad, 0.5f, 4.f, 80.f, "%.1f");
+                if (ImGui::IsItemActivated()) {
+                    m_draggingGroupPadding = true;
+                    m_dragStartGroupPadding = beforePad;
+                }
+                if (changed) {
+                    groupNode->padding = std::clamp(pad, 4.f, 80.f);
+                }
+                if (ImGui::IsItemDeactivatedAfterEdit() &&
+                    m_draggingGroupPadding && actionSys) {
+                    const float nextPad = groupNode->padding;
+                    groupNode->padding = m_dragStartGroupPadding;
+                    m_draggingGroupPadding = false;
+                    actionSys->executeAction(
+                        "scene.set_group_style",
+                        Core::ActionSystem::ActionExecCtx::forScene(
+                            session, sceneState.get(), sceneId),
+                        Actions::SetGroupStylePayload{
+                            .entityId = primaryId,
+                            .padding = nextPad,
+                        });
+                } else if (!ImGui::IsItemActive() && m_draggingGroupPadding) {
+                    groupNode->padding = m_dragStartGroupPadding;
+                    m_draggingGroupPadding = false;
+                }
+            }
+
+            if (!groupNode->memberIds.empty() && actionSys &&
+                ImGui::Button("Clear Members")) {
+                actionSys->executeAction(
+                    "scene.set_group_style",
+                    Core::ActionSystem::ActionExecCtx::forScene(
+                        session, sceneState.get(), sceneId),
+                    Actions::SetGroupStylePayload{
+                        .entityId = primaryId,
+                        .clearMembers = true,
+                    });
+            }
+        }
+
+        // Non-sim ImageNode properties.
+        if (auto *imgNode = reg.try_get<ECS::Comps::ImageNode>(ent)) {
+            ImGui::Separator();
+            ImGui::TextDisabled("Image");
+
+            if (imgNode->width > 0 && imgNode->height > 0) {
+                ImGui::Text("Source: %u x %u px", imgNode->width, imgNode->height);
+            } else {
+                ImGui::TextDisabled("No image loaded");
+            }
+
+            if (actionSys && ImGui::Button("Load Image...")) {
+                const std::string path = Dialogs::showOpenFileDialog(
+                    "Select Image",
+                    {"Image Files",
+                     "*.png *.jpg *.jpeg *.bmp *.tga",
+                     "All Files",
+                     "*.*"});
+                if (!path.empty() && std::filesystem::exists(path)) {
+                    int w = 0;
+                    int h = 0;
+                    int ch = 0;
+                    if (stbi_uc *pixels =
+                            stbi_load(path.c_str(), &w, &h, &ch, 4)) {
+                        const auto uw = static_cast<uint32_t>(std::max(0, w));
+                        const auto uh = static_cast<uint32_t>(std::max(0, h));
+                        const bool validDims =
+                            uw > 0u && uh > 0u &&
+                            static_cast<size_t>(uw) <=
+                                (std::numeric_limits<size_t>::max() / 4u) /
+                                    static_cast<size_t>(uh);
+                        if (validDims) {
+                            const size_t byteCount =
+                                static_cast<size_t>(uw) *
+                                static_cast<size_t>(uh) * 4u;
+                            std::vector<uint8_t> rgba(pixels, pixels + byteCount);
+                            const std::string fileName =
+                                std::filesystem::path(path).filename().string();
+                            actionSys->executeAction(
+                                "scene.set_image_data",
+                                Core::ActionSystem::ActionExecCtx::forScene(
+                                    session, sceneState.get(), sceneId),
+                                Actions::SetImageDataPayload{
+                                    .entityId = primaryId,
+                                    .width = uw,
+                                    .height = uh,
+                                    .rgba8 = std::move(rgba),
+                                    .name = fileName.empty()
+                                                ? std::nullopt
+                                                : std::optional<std::string>(
+                                                      fileName),
+                                });
+                        }
+                        stbi_image_free(pixels);
+                    } else {
+                        BESS_ERROR("[PropertiesPanel] Failed to load image {}: {}",
+                                   path,
+                                   stbi_failure_reason());
+                    }
+                }
+            }
+
+            bool keepAspect = imgNode->maintainAspectRatio;
+            if (Widgets::CheckboxWithLabel("Maintain Aspect Ratio",
+                                           &keepAspect) &&
+                actionSys) {
+                actionSys->executeAction(
+                    "scene.set_image_style",
+                    Core::ActionSystem::ActionExecCtx::forScene(
+                        session, sceneState.get(), sceneId),
+                    Actions::SetImageStylePayload{
+                        .entityId = primaryId,
+                        .maintainAspectRatio = keepAspect,
+                    });
+            }
+
+            if (auto *tf = reg.try_get<ECS::Comps::Transform>(ent)) {
+                const glm::vec2 beforeScale = tf->scale;
+                float sizeArr[2] = {tf->scale.x, tf->scale.y};
+                const bool changed = ImGui::DragFloat2(
+                    "Size", sizeArr, 1.f, 16.f, 4096.f, "%.1f");
+                if (ImGui::IsItemActivated()) {
+                    m_draggingImageScale = true;
+                    m_dragStartImageScale = beforeScale;
+                }
+                if (changed) {
+                    glm::vec2 nextScale{
+                        std::max(16.f, sizeArr[0]),
+                        std::max(16.f, sizeArr[1]),
+                    };
+                    if (imgNode->maintainAspectRatio && imgNode->width > 0 &&
+                        imgNode->height > 0) {
+                        const float aspect =
+                            static_cast<float>(imgNode->width) /
+                            static_cast<float>(imgNode->height);
+                        const float dx = std::abs(nextScale.x - beforeScale.x);
+                        const float dy = std::abs(nextScale.y - beforeScale.y);
+                        if (dx >= dy) {
+                            nextScale.y = std::max(16.f, nextScale.x / aspect);
+                        } else {
+                            nextScale.x = std::max(16.f, nextScale.y * aspect);
+                        }
+                    }
+                    tf->scale = nextScale;
+                }
+                if (ImGui::IsItemDeactivatedAfterEdit() &&
+                    m_draggingImageScale && actionSys) {
+                    const glm::vec2 nextScale = tf->scale;
+                    tf->scale = m_dragStartImageScale;
+                    m_draggingImageScale = false;
+                    actionSys->executeAction(
+                        "scene.set_image_style",
+                        Core::ActionSystem::ActionExecCtx::forScene(
+                            session, sceneState.get(), sceneId),
+                        Actions::SetImageStylePayload{
+                            .entityId = primaryId,
+                            .scale = nextScale,
+                        });
+                } else if (!ImGui::IsItemActive() && m_draggingImageScale) {
+                    tf->scale = m_dragStartImageScale;
+                    m_draggingImageScale = false;
                 }
             }
         }

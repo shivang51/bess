@@ -1,6 +1,7 @@
 #pragma once
 
 #include "bess_core/animator/animator.h"
+#include "bess_core/renderer/texture.h"
 #include "bess_core/sub_systems/input_sub_system_types.h"
 #include "bess_core/utils/buffer.h"
 #include "common/bess_uuid.h"
@@ -266,8 +267,36 @@ namespace Bess::Core::Canvas::ECS::Comps {
         std::vector<UUID> outputPins;
     };
 
+    struct TextNode {
+        std::string text = "New Text";
+        float fontSize = 14.f;
+        glm::vec4 color{1.f, 1.f, 1.f, 1.f};
+        bool useThemeColor = true;
+    };
+
+    struct GroupNode {
+        glm::vec4 color{0.25f, 0.45f, 0.85f, 0.14f};
+        glm::vec4 borderColor{0.35f, 0.58f, 0.95f, 0.65f};
+        float padding = 18.f;
+        OrderedSet<UUID> memberIds;
+    };
+
     struct ImageNode {
-        UUID assetId = UUID::null;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        bool maintainAspectRatio = true;
+    };
+
+    struct ImagePixels {
+        std::vector<uint8_t> rgba8;
+    };
+
+    struct ImageTextureCache {
+        std::shared_ptr<Core::Renderer::ITexture> texture;
+        uint32_t uploadedWidth = 0;
+        uint32_t uploadedHeight = 0;
+        size_t uploadedByteCount = 0;
+        uint64_t uploadedHash = 0;
     };
 
     struct SimEngineHandle {
@@ -391,6 +420,12 @@ namespace Bess::Core::Canvas::ECS::Comps {
 namespace Bess::Core::Canvas::ECS::PickingTags {
     // Left-edge attach ring on a PortProbe entity.
     constexpr uint32_t kProbeAnchorInfo = 1u;
+
+    // Corner resize handles on a selected ImageNode entity.
+    constexpr uint32_t kImageResizeTL = 1u;
+    constexpr uint32_t kImageResizeTR = 2u;
+    constexpr uint32_t kImageResizeBR = 3u;
+    constexpr uint32_t kImageResizeBL = 4u;
 } // namespace Bess::Core::Canvas::ECS::PickingTags
 
 namespace Bess::Core::Canvas::ECS::Comps {
@@ -437,7 +472,15 @@ namespace Bess::Core::Canvas::ECS::Comps {
 
     REFLECT_BYTES(NodePins, inputPins, outputPins)
 
-    REFLECT_BYTES(ImageNode, assetId)
+    REFLECT_BYTES(TextNode, text, fontSize, color, useThemeColor)
+
+    REFLECT_BYTES(GroupNode, color, borderColor, padding, memberIds)
+
+    REFLECT_BYTES(ImageNode, width, height, maintainAspectRatio)
+
+    REFLECT_BYTES(ImagePixels, rgba8)
+
+    REFLECT_BYTES_EMPTY(ImageTextureCache)
 
     REFLECT_BYTES(SimEngineHandle, simId, netId)
 

@@ -88,6 +88,11 @@ namespace Bess::Core::Canvas::SceneBinarySerializer {
                 [&](entt::entity, ECS::Comps::ConnectionJoint &joint) {
                     pruneMissingUuids(state, joint.branchConnections);
                 });
+
+            reg.view<ECS::Comps::GroupNode>().each(
+                [&](entt::entity, ECS::Comps::GroupNode &group) {
+                    pruneMissingUuids(state, group.memberIds);
+                });
         }
     } // namespace
 

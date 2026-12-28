@@ -92,4 +92,58 @@ namespace Bess::Core::ActionSystem::Actions {
     struct BESS_API OpenScenePayload {
         UUID sceneId = UUID::null;
     };
+
+    struct BESS_API AddTextPayload {
+        glm::vec3 pos{0.f};
+        std::string text = "New Text";
+        float fontSize = 14.f;
+    };
+
+    struct BESS_API SetTextStylePayload {
+        UUID entityId = UUID::null;
+        std::optional<std::string> text;
+        std::optional<float> fontSize;
+        std::optional<bool> useThemeColor;
+        std::optional<glm::vec4> color;
+    };
+
+    struct BESS_API AddGroupPayload {
+        glm::vec3 pos{0.f};
+        std::string name = "Group";
+        std::vector<UUID> memberIds;
+        bool wrapSelectionIfEmpty = true;
+    };
+
+    struct BESS_API SetGroupStylePayload {
+        UUID entityId = UUID::null;
+        std::optional<glm::vec4> color;
+        std::optional<glm::vec4> borderColor;
+        std::optional<float> padding;
+        std::optional<std::vector<UUID>> addMembers;
+        std::optional<std::vector<UUID>> removeMembers;
+        bool clearMembers = false;
+    };
+
+    struct BESS_API AddImagePayload {
+        glm::vec3 pos{0.f};
+        std::string name = "Image";
+        uint32_t width = 0;
+        uint32_t height = 0;
+        std::vector<uint8_t> rgba8;
+        bool maintainAspectRatio = true;
+    };
+
+    struct BESS_API SetImageDataPayload {
+        UUID entityId = UUID::null;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        std::vector<uint8_t> rgba8;
+        std::optional<std::string> name;
+    };
+
+    struct BESS_API SetImageStylePayload {
+        UUID entityId = UUID::null;
+        std::optional<bool> maintainAspectRatio;
+        std::optional<glm::vec2> scale;
+    };
 } // namespace Bess::Core::ActionSystem::Actions

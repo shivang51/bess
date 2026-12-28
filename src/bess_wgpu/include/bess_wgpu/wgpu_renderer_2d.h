@@ -82,6 +82,10 @@ namespace Bess::Wgpu {
         void registerTexture(const TextureResource &texture);
 
         void drawQuad(const Core::Renderer::QuadProps &props) override;
+        [[nodiscard]] std::shared_ptr<Core::Renderer::ITexture>
+        createTextureFromPixels(const uint8_t *rgbaPixels,
+                                uint32_t width,
+                                uint32_t height) override;
         [[nodiscard]] Core::Renderer::CustomQuadShaderHandle
         createCustomQuadShader(
             const Core::Renderer::CustomQuadShaderDesc &desc) override;

@@ -36,5 +36,19 @@ namespace Bess::UI {
         std::unordered_map<int, double> m_portInputScalarBuffers;
         int m_editingPortInputStr = -1;
         std::unordered_map<int, std::string> m_portInputStrBuffers;
+        std::string m_textContentBuffer;
+        bool m_editingTextContent = false;
+        bool m_draggingTextFontSize = false;
+        float m_dragStartTextFontSize = 14.f;
+        bool m_editingTextColor = false;
+        glm::vec4 m_editStartTextColor{1.f};
+        bool m_editingGroupColor = false;
+        glm::vec4 m_editStartGroupColor{0.f};
+        bool m_editingGroupBorderColor = false;
+        glm::vec4 m_editStartGroupBorderColor{0.f};
+        bool m_draggingGroupPadding = false;
+        float m_dragStartGroupPadding = 24.f;
+        bool m_draggingImageScale = false;
+        glm::vec2 m_dragStartImageScale{200.f, 150.f};
     };
 } // namespace Bess::UI

@@ -3,6 +3,9 @@
 #include "bess_core/g_app_context.h"
 #include "bess_core/scene/scene.h"
 #include "bess_core/scene_driver.h"
+#include "bess_core/scene_v2/scene_driver.h"
+#include "bess_core/sub_systems/action_system/action_sub_system.h"
+#include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "bverilog/sim_engine_importer.h"
 #include "common/bess_uuid.h"
 #include "common/events.h"
@@ -19,6 +22,8 @@
 #include "simulation_engine.h"
 #include "stb_image.h"
 #include "ui/project_api.h"
+#include "ui/ui_main/scene_viewport_panel.h"
+#include "ui/ui_main/ui_main.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -645,6 +650,77 @@ namespace Bess::Pages {
 
     void MainPageState::onWindowDropped(const Events::WindowDropEvent &event) {
         if (!event.payload || event.payload->paths.empty()) {
+            return;
+        }
+
+        auto &appCtx = GAppContext::getInstance();
+        auto session = appCtx.getSubSystem<ProjectSession>();
+        auto actionSys =
+            appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
+                ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
+                : nullptr;
+        auto driverV2 =
+            session && session->hasSubSystem<Core::SceneDriverV2>()
+                ? session->getSubSystem<Core::SceneDriverV2>()
+                : nullptr;
+        auto activeSceneV2 = driverV2 ? driverV2->getActiveScene() : nullptr;
+
+        if (actionSys && activeSceneV2 && activeSceneV2->getSceneState()) {
+            glm::vec2 basePos{0.f};
+            if (auto targetPanel = UI::UIMain::getTargetSceneViewportPanel()) {
+                if (auto cam = targetPanel->getCamera()) {
+                    basePos = cam->getPos();
+                }
+            }
+
+            std::vector<UUID> addedIds;
+            for (const auto &filePath : event.payload->paths) {
+                if (!isSupportedImageFile(filePath)) {
+                    BESS_DEBUG("[MainPageState] Ignored dropped file with "
+                               "unsupported type: {}",
+                               filePath);
+                    continue;
+                }
+                auto decoded = decodeImageFile(filePath);
+                if (!decoded.has_value()) {
+                    continue;
+                }
+                const float offset = static_cast<float>(addedIds.size()) * 24.f;
+                const auto fileName =
+                    std::filesystem::path(filePath).filename().string();
+                const auto res = actionSys->executeAction(
+                    "scene.add_image",
+                    Core::ActionSystem::ActionExecCtx::forScene(
+                        session,
+                        activeSceneV2->getSceneState().get(),
+                        activeSceneV2->getSceneId()),
+                    Core::ActionSystem::Actions::AddImagePayload{
+                        .pos = {basePos.x + offset, basePos.y + offset, 0.f},
+                        .name = fileName.empty() ? "Image" : fileName,
+                        .width = decoded->width,
+                        .height = decoded->height,
+                        .rgba8 = std::move(decoded->rgba8),
+                        .maintainAspectRatio = true,
+                    });
+                const UUID imgId = res.valueOr(UUID::null);
+                if (res && imgId != UUID::null) {
+                    addedIds.push_back(imgId);
+                }
+            }
+
+            if (!addedIds.empty()) {
+                actionSys->executeAction(
+                    "scene.select_entities",
+                    Core::ActionSystem::ActionExecCtx::forScene(
+                        session,
+                        activeSceneV2->getSceneState().get(),
+                        activeSceneV2->getSceneId()),
+                    Core::ActionSystem::Actions::SelectEntitiesPayload{
+                        .entityIds = std::move(addedIds),
+                        .clearExisting = true,
+                        .toggle = false,
+                    });
+            }
             return;
         }
 

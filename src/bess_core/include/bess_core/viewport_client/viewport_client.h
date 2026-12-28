@@ -121,13 +121,25 @@ namespace Bess::Core {
             TxnChange txnChange = {};
         };
 
+        struct ImageResizeInteraction {
+            bool moved = false;
+            entt::entity imgEnt = entt::null;
+            UUID imgId = UUID::null;
+            uint32_t handleTag = 0;
+            glm::vec2 anchorCorner{0.f};
+            glm::vec2 startScale{100.f};
+            TxnContext txnCtx = {};
+            TxnChange txnChange = {};
+        };
+
         using ActiveInteraction = std::variant<IdleInteraction,
                                                EntityDragInteraction,
                                                SelBoxInteraction,
                                                ConnectWireInteraction,
                                                ProbeAttachInteraction,
                                                WireSegDragInteraction,
-                                               JointSlideInteraction>;
+                                               JointSlideInteraction,
+                                               ImageResizeInteraction>;
 
         ActiveInteraction m_interaction = IdleInteraction{};
 

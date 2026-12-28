@@ -229,6 +229,32 @@ namespace Bess::Pages {
                 ctx.projCtx = {.projSession =
                                    appCtx.getSubSystem<ProjectSession>()};
                 actionSubSystem->executeAction(triggerHash, ctx);
+            } else {
+                // Allow scene keyboard shortcuts (e.g. Ctrl+G, Ctrl+M, Del)
+                // when focus is in panels like Project Explorer; ViewportClient
+                // handles them when the viewport itself is focused.
+                const auto activePanel =
+                    UI::UIMain::getActiveSceneViewportPanel();
+                const auto &frameInp = inpSystem->getFrameInpState();
+                if ((!activePanel || !activePanel->isFocused()) &&
+                    frameInp.hasKeyEvent && !frameInp.hasMouseBtnEvent) {
+                    trigger.scope = Core::ActionSystem::ActionScope::scene;
+                    const uint64_t sceneHash = trigger.toUint64();
+                    if (actionSubSystem->hasAction(sceneHash)) {
+                        if (auto sess = appCtx.getSubSystem<ProjectSession>()) {
+                            if (auto activeV2 =
+                                    sess->scenesV2().getActiveScene();
+                                activeV2 && activeV2->getSceneState()) {
+                                actionSubSystem->executeAction(
+                                    sceneHash,
+                                    Core::ActionSystem::ActionExecCtx::forScene(
+                                        sess,
+                                        activeV2->getSceneState().get(),
+                                        activeV2->getSceneId()));
+                            }
+                        }
+                    }
+                }
             }
         }
 

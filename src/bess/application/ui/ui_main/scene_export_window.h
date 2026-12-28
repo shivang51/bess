@@ -7,8 +7,8 @@
 #include <filesystem>
 #include <memory>
 
-namespace Bess::Canvas {
-    class Scene;
+namespace Bess::Core::Canvas {
+    class ISceneBase;
 }
 
 namespace Bess::UI {
@@ -41,18 +41,19 @@ namespace Bess::UI {
 
       private:
         void refreshSelectedScene();
-        std::shared_ptr<Canvas::Scene> getSelectedScene() const;
-        std::string
-        getSceneLabel(const std::shared_ptr<Canvas::Scene> &scene) const;
+        std::shared_ptr<Core::Canvas::ISceneBase> getSelectedScene() const;
+        std::string getSceneLabel(
+            const std::shared_ptr<Core::Canvas::ISceneBase> &scene) const;
 
-        static SceneBounds
-        computeSceneBounds(const std::shared_ptr<Canvas::Scene> &scene);
-        static SceneExportInfo
-        getSceneExportInfo(const std::shared_ptr<Canvas::Scene> &scene,
-                           const SceneBounds &bounds,
-                           float zoom);
-        static void exportScene(const std::shared_ptr<Canvas::Scene> &scene,
-                                const SceneExportInfo &info);
+        static SceneBounds computeSceneBounds(
+            const std::shared_ptr<Core::Canvas::ISceneBase> &scene);
+        static SceneExportInfo getSceneExportInfo(
+            const std::shared_ptr<Core::Canvas::ISceneBase> &scene,
+            const SceneBounds &bounds,
+            float zoom);
+        static void exportScene(
+            const std::shared_ptr<Core::Canvas::ISceneBase> &scene,
+            const SceneExportInfo &info);
 
       private:
         std::string fileName = "bess_scene_export";

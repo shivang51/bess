@@ -3230,4 +3230,14 @@ namespace Bess::Wgpu {
         return m_impl->surfaceFormat;
     }
 
+    std::shared_ptr<Core::Renderer::ITexture>
+    WgpuRenderer2D::createTextureFromPixels(const uint8_t *rgbaPixels,
+                                            uint32_t width,
+                                            uint32_t height) {
+        if (!rgbaPixels || width == 0u || height == 0u) {
+            return nullptr;
+        }
+        return WgpuTexture::fromPixels(rgbaPixels, width, height);
+    }
+
 } // namespace Bess::Wgpu

@@ -318,6 +318,34 @@ namespace Bess::Core::ActionSystem {
             Canvas::ModulesV2::teardownModulesForDeletion(
                 *sess, ctx.sceneCtx.sceneId, toDelete, txnCtx);
 
+            // Prune deleted member UUIDs from surviving groups inside the same
+            // transaction so Undo restores group membership cleanly.
+            reg.view<Canvas::ECS::Comps::Id, Canvas::ECS::Comps::GroupNode>()
+                .each([&](entt::entity,
+                          const Canvas::ECS::Comps::Id &gId,
+                          Canvas::ECS::Comps::GroupNode &group) {
+                    if (toDelete.contains(gId.id) || group.memberIds.empty()) {
+                        return;
+                    }
+                    bool removedAny = false;
+                    for (const UUID &delId : toDelete) {
+                        if (group.memberIds.contains(delId)) {
+                            removedAny = true;
+                            break;
+                        }
+                    }
+                    if (!removedAny) {
+                        return;
+                    }
+                    auto ch = txnCtx.initChange<Canvas::ECS::Comps::GroupNode>(
+                        gId.id, ChangeType::update);
+                    for (const UUID &delId : toDelete) {
+                        group.memberIds.erase(delId);
+                    }
+                    ch.valPtr = &group;
+                    txnCtx.submitChange(ch);
+                });
+
             Canvas::ConnectionsV2::detachAndDestroyEntities(
                 sceneState, reg, toDelete, &txnCtx, &affectedParentNodes);
 
@@ -1719,7 +1747,7 @@ namespace Bess::Core::ActionSystem {
                 {
                     ActionTrigger::newTrigger()
                         .withMetaKey(MetaKey::ctrl)
-                        .withKey(KeyCode::g)
+                        .withKey(KeyCode::m)
                         .withScope(ActionScope::scene),
                 },
             .canExecuteCB = hasCopyableSelection,
@@ -1871,6 +1899,985 @@ namespace Bess::Core::ActionSystem {
                 },
         };
         registerAction(std::move(openSceneAction));
+
+        ActionDesc selectNetAction{
+            .name = "scene.select_net",
+            .description = "Selects all nodes, wires, and joints connected to "
+                           "the current selection",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    if (!ctx.sceneCtx.state || !ctx.resolveSession()) {
+                        return false;
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    auto selView = reg.view<Canvas::ECS::Comps::Selected>();
+                    for (const auto ent : selView) {
+                        if (reg.any_of<Canvas::ECS::Comps::SimEngineHandle,
+                                       Canvas::ECS::Comps::Connection,
+                                       Canvas::ECS::Comps::ConnectionJoint>(
+                                ent)) {
+                            return true;
+                        }
+                    }
+                    return false;
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    if (!ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context for scene.select_net");
+                    }
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+
+                    // Build sim-node adjacency across active scene wires so
+                    // Select Net works for both digital and math circuits even
+                    // when simulation is stopped.
+                    HashMap<UUID, std::vector<UUID>> nodeNeighbors;
+                    HashMap<UUID, std::vector<UUID>> nodeWires;
+
+                    auto ownerNodeOfPort = [&](const UUID &portId) -> UUID {
+                        const entt::entity pEnt = sceneState.findEntity(portId);
+                        if (pEnt == entt::null || !reg.valid(pEnt)) {
+                            return UUID::null;
+                        }
+                        if (const auto *par =
+                                reg.try_get<Canvas::ECS::Comps::Parent>(pEnt)) {
+                            return par->parentId;
+                        }
+                        return UUID::null;
+                    };
+
+                    reg.view<Canvas::ECS::Comps::Id,
+                             Canvas::ECS::Comps::Connection>()
+                        .each([&](entt::entity,
+                                  const Canvas::ECS::Comps::Id &cId,
+                                  const Canvas::ECS::Comps::Connection &conn) {
+                            const UUID srcPortId =
+                                conn.sourcePortId != UUID::null
+                                    ? conn.sourcePortId
+                                    : conn.startPortId;
+                            const UUID a = ownerNodeOfPort(srcPortId);
+                            const UUID b = ownerNodeOfPort(conn.endPortId);
+                            if (a != UUID::null) {
+                                nodeWires[a].push_back(cId.id);
+                            }
+                            if (b != UUID::null && b != a) {
+                                nodeWires[b].push_back(cId.id);
+                            }
+                            if (a != UUID::null && b != UUID::null && a != b) {
+                                nodeNeighbors[a].push_back(b);
+                                nodeNeighbors[b].push_back(a);
+                            }
+                        });
+
+                    OrderedSet<UUID> visitedNodes;
+                    std::vector<UUID> frontier;
+
+                    auto enqueueNode = [&](const UUID &nodeId) {
+                        if (nodeId != UUID::null &&
+                            !visitedNodes.contains(nodeId)) {
+                            visitedNodes.insert(nodeId);
+                            frontier.push_back(nodeId);
+                        }
+                    };
+
+                    reg.view<Canvas::ECS::Comps::Selected,
+                             Canvas::ECS::Comps::Id>()
+                        .each([&](entt::entity ent,
+                                  const Canvas::ECS::Comps::Selected &,
+                                  const Canvas::ECS::Comps::Id &id) {
+                            if (reg.all_of<Canvas::ECS::Comps::SimEngineHandle>(
+                                    ent)) {
+                                enqueueNode(id.id);
+                            } else if (const auto *conn = reg.try_get<
+                                           Canvas::ECS::Comps::Connection>(
+                                           ent)) {
+                                const UUID srcPortId =
+                                    conn->sourcePortId != UUID::null
+                                        ? conn->sourcePortId
+                                        : conn->startPortId;
+                                enqueueNode(ownerNodeOfPort(srcPortId));
+                                enqueueNode(ownerNodeOfPort(conn->endPortId));
+                            } else if (const auto *joint = reg.try_get<
+                                           Canvas::ECS::Comps::ConnectionJoint>(
+                                           ent)) {
+                                enqueueNode(
+                                    ownerNodeOfPort(joint->sourcePortId));
+                            }
+                        });
+
+                    // Also merge SimEngine net members when available.
+                    HashMap<UUID, UUID> simToEnt;
+                    reg.view<Canvas::ECS::Comps::Id,
+                             Canvas::ECS::Comps::SimEngineHandle>()
+                        .each([&](entt::entity,
+                                  const Canvas::ECS::Comps::Id &id,
+                                  const Canvas::ECS::Comps::SimEngineHandle &h) {
+                            if (h.simId != UUID::null) {
+                                simToEnt[h.simId] = id.id;
+                            }
+                        });
+
+                    const auto &nets = sess->sim().getNetsMap();
+                    for (size_t head = 0; head < frontier.size(); ++head) {
+                        const UUID cur = frontier[head];
+                        if (const auto it = nodeNeighbors.find(cur);
+                            it != nodeNeighbors.end()) {
+                            for (const UUID &nbr : it->second) {
+                                enqueueNode(nbr);
+                            }
+                        }
+                        const entt::entity curEnt = sceneState.findEntity(cur);
+                        if (curEnt != entt::null && reg.valid(curEnt)) {
+                            if (const auto *h = reg.try_get<
+                                    Canvas::ECS::Comps::SimEngineHandle>(
+                                    curEnt);
+                                h && h->simId != UUID::null) {
+                                for (const auto &[netId, net] : nets) {
+                                    (void)netId;
+                                    const auto &comps = net.getComponents();
+                                    if (std::ranges::find(comps, h->simId) ==
+                                        comps.end()) {
+                                        continue;
+                                    }
+                                    for (const UUID &peerSim : comps) {
+                                        if (const auto pIt =
+                                                simToEnt.find(peerSim);
+                                            pIt != simToEnt.end()) {
+                                            enqueueNode(pIt->second);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    OrderedSet<UUID> toSelect = visitedNodes;
+                    for (const UUID &nodeId : visitedNodes) {
+                        if (const auto wIt = nodeWires.find(nodeId);
+                            wIt != nodeWires.end()) {
+                            for (const UUID &wireId : wIt->second) {
+                                toSelect.insert(wireId);
+                                const entt::entity wEnt =
+                                    sceneState.findEntity(wireId);
+                                if (wEnt != entt::null && reg.valid(wEnt)) {
+                                    if (const auto *conn = reg.try_get<
+                                            Canvas::ECS::Comps::Connection>(
+                                            wEnt)) {
+                                        for (const UUID &jId : conn->joints) {
+                                            toSelect.insert(jId);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    for (const UUID &selId : toSelect) {
+                        const entt::entity ent = sceneState.findEntity(selId);
+                        if (ent != entt::null && reg.valid(ent)) {
+                            reg.emplace_or_replace<
+                                Canvas::ECS::Comps::Selected>(ent);
+                        }
+                    }
+                    return ActionResult::success(toSelect.size());
+                },
+        };
+        registerAction(std::move(selectNetAction));
+
+        ActionDesc addTextAction{
+            .name = "scene.add_text",
+            .description = "Adds a text annotation to the active scene",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    return ctx.sceneCtx.state != nullptr &&
+                           ctx.resolveSession() != nullptr;
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    if (!ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context for scene.add_text");
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+
+                    Actions::AddTextPayload payload;
+                    if (const auto *in =
+                            ctx.getPayload<Actions::AddTextPayload>()) {
+                        payload = *in;
+                    }
+                    if (payload.text.empty()) {
+                        payload.text = "New Text";
+                    }
+                    payload.fontSize = std::clamp(payload.fontSize, 6.f, 96.f);
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+                    auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                    auto &txnCtx = txnScope.ctx();
+
+                    const entt::entity ent = reg.create();
+                    auto &idComp = reg.emplace<Canvas::ECS::Comps::Id>(ent);
+                    const UUID entId = idComp.id;
+                    auto &lblComp = reg.emplace<Canvas::ECS::Comps::Label>(
+                        ent, payload.text);
+                    auto &dragComp =
+                        reg.emplace<Canvas::ECS::Comps::Dragable>(ent);
+                    auto &tfComp = reg.emplace<Canvas::ECS::Comps::Transform>(
+                        ent,
+                        glm::vec2(84.f, payload.fontSize + 10.f),
+                        glm::vec3(payload.pos.x, payload.pos.y, 0.05f),
+                        0.f);
+                    auto &txtComp = reg.emplace<Canvas::ECS::Comps::TextNode>(
+                        ent,
+                        Canvas::ECS::Comps::TextNode{
+                            .text = payload.text,
+                            .fontSize = payload.fontSize,
+                            .color = glm::vec4(1.f),
+                            .useThemeColor = true,
+                        });
+
+                    auto recordCreate = [&]<typename TComp>(TComp &comp) {
+                        auto ch = txnCtx.initChange<TComp>(entId,
+                                                           ChangeType::create);
+                        ch.valPtr = &comp;
+                        txnCtx.submitChange(ch);
+                    };
+                    recordCreate(idComp);
+                    recordCreate(lblComp);
+                    recordCreate(dragComp);
+                    recordCreate(tfComp);
+                    recordCreate(txtComp);
+
+                    txnScope.commit();
+                    reg.clear<Canvas::ECS::Comps::Selected>();
+                    reg.emplace_or_replace<Canvas::ECS::Comps::Selected>(ent);
+                    return ActionResult::success(entId);
+                },
+        };
+        registerAction(std::move(addTextAction));
+
+        ActionDesc setTextStyleAction{
+            .name = "scene.set_text_style",
+            .description = "Updates text content, size, or color of a TextNode",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    const auto *data =
+                        ctx.getPayload<Actions::SetTextStylePayload>();
+                    if (!data || !ctx.sceneCtx.state || !ctx.resolveSession() ||
+                        data->entityId == UUID::null) {
+                        return false;
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    const entt::entity ent =
+                        ctx.sceneCtx.state->findEntity(data->entityId);
+                    return ent != entt::null && reg.valid(ent) &&
+                           reg.all_of<Canvas::ECS::Comps::TextNode>(ent);
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    const auto *data =
+                        ctx.getPayload<Actions::SetTextStylePayload>();
+                    auto sess = ctx.resolveSession();
+                    if (!data || !ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for "
+                            "scene.set_text_style");
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+                    const entt::entity ent =
+                        sceneState.findEntity(data->entityId);
+                    if (ent == entt::null || !reg.valid(ent) ||
+                        !reg.all_of<Canvas::ECS::Comps::TextNode>(ent)) {
+                        return ActionResult::failure("Text entity not found");
+                    }
+
+                    auto &txt = reg.get<Canvas::ECS::Comps::TextNode>(ent);
+                    auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                    auto &txnCtx = txnScope.ctx();
+
+                    auto ch = txnCtx.initChange<Canvas::ECS::Comps::TextNode>(
+                        data->entityId, ChangeType::update);
+                    if (data->text.has_value()) {
+                        txt.text = *data->text;
+                    }
+                    if (data->fontSize.has_value()) {
+                        txt.fontSize = std::clamp(*data->fontSize, 6.f, 96.f);
+                    }
+                    if (data->useThemeColor.has_value()) {
+                        txt.useThemeColor = *data->useThemeColor;
+                    }
+                    if (data->color.has_value()) {
+                        txt.color = *data->color;
+                    }
+                    ch.valPtr = &txt;
+                    txnCtx.submitChange(ch);
+
+                    if (data->text.has_value()) {
+                        if (auto *lbl =
+                                reg.try_get<Canvas::ECS::Comps::Label>(ent)) {
+                            auto lch =
+                                txnCtx.initChange<Canvas::ECS::Comps::Label>(
+                                    data->entityId, ChangeType::update);
+                            lbl->text = txt.text.empty() ? "Text" : txt.text;
+                            lch.valPtr = lbl;
+                            txnCtx.submitChange(lch);
+                        }
+                    }
+
+                    txnScope.commit();
+                    return ActionResult::success(data->entityId);
+                },
+        };
+        registerAction(std::move(setTextStyleAction));
+
+        ActionDesc addGroupAction{
+            .name = "scene.add_group",
+            .description = "Adds a visual group frame around selection or at a "
+                           "position",
+            .scope = ActionScope::scene,
+            .defaultTriggers =
+                {
+                    ActionTrigger::newTrigger()
+                        .withMetaKey(MetaKey::ctrl)
+                        .withKey(KeyCode::g)
+                        .withScope(ActionScope::scene),
+                },
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    if (!ctx.sceneCtx.state || !ctx.resolveSession()) {
+                        return false;
+                    }
+                    // Explicit payloads may create empty groups; keyboard
+                    // triggers require at least one groupable selected item.
+                    if (ctx.getPayload<Actions::AddGroupPayload>() != nullptr) {
+                        return true;
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    auto selView = reg.view<Canvas::ECS::Comps::Selected>();
+                    for (const auto ent : selView) {
+                        if (!reg.any_of<Canvas::ECS::Comps::Port,
+                                        Canvas::ECS::Comps::Parent,
+                                        Canvas::ECS::Comps::Connection,
+                                        Canvas::ECS::Comps::ConnectionJoint,
+                                        Canvas::ECS::Comps::GroupNode>(ent)) {
+                            return true;
+                        }
+                    }
+                    return false;
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    if (!ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context for scene.add_group");
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+
+                    Actions::AddGroupPayload payload;
+                    if (const auto *in =
+                            ctx.getPayload<Actions::AddGroupPayload>()) {
+                        payload = *in;
+                    }
+                    if (payload.name.empty()) {
+                        payload.name = "Group";
+                    }
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+
+                    OrderedSet<UUID> members;
+                    auto tryAddMember = [&](const UUID &mId) {
+                        const entt::entity mEnt = sceneState.findEntity(mId);
+                        if (mEnt == entt::null || !reg.valid(mEnt)) {
+                            return;
+                        }
+                        if (reg.any_of<Canvas::ECS::Comps::Port,
+                                       Canvas::ECS::Comps::Parent,
+                                       Canvas::ECS::Comps::Connection,
+                                       Canvas::ECS::Comps::ConnectionJoint,
+                                       Canvas::ECS::Comps::GroupNode>(mEnt)) {
+                            return;
+                        }
+                        members.insert(mId);
+                    };
+
+                    for (const UUID &mId : payload.memberIds) {
+                        tryAddMember(mId);
+                    }
+                    if (members.empty() && payload.wrapSelectionIfEmpty) {
+                        reg.view<Canvas::ECS::Comps::Selected,
+                                 Canvas::ECS::Comps::Id>()
+                            .each([&](entt::entity,
+                                      const Canvas::ECS::Comps::Selected &,
+                                      const Canvas::ECS::Comps::Id &id) {
+                                tryAddMember(id.id);
+                            });
+                    }
+
+                    glm::vec2 framePos{payload.pos.x, payload.pos.y};
+                    glm::vec2 frameScale{240.f, 160.f};
+                    constexpr float kDefaultPad = 18.f;
+                    constexpr float kHeaderExtra = 22.f;
+
+                    if (!members.empty()) {
+                        glm::vec2 minP{std::numeric_limits<float>::max()};
+                        glm::vec2 maxP{std::numeric_limits<float>::lowest()};
+                        bool anyBounds = false;
+                        for (const UUID &mId : members) {
+                            const entt::entity mEnt = sceneState.findEntity(mId);
+                            if (const auto *tf =
+                                    reg.try_get<Canvas::ECS::Comps::Transform>(
+                                        mEnt)) {
+                                const glm::vec2 half = tf->scale * 0.5f;
+                                minP.x = std::min(minP.x, tf->position.x - half.x);
+                                minP.y = std::min(minP.y, tf->position.y - half.y);
+                                maxP.x = std::max(maxP.x, tf->position.x + half.x);
+                                maxP.y = std::max(maxP.y, tf->position.y + half.y);
+                                anyBounds = true;
+                            }
+                        }
+                        if (anyBounds) {
+                            minP.x -= kDefaultPad;
+                            minP.y -= (kDefaultPad + kHeaderExtra);
+                            maxP.x += kDefaultPad;
+                            maxP.y += kDefaultPad;
+                            framePos = (minP + maxP) * 0.5f;
+                            frameScale = maxP - minP;
+                        }
+                    }
+
+                    auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                    auto &txnCtx = txnScope.ctx();
+
+                    // Keep single-folder membership by removing newly grouped
+                    // members from any existing group inside the same undo step.
+                    if (!members.empty()) {
+                        reg.view<Canvas::ECS::Comps::Id,
+                                 Canvas::ECS::Comps::GroupNode>()
+                            .each([&](entt::entity,
+                                      const Canvas::ECS::Comps::Id &gId,
+                                      Canvas::ECS::Comps::GroupNode &existing) {
+                                bool changedExisting = false;
+                                for (const UUID &mId : members) {
+                                    if (existing.memberIds.contains(mId)) {
+                                        changedExisting = true;
+                                        break;
+                                    }
+                                }
+                                if (!changedExisting) {
+                                    return;
+                                }
+                                auto ch = txnCtx.initChange<
+                                    Canvas::ECS::Comps::GroupNode>(
+                                    gId.id, ChangeType::update);
+                                for (const UUID &mId : members) {
+                                    existing.memberIds.erase(mId);
+                                }
+                                ch.valPtr = &existing;
+                                txnCtx.submitChange(ch);
+                            });
+                    }
+
+                    const entt::entity ent = reg.create();
+                    auto &idComp = reg.emplace<Canvas::ECS::Comps::Id>(ent);
+                    const UUID entId = idComp.id;
+                    auto &lblComp = reg.emplace<Canvas::ECS::Comps::Label>(
+                        ent, payload.name);
+                    auto &dragComp =
+                        reg.emplace<Canvas::ECS::Comps::Dragable>(ent);
+                    auto &tfComp = reg.emplace<Canvas::ECS::Comps::Transform>(
+                        ent,
+                        frameScale,
+                        glm::vec3(framePos.x, framePos.y, -0.70f),
+                        0.f);
+                    auto &groupComp = reg.emplace<Canvas::ECS::Comps::GroupNode>(
+                        ent,
+                        Canvas::ECS::Comps::GroupNode{
+                            .padding = kDefaultPad,
+                            .memberIds = std::move(members),
+                        });
+
+                    auto recordCreate = [&]<typename TComp>(TComp &comp) {
+                        auto ch = txnCtx.initChange<TComp>(entId,
+                                                           ChangeType::create);
+                        ch.valPtr = &comp;
+                        txnCtx.submitChange(ch);
+                    };
+                    recordCreate(idComp);
+                    recordCreate(lblComp);
+                    recordCreate(dragComp);
+                    recordCreate(tfComp);
+                    recordCreate(groupComp);
+
+                    txnScope.commit();
+                    reg.clear<Canvas::ECS::Comps::Selected>();
+                    reg.emplace_or_replace<Canvas::ECS::Comps::Selected>(ent);
+                    return ActionResult::success(entId);
+                },
+        };
+        registerAction(std::move(addGroupAction));
+
+        ActionDesc setGroupStyleAction{
+            .name = "scene.set_group_style",
+            .description = "Updates visual style or membership of a GroupNode",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    const auto *data =
+                        ctx.getPayload<Actions::SetGroupStylePayload>();
+                    if (!data || !ctx.sceneCtx.state || !ctx.resolveSession() ||
+                        data->entityId == UUID::null) {
+                        return false;
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    const entt::entity ent =
+                        ctx.sceneCtx.state->findEntity(data->entityId);
+                    return ent != entt::null && reg.valid(ent) &&
+                           reg.all_of<Canvas::ECS::Comps::GroupNode>(ent);
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    const auto *data =
+                        ctx.getPayload<Actions::SetGroupStylePayload>();
+                    auto sess = ctx.resolveSession();
+                    if (!data || !ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for "
+                            "scene.set_group_style");
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+                    const entt::entity ent =
+                        sceneState.findEntity(data->entityId);
+                    if (ent == entt::null || !reg.valid(ent) ||
+                        !reg.all_of<Canvas::ECS::Comps::GroupNode>(ent)) {
+                        return ActionResult::failure("Group entity not found");
+                    }
+
+                    auto &group = reg.get<Canvas::ECS::Comps::GroupNode>(ent);
+                    auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                    auto &txnCtx = txnScope.ctx();
+
+                    auto ch = txnCtx.initChange<Canvas::ECS::Comps::GroupNode>(
+                        data->entityId, ChangeType::update);
+                    if (data->color.has_value()) {
+                        group.color = *data->color;
+                    }
+                    if (data->borderColor.has_value()) {
+                        group.borderColor = *data->borderColor;
+                    }
+                    if (data->padding.has_value()) {
+                        group.padding = std::clamp(*data->padding, 4.f, 80.f);
+                    }
+                    if (data->clearMembers) {
+                        group.memberIds.clear();
+                    }
+                    if (data->removeMembers.has_value()) {
+                        for (const UUID &mId : *data->removeMembers) {
+                            group.memberIds.erase(mId);
+                        }
+                    }
+                    std::vector<UUID> addedIds;
+                    if (data->addMembers.has_value()) {
+                        for (const UUID &mId : *data->addMembers) {
+                            if (mId == data->entityId) {
+                                continue;
+                            }
+                            const entt::entity mEnt = sceneState.findEntity(mId);
+                            if (mEnt != entt::null && reg.valid(mEnt) &&
+                                !reg.any_of<Canvas::ECS::Comps::Port,
+                                            Canvas::ECS::Comps::Parent,
+                                            Canvas::ECS::Comps::Connection,
+                                            Canvas::ECS::Comps::ConnectionJoint,
+                                            Canvas::ECS::Comps::GroupNode>(
+                                    mEnt)) {
+                                group.memberIds.insert(mId);
+                                addedIds.push_back(mId);
+                            }
+                        }
+                    }
+                    ch.valPtr = &group;
+                    txnCtx.submitChange(ch);
+
+                    // Remove moved members from any other group atomically.
+                    if (!addedIds.empty()) {
+                        reg.view<Canvas::ECS::Comps::Id,
+                                 Canvas::ECS::Comps::GroupNode>()
+                            .each([&](entt::entity,
+                                      const Canvas::ECS::Comps::Id &otherId,
+                                      Canvas::ECS::Comps::GroupNode &otherGrp) {
+                                if (otherId.id == data->entityId ||
+                                    otherGrp.memberIds.empty()) {
+                                    return;
+                                }
+                                bool changedOther = false;
+                                for (const UUID &mId : addedIds) {
+                                    if (otherGrp.memberIds.contains(mId)) {
+                                        changedOther = true;
+                                        break;
+                                    }
+                                }
+                                if (!changedOther) {
+                                    return;
+                                }
+                                auto otherCh = txnCtx.initChange<
+                                    Canvas::ECS::Comps::GroupNode>(
+                                    otherId.id, ChangeType::update);
+                                for (const UUID &mId : addedIds) {
+                                    otherGrp.memberIds.erase(mId);
+                                }
+                                otherCh.valPtr = &otherGrp;
+                                txnCtx.submitChange(otherCh);
+                            });
+                    }
+                    txnScope.commit();
+                    return ActionResult::success(data->entityId);
+                },
+        };
+        registerAction(std::move(setGroupStyleAction));
+
+        auto computeInitialImageScale = [](uint32_t w, uint32_t h) -> glm::vec2 {
+            if (w == 0u || h == 0u) {
+                return {120.f, 120.f};
+            }
+            constexpr float kMaxSide = 360.f;
+            glm::vec2 scale{static_cast<float>(w), static_cast<float>(h)};
+            const float largest = std::max(scale.x, scale.y);
+            if (largest > kMaxSide) {
+                scale *= kMaxSide / largest;
+            }
+            scale.x = std::max(16.f, scale.x);
+            scale.y = std::max(16.f, scale.y);
+            return scale;
+        };
+
+        ActionDesc addImageAction{
+            .name = "scene.add_image",
+            .description = "Adds an image entity to the active scene",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    return ctx.sceneCtx.state != nullptr &&
+                           ctx.resolveSession() != nullptr;
+                },
+            .executeCB =
+                [computeInitialImageScale](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    if (!ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context for scene.add_image");
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+
+                    Actions::AddImagePayload payload;
+                    if (const auto *in =
+                            ctx.getPayload<Actions::AddImagePayload>()) {
+                        payload = *in;
+                    }
+                    if (payload.name.empty()) {
+                        payload.name = "Image";
+                    }
+
+                    const bool validDims =
+                        payload.width > 0u && payload.height > 0u &&
+                        static_cast<size_t>(payload.width) <=
+                            (std::numeric_limits<size_t>::max() / 4u) /
+                                static_cast<size_t>(payload.height);
+                    const size_t expectedBytes =
+                        validDims ? static_cast<size_t>(payload.width) *
+                                        static_cast<size_t>(payload.height) * 4u
+                                  : 0u;
+                    const bool validPixels =
+                        validDims && payload.rgba8.size() >= expectedBytes;
+                    if (!validPixels) {
+                        payload.width = 0u;
+                        payload.height = 0u;
+                        payload.rgba8.clear();
+                    }
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+                    auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                    auto &txnCtx = txnScope.ctx();
+
+                    const entt::entity ent = reg.create();
+                    auto &idComp = reg.emplace<Canvas::ECS::Comps::Id>(ent);
+                    const UUID entId = idComp.id;
+                    auto &lblComp = reg.emplace<Canvas::ECS::Comps::Label>(
+                        ent, payload.name);
+                    auto &dragComp =
+                        reg.emplace<Canvas::ECS::Comps::Dragable>(ent);
+                    auto &tfComp = reg.emplace<Canvas::ECS::Comps::Transform>(
+                        ent,
+                        computeInitialImageScale(payload.width, payload.height),
+                        glm::vec3(payload.pos.x, payload.pos.y, -0.55f),
+                        0.f);
+                    auto &imgComp = reg.emplace<Canvas::ECS::Comps::ImageNode>(
+                        ent,
+                        Canvas::ECS::Comps::ImageNode{
+                            .width = payload.width,
+                            .height = payload.height,
+                            .maintainAspectRatio = payload.maintainAspectRatio,
+                        });
+                    auto &pxComp = reg.emplace<Canvas::ECS::Comps::ImagePixels>(
+                        ent,
+                        Canvas::ECS::Comps::ImagePixels{
+                            .rgba8 = std::move(payload.rgba8),
+                        });
+
+                    auto recordCreate = [&]<typename TComp>(TComp &comp) {
+                        auto ch = txnCtx.initChange<TComp>(entId,
+                                                           ChangeType::create);
+                        ch.valPtr = &comp;
+                        txnCtx.submitChange(ch);
+                    };
+                    recordCreate(idComp);
+                    recordCreate(lblComp);
+                    recordCreate(dragComp);
+                    recordCreate(tfComp);
+                    recordCreate(imgComp);
+                    recordCreate(pxComp);
+
+                    txnScope.commit();
+                    reg.clear<Canvas::ECS::Comps::Selected>();
+                    reg.emplace_or_replace<Canvas::ECS::Comps::Selected>(ent);
+                    return ActionResult::success(entId);
+                },
+        };
+        registerAction(std::move(addImageAction));
+
+        ActionDesc setImageDataAction{
+            .name = "scene.set_image_data",
+            .description = "Replaces pixel payload and dimensions on an "
+                           "ImageNode",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    const auto *data =
+                        ctx.getPayload<Actions::SetImageDataPayload>();
+                    if (!data || !ctx.sceneCtx.state || !ctx.resolveSession() ||
+                        data->entityId == UUID::null || data->width == 0u ||
+                        data->height == 0u ||
+                        static_cast<size_t>(data->width) >
+                            (std::numeric_limits<size_t>::max() / 4u) /
+                                static_cast<size_t>(data->height)) {
+                        return false;
+                    }
+                    const size_t expected =
+                        static_cast<size_t>(data->width) *
+                        static_cast<size_t>(data->height) * 4u;
+                    if (data->rgba8.size() < expected) {
+                        return false;
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    const entt::entity ent =
+                        ctx.sceneCtx.state->findEntity(data->entityId);
+                    return ent != entt::null && reg.valid(ent) &&
+                           reg.all_of<Canvas::ECS::Comps::ImageNode>(ent);
+                },
+            .executeCB =
+                [computeInitialImageScale](ActionExecCtx ctx) -> ActionResult {
+                    const auto *data =
+                        ctx.getPayload<Actions::SetImageDataPayload>();
+                    auto sess = ctx.resolveSession();
+                    if (!data || !ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for "
+                            "scene.set_image_data");
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+                    const entt::entity ent =
+                        sceneState.findEntity(data->entityId);
+                    if (ent == entt::null || !reg.valid(ent) ||
+                        !reg.all_of<Canvas::ECS::Comps::ImageNode>(ent)) {
+                        return ActionResult::failure("Image entity not found");
+                    }
+
+                    auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                    auto &txnCtx = txnScope.ctx();
+
+                    auto &img = reg.get<Canvas::ECS::Comps::ImageNode>(ent);
+                    auto imgCh =
+                        txnCtx.initChange<Canvas::ECS::Comps::ImageNode>(
+                            data->entityId, ChangeType::update);
+                    img.width = data->width;
+                    img.height = data->height;
+                    imgCh.valPtr = &img;
+                    txnCtx.submitChange(imgCh);
+
+                    if (reg.all_of<Canvas::ECS::Comps::ImagePixels>(ent)) {
+                        auto &px =
+                            reg.get<Canvas::ECS::Comps::ImagePixels>(ent);
+                        auto pxCh =
+                            txnCtx.initChange<Canvas::ECS::Comps::ImagePixels>(
+                                data->entityId, ChangeType::update);
+                        px.rgba8 = data->rgba8;
+                        pxCh.valPtr = &px;
+                        txnCtx.submitChange(pxCh);
+                    } else {
+                        auto &px =
+                            reg.emplace<Canvas::ECS::Comps::ImagePixels>(ent);
+                        px.rgba8 = data->rgba8;
+                        auto pxCh =
+                            txnCtx.initChange<Canvas::ECS::Comps::ImagePixels>(
+                                data->entityId, ChangeType::create);
+                        pxCh.valPtr = &px;
+                        txnCtx.submitChange(pxCh);
+                    }
+
+                    if (auto *tf =
+                            reg.try_get<Canvas::ECS::Comps::Transform>(ent)) {
+                        auto tfCh =
+                            txnCtx.initChange<Canvas::ECS::Comps::Transform>(
+                                data->entityId, ChangeType::update);
+                        tf->scale =
+                            computeInitialImageScale(data->width, data->height);
+                        tfCh.valPtr = tf;
+                        txnCtx.submitChange(tfCh);
+                    }
+
+                    if (data->name.has_value() && !data->name->empty()) {
+                        if (auto *lbl =
+                                reg.try_get<Canvas::ECS::Comps::Label>(ent)) {
+                            auto lch =
+                                txnCtx.initChange<Canvas::ECS::Comps::Label>(
+                                    data->entityId, ChangeType::update);
+                            lbl->text = *data->name;
+                            lch.valPtr = lbl;
+                            txnCtx.submitChange(lch);
+                        }
+                    }
+
+                    txnScope.commit();
+                    return ActionResult::success(data->entityId);
+                },
+        };
+        registerAction(std::move(setImageDataAction));
+
+        ActionDesc setImageStyleAction{
+            .name = "scene.set_image_style",
+            .description = "Updates ImageNode aspect lock or display size",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    const auto *data =
+                        ctx.getPayload<Actions::SetImageStylePayload>();
+                    if (!data || !ctx.sceneCtx.state || !ctx.resolveSession() ||
+                        data->entityId == UUID::null) {
+                        return false;
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    const entt::entity ent =
+                        ctx.sceneCtx.state->findEntity(data->entityId);
+                    return ent != entt::null && reg.valid(ent) &&
+                           reg.all_of<Canvas::ECS::Comps::ImageNode>(ent);
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    const auto *data =
+                        ctx.getPayload<Actions::SetImageStylePayload>();
+                    auto sess = ctx.resolveSession();
+                    if (!data || !ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for "
+                            "scene.set_image_style");
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+                    const entt::entity ent =
+                        sceneState.findEntity(data->entityId);
+                    if (ent == entt::null || !reg.valid(ent) ||
+                        !reg.all_of<Canvas::ECS::Comps::ImageNode>(ent)) {
+                        return ActionResult::failure("Image entity not found");
+                    }
+
+                    auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                    auto &txnCtx = txnScope.ctx();
+
+                    auto &img = reg.get<Canvas::ECS::Comps::ImageNode>(ent);
+                    if (data->maintainAspectRatio.has_value()) {
+                        auto ch =
+                            txnCtx.initChange<Canvas::ECS::Comps::ImageNode>(
+                                data->entityId, ChangeType::update);
+                        img.maintainAspectRatio = *data->maintainAspectRatio;
+                        ch.valPtr = &img;
+                        txnCtx.submitChange(ch);
+                    }
+                    if (data->scale.has_value()) {
+                        if (auto *tf =
+                                reg.try_get<Canvas::ECS::Comps::Transform>(
+                                    ent)) {
+                            auto tfCh = txnCtx.initChange<
+                                Canvas::ECS::Comps::Transform>(
+                                data->entityId, ChangeType::update);
+                            tf->scale.x =
+                                std::clamp(data->scale->x, 16.f, 8192.f);
+                            tf->scale.y =
+                                std::clamp(data->scale->y, 16.f, 8192.f);
+                            tfCh.valPtr = tf;
+                            txnCtx.submitChange(tfCh);
+                        }
+                    }
+
+                    txnScope.commit();
+                    return ActionResult::success(data->entityId);
+                },
+        };
+        registerAction(std::move(setImageStyleAction));
 
         registerAction(Actions::AddCompAction());
     }

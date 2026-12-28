@@ -48,7 +48,11 @@ namespace Bess::Core::Canvas::ECS::Comps {
         registerComponent<ConnectionRouteCache>("core.ConnectionRouteCache",
                                                 false);
         registerComponent<NodePins>("core.NodePins", true);
+        registerComponent<TextNode>("core.TextNode", true);
+        registerComponent<GroupNode>("core.GroupNode", true);
         registerComponent<ImageNode>("core.ImageNode", true);
+        registerComponent<ImagePixels>("core.ImagePixels", true);
+        registerComponent<ImageTextureCache>("core.ImageTextureCache", false);
         registerComponent<SimEngineHandle>("core.SimEngineHandle", true);
         registerComponent<Module>("core.Module", true);
         registerComponent<ModuleBoundary>("core.ModuleBoundary", true);

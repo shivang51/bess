@@ -545,6 +545,9 @@ namespace Bess::UI {
             ImGui::Separator();
             ImGui::Spacing();
 
+            const bool canGroupSel =
+                actionSys && v2State &&
+                actionSys->canExecute("scene.add_group", sceneCtx);
             const bool canCreateMod =
                 actionSys && v2State &&
                 actionSys->canExecute("scene.create_module", sceneCtx);
@@ -553,11 +556,15 @@ namespace Bess::UI {
                 actionSys->canExecute("scene.create_module_from_selection",
                                       sceneCtx);
             if (ImGui::MenuItem(
+                    "Group Selection", "Ctrl+G", false, canGroupSel)) {
+                actionSys->executeAction("scene.add_group", sceneCtx);
+            }
+            if (ImGui::MenuItem(
                     "Create Empty Module", nullptr, false, canCreateMod)) {
                 actionSys->executeAction("scene.create_module", sceneCtx);
             }
             if (ImGui::MenuItem("Convert Selection to Module",
-                                "Ctrl+G",
+                                "Ctrl+M",
                                 false,
                                 canWrapMod)) {
                 actionSys->executeAction("scene.create_module_from_selection",

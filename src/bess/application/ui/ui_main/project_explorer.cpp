@@ -4,6 +4,7 @@
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/scene_driver.h"
 #include "bess_core/scene_v2/slot_ops.h"
+#include "bess_core/settings/viewport_theme.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/helpers.h"
@@ -18,6 +19,7 @@
 
 #include <algorithm>
 #include <format>
+#include <optional>
 
 namespace Bess::UI {
     static constexpr auto windowName = Common::Helpers::concat(
@@ -30,6 +32,8 @@ namespace Bess::UI {
         enum class ExplorerKind : uint8_t {
             simComp,
             probe,
+            textNode,
+            imageNode,
             connection,
         };
 
@@ -40,7 +44,45 @@ namespace Bess::UI {
             std::string displayLabel;
             std::string searchText;
             bool isSelected = false;
+            bool matchesFilter = true;
+            bool isGroupable = true;
         };
+
+        struct GroupRow {
+            UUID id = UUID::null;
+            entt::entity ent = entt::null;
+            std::string baseName;
+            std::string searchText;
+            bool isSelected = false;
+            std::vector<UUID> memberIds;
+        };
+
+        std::vector<UUID> takeDropIds() {
+            std::vector<UUID> ids;
+            if (ImGui::BeginDragDropTarget()) {
+                if (const ImGuiPayload *payload =
+                        ImGui::AcceptDragDropPayload("TREE_NODE_PAYLOAD")) {
+                    if (payload->Data &&
+                        payload->DataSize >=
+                            static_cast<int>(sizeof(uint64_t)) &&
+                        (payload->DataSize %
+                         static_cast<int>(sizeof(uint64_t))) == 0) {
+                        const auto count = static_cast<size_t>(payload->DataSize) /
+                                           sizeof(uint64_t);
+                        const auto *raw =
+                            static_cast<const uint64_t *>(payload->Data);
+                        ids.reserve(count);
+                        for (size_t i = 0; i < count; ++i) {
+                            if (raw[i] != 0) {
+                                ids.emplace_back(raw[i]);
+                            }
+                        }
+                    }
+                }
+                ImGui::EndDragDropTarget();
+            }
+            return ids;
+        }
 
         const char *resolveSimIcon(const entt::registry &reg,
                                    entt::entity ent,
@@ -153,7 +195,10 @@ namespace Bess::UI {
                                    m_filterProbes || m_filterConnections;
         const std::string lowerQuery = Common::Helpers::toLowerCase(m_searchQuery);
 
-        std::vector<ExplorerRow> rows;
+        HashMap<UUID, ExplorerRow> itemRows;
+        std::vector<GroupRow> groupRows;
+        OrderedSet<UUID> groupedMemberIds;
+        std::vector<UUID> selectedGroupableIds;
         size_t totalComponents = 0;
         size_t totalSelected = 0;
 
@@ -170,9 +215,33 @@ namespace Bess::UI {
                 ++totalSelected;
             }
 
-            if (const auto *handle =
-                    reg.try_get<ECS::Comps::SimEngineHandle>(ent)) {
+            if (const auto *groupNode =
+                    reg.try_get<ECS::Comps::GroupNode>(ent)) {
                 ++totalComponents;
+                const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
+                const std::string baseName =
+                    (lbl && !lbl->text.empty()) ? lbl->text : "Group";
+                GroupRow gr{
+                    .id = id,
+                    .ent = ent,
+                    .baseName = baseName,
+                    .searchText = Common::Helpers::toLowerCase(baseName),
+                    .isSelected = isSelected,
+                };
+                for (const UUID &mId : groupNode->memberIds) {
+                    const entt::entity mEnt = sceneState->findEntity(mId);
+                    if (mEnt != entt::null && reg.valid(mEnt)) {
+                        gr.memberIds.push_back(mId);
+                        groupedMemberIds.insert(mId);
+                    }
+                }
+                groupRows.push_back(std::move(gr));
+            } else if (const auto *handle =
+                           reg.try_get<ECS::Comps::SimEngineHandle>(ent)) {
+                ++totalComponents;
+                if (isSelected) {
+                    selectedGroupableIds.push_back(id);
+                }
                 const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
                 const std::string baseName =
                     (lbl && !lbl->text.empty())
@@ -186,44 +255,49 @@ namespace Bess::UI {
                     handle->def && handle->def->getBehaviorType() ==
                                        SimEngine::ComponentBehaviorType::output;
 
-                if (anyTypeFilter) {
-                    const bool matched =
-                        (m_filterInputs && isInput) ||
-                        (m_filterOutputs && isOutput);
-                    if (!matched) {
-                        continue;
-                    }
-                }
-
                 const std::string lowerName =
                     Common::Helpers::toLowerCase(baseName);
-                if (!lowerQuery.empty() && !lowerName.contains(lowerQuery)) {
-                    continue;
+                bool matches = true;
+                if (anyTypeFilter) {
+                    matches =
+                        (m_filterInputs && isInput) ||
+                        (m_filterOutputs && isOutput);
+                }
+                if (matches && !lowerQuery.empty() &&
+                    !lowerName.contains(lowerQuery)) {
+                    matches = false;
                 }
 
-                rows.push_back(ExplorerRow{
-                    .id = id,
-                    .ent = ent,
-                    .kind = ExplorerKind::simComp,
-                    .displayLabel = std::format(
-                        " {}   {}", resolveSimIcon(reg, ent, *handle), baseName),
-                    .searchText = lowerName,
-                    .isSelected = isSelected,
-                });
+                itemRows.emplace(
+                    id,
+                    ExplorerRow{
+                        .id = id,
+                        .ent = ent,
+                        .kind = ExplorerKind::simComp,
+                        .displayLabel = std::format(
+                            " {}   {}",
+                            resolveSimIcon(reg, ent, *handle),
+                            baseName),
+                        .searchText = lowerName,
+                        .isSelected = isSelected,
+                        .matchesFilter = matches,
+                        .isGroupable = true,
+                    });
             } else if (const auto *probe =
                            reg.try_get<ECS::Comps::PortProbe>(ent)) {
                 ++totalComponents;
-                if (anyTypeFilter && !m_filterProbes) {
-                    continue;
+                if (isSelected) {
+                    selectedGroupableIds.push_back(id);
                 }
-
                 const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
                 const std::string baseName =
                     (lbl && !lbl->text.empty()) ? lbl->text : "Probe";
                 const std::string lowerName =
                     Common::Helpers::toLowerCase(baseName);
-                if (!lowerQuery.empty() && !lowerName.contains(lowerQuery)) {
-                    continue;
+                bool matches = !anyTypeFilter || m_filterProbes;
+                if (matches && !lowerQuery.empty() &&
+                    !lowerName.contains(lowerQuery)) {
+                    matches = false;
                 }
 
                 std::string badge = "--";
@@ -240,23 +314,89 @@ namespace Bess::UI {
                     }
                 }
 
-                rows.push_back(ExplorerRow{
-                    .id = id,
-                    .ent = ent,
-                    .kind = ExplorerKind::probe,
-                    .displayLabel = std::format(
-                        " {}   {} [{}]",
-                        Icons::FontAwesomeIcons::FA_CROSSHAIRS,
-                        baseName,
-                        badge),
-                    .searchText = lowerName,
-                    .isSelected = isSelected,
-                });
+                itemRows.emplace(
+                    id,
+                    ExplorerRow{
+                        .id = id,
+                        .ent = ent,
+                        .kind = ExplorerKind::probe,
+                        .displayLabel = std::format(
+                            " {}   {} [{}]",
+                            Icons::FontAwesomeIcons::FA_CROSSHAIRS,
+                            baseName,
+                            badge),
+                        .searchText = lowerName,
+                        .isSelected = isSelected,
+                        .matchesFilter = matches,
+                        .isGroupable = true,
+                    });
+            } else if (const auto *textNode =
+                           reg.try_get<ECS::Comps::TextNode>(ent)) {
+                ++totalComponents;
+                if (isSelected) {
+                    selectedGroupableIds.push_back(id);
+                }
+                const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
+                const std::string baseName =
+                    (lbl && !lbl->text.empty())
+                        ? lbl->text
+                        : (!textNode->text.empty() ? textNode->text : "Text");
+                const std::string lowerName =
+                    Common::Helpers::toLowerCase(baseName);
+                bool matches = !anyTypeFilter;
+                if (matches && !lowerQuery.empty() &&
+                    !lowerName.contains(lowerQuery)) {
+                    matches = false;
+                }
+                itemRows.emplace(
+                    id,
+                    ExplorerRow{
+                        .id = id,
+                        .ent = ent,
+                        .kind = ExplorerKind::textNode,
+                        .displayLabel = std::format(
+                            " {}   {}",
+                            Icons::FontAwesomeIcons::FA_FONT,
+                            baseName),
+                        .searchText = lowerName,
+                        .isSelected = isSelected,
+                        .matchesFilter = matches,
+                        .isGroupable = true,
+                    });
+            } else if (reg.all_of<ECS::Comps::ImageNode>(ent)) {
+                ++totalComponents;
+                if (isSelected) {
+                    selectedGroupableIds.push_back(id);
+                }
+                const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
+                const std::string baseName =
+                    (lbl && !lbl->text.empty()) ? lbl->text : "Image";
+                const std::string lowerName =
+                    Common::Helpers::toLowerCase(baseName);
+                bool matches = !anyTypeFilter;
+                if (matches && !lowerQuery.empty() &&
+                    !lowerName.contains(lowerQuery)) {
+                    matches = false;
+                }
+                itemRows.emplace(
+                    id,
+                    ExplorerRow{
+                        .id = id,
+                        .ent = ent,
+                        .kind = ExplorerKind::imageNode,
+                        .displayLabel = std::format(
+                            " {}   {}",
+                            Icons::FontAwesomeIcons::FA_IMAGE,
+                            baseName),
+                        .searchText = lowerName,
+                        .isSelected = isSelected,
+                        .matchesFilter = matches,
+                        .isGroupable = true,
+                    });
             } else if (reg.all_of<ECS::Comps::Connection>(ent)) {
                 if (!m_filterConnections) {
                     continue;
                 }
-
                 const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
                 const std::string baseName =
                     (lbl && !lbl->text.empty())
@@ -268,36 +408,169 @@ namespace Bess::UI {
                 if (!lowerQuery.empty() && !lowerName.contains(lowerQuery)) {
                     continue;
                 }
-
-                rows.push_back(ExplorerRow{
-                    .id = id,
-                    .ent = ent,
-                    .kind = ExplorerKind::connection,
-                    .displayLabel = std::format(
-                        " {}   {}", Icons::FontAwesomeIcons::FA_LINK, baseName),
-                    .searchText = lowerName,
-                    .isSelected = isSelected,
-                });
+                itemRows.emplace(
+                    id,
+                    ExplorerRow{
+                        .id = id,
+                        .ent = ent,
+                        .kind = ExplorerKind::connection,
+                        .displayLabel = std::format(
+                            " {}   {}",
+                            Icons::FontAwesomeIcons::FA_LINK,
+                            baseName),
+                        .searchText = lowerName,
+                        .isSelected = isSelected,
+                        .matchesFilter = true,
+                        .isGroupable = false,
+                    });
             }
         }
 
-        std::ranges::sort(rows, [](const ExplorerRow &a, const ExplorerRow &b) {
-            if (a.kind != b.kind) {
-                return static_cast<uint8_t>(a.kind) <
-                       static_cast<uint8_t>(b.kind);
-            }
+        auto sortRowPtrs = [](std::vector<const ExplorerRow *> &list) {
+            std::ranges::sort(
+                list, [](const ExplorerRow *a, const ExplorerRow *b) {
+                    if (a->kind != b->kind) {
+                        return static_cast<uint8_t>(a->kind) <
+                               static_cast<uint8_t>(b->kind);
+                    }
+                    if (a->searchText != b->searchText) {
+                        return a->searchText < b->searchText;
+                    }
+                    return static_cast<uint64_t>(a->id) <
+                           static_cast<uint64_t>(b->id);
+                });
+        };
+
+        std::ranges::sort(groupRows, [](const GroupRow &a, const GroupRow &b) {
             if (a.searchText != b.searchText) {
                 return a.searchText < b.searchText;
             }
             return static_cast<uint64_t>(a.id) < static_cast<uint64_t>(b.id);
         });
 
-        m_isMultiSelected = totalSelected > 1;
-        m_lastDisplayedOrder.clear();
-        m_lastDisplayedOrder.reserve(rows.size());
-        for (const auto &row : rows) {
-            m_lastDisplayedOrder.push_back(row.id);
+        std::vector<const ExplorerRow *> ungroupedRows;
+        ungroupedRows.reserve(itemRows.size());
+        for (const auto &[id, row] : itemRows) {
+            if (!groupedMemberIds.contains(id) && row.matchesFilter) {
+                ungroupedRows.push_back(&row);
+            }
         }
+        sortRowPtrs(ungroupedRows);
+
+        m_isMultiSelected = totalSelected > 1;
+        const std::vector<UUID> prevDisplayedOrder = m_lastDisplayedOrder;
+        std::vector<UUID> displayedOrder;
+        displayedOrder.reserve(groupRows.size() + itemRows.size());
+
+        struct PendingGroupDrop {
+            UUID targetGroupId = UUID::null; // null = ungroup to root
+            std::vector<UUID> memberIds;
+        };
+        std::vector<PendingGroupDrop> pendingDrops;
+        std::vector<std::pair<UUID, std::string>> pendingRenames;
+        UUID pendingEnterModule = UUID::null;
+        UUID pendingFocusEntity = UUID::null;
+        std::optional<Actions::SelectEntitiesPayload> pendingSelection;
+
+        auto handleRowSelection = [&](const UUID &rowId, int32_t currentIndex) {
+            if (!actionSys) {
+                return;
+            }
+            const bool ctrl = ImGui::GetIO().KeyCtrl;
+            const bool shift = ImGui::GetIO().KeyShift;
+
+            if (shift && m_lastSelectedIndex >= 0 &&
+                m_lastSelectedIndex <
+                    static_cast<int32_t>(prevDisplayedOrder.size()) &&
+                currentIndex <
+                    static_cast<int32_t>(prevDisplayedOrder.size())) {
+                const int32_t start =
+                    std::min(m_lastSelectedIndex, currentIndex);
+                const int32_t end = std::max(m_lastSelectedIndex, currentIndex);
+                std::vector<UUID> rangeIds;
+                rangeIds.reserve(static_cast<size_t>(end - start + 1));
+                for (int32_t idx = start; idx <= end; ++idx) {
+                    rangeIds.push_back(prevDisplayedOrder[idx]);
+                }
+                pendingSelection = Actions::SelectEntitiesPayload{
+                    .entityIds = std::move(rangeIds),
+                    .clearExisting = !ctrl,
+                    .toggle = false,
+                };
+            } else if (ctrl) {
+                pendingSelection = Actions::SelectEntitiesPayload{
+                    .entityIds = {rowId},
+                    .clearExisting = false,
+                    .toggle = true,
+                };
+                m_lastSelectedIndex = currentIndex;
+            } else {
+                pendingSelection = Actions::SelectEntitiesPayload{
+                    .entityIds = {rowId},
+                    .clearExisting = true,
+                    .toggle = false,
+                };
+                m_lastSelectedIndex = currentIndex;
+            }
+        };
+
+        auto renderLeafRow = [&](const ExplorerRow &row) {
+            displayedOrder.push_back(row.id);
+            const int32_t currentIndex =
+                static_cast<int32_t>(displayedOrder.size() - 1);
+
+            const bool isModule =
+                reg.valid(row.ent) && reg.all_of<ECS::Comps::Module>(row.ent);
+            if (isModule) {
+                const auto &mc = ViewportTheme::colors.moduleColor;
+                ImGui::PushStyleColor(
+                    ImGuiCol_Text, ImVec4(mc.r, mc.g, mc.b, mc.a));
+            }
+
+            bool doubleClicked = false;
+            const bool clicked = drawLeafNode(m_nodesKeyCounter++,
+                                              row.id,
+                                              row.displayLabel.c_str(),
+                                              row.isSelected,
+                                              totalSelected > 1,
+                                              &doubleClicked);
+            if (isModule) {
+                ImGui::PopStyleColor();
+            }
+
+            if (row.isGroupable && ImGui::BeginDragDropSource()) {
+                std::vector<uint64_t> payloadData;
+                if (row.isSelected && !selectedGroupableIds.empty()) {
+                    payloadData.reserve(selectedGroupableIds.size());
+                    for (const UUID &selId : selectedGroupableIds) {
+                        payloadData.push_back(static_cast<uint64_t>(selId));
+                    }
+                } else {
+                    payloadData.push_back(static_cast<uint64_t>(row.id));
+                }
+                ImGui::SetDragDropPayload(
+                    "TREE_NODE_PAYLOAD",
+                    payloadData.data(),
+                    payloadData.size() * sizeof(uint64_t));
+                if (payloadData.size() == 1) {
+                    ImGui::TextUnformatted(row.displayLabel.c_str());
+                } else {
+                    ImGui::Text("Dragging %zu nodes", payloadData.size());
+                }
+                ImGui::EndDragDropSource();
+            }
+
+            if (clicked) {
+                handleRowSelection(row.id, currentIndex);
+            }
+            if (doubleClicked) {
+                if (isModule) {
+                    pendingEnterModule = row.id;
+                } else {
+                    pendingFocusEntity = row.id;
+                }
+            }
+        };
 
         const float footerHeight = ImGui::GetTextLineHeightWithSpacing() +
                                    (style.ItemSpacing.y * 2) +
@@ -307,96 +580,87 @@ namespace Bess::UI {
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2, 2));
 
+            constexpr ImGuiTreeNodeFlags groupTreeFlags =
+                ImGuiTreeNodeFlags_DefaultOpen |
+                ImGuiTreeNodeFlags_DrawLinesFull;
             m_nodesKeyCounter = 0;
-            for (size_t i = 0; i < rows.size(); ++i) {
-                const auto &row = rows[i];
-                bool doubleClicked = false;
-                const bool clicked = drawLeafNode(m_nodesKeyCounter++,
-                                                  row.id,
-                                                  row.displayLabel.c_str(),
-                                                  row.isSelected,
-                                                  totalSelected > 1,
-                                                  &doubleClicked);
 
-                if (clicked && actionSys) {
-                    const int32_t currentIndex = static_cast<int32_t>(i);
-                    const bool ctrl = ImGui::GetIO().KeyCtrl;
-                    const bool shift = ImGui::GetIO().KeyShift;
-
-                    if (shift && m_lastSelectedIndex >= 0 &&
-                        m_lastSelectedIndex <
-                            static_cast<int32_t>(m_lastDisplayedOrder.size())) {
-                        const int32_t start =
-                            std::min(m_lastSelectedIndex, currentIndex);
-                        const int32_t end =
-                            std::max(m_lastSelectedIndex, currentIndex);
-                        std::vector<UUID> rangeIds;
-                        rangeIds.reserve(static_cast<size_t>(end - start + 1));
-                        for (int32_t idx = start; idx <= end; ++idx) {
-                            rangeIds.push_back(m_lastDisplayedOrder[idx]);
-                        }
-                        actionSys->executeAction(
-                            "scene.select_entities",
-                            Core::ActionSystem::ActionExecCtx::forScene(
-                                session, sceneState.get(), sceneId),
-                            Actions::SelectEntitiesPayload{
-                                .entityIds = std::move(rangeIds),
-                                .clearExisting = !ctrl,
-                                .toggle = false,
-                            });
-                    } else if (ctrl) {
-                        actionSys->executeAction(
-                            "scene.select_entities",
-                            Core::ActionSystem::ActionExecCtx::forScene(
-                                session, sceneState.get(), sceneId),
-                            Actions::SelectEntitiesPayload{
-                                .entityIds = {row.id},
-                                .clearExisting = false,
-                                .toggle = true,
-                            });
-                        m_lastSelectedIndex = currentIndex;
-                    } else {
-                        actionSys->executeAction(
-                            "scene.select_entities",
-                            Core::ActionSystem::ActionExecCtx::forScene(
-                                session, sceneState.get(), sceneId),
-                            Actions::SelectEntitiesPayload{
-                                .entityIds = {row.id},
-                                .clearExisting = true,
-                                .toggle = false,
-                            });
-                        m_lastSelectedIndex = currentIndex;
+            for (const auto &grp : groupRows) {
+                const bool nameMatches =
+                    !anyTypeFilter &&
+                    (lowerQuery.empty() || grp.searchText.contains(lowerQuery));
+                std::vector<const ExplorerRow *> visibleMembers;
+                visibleMembers.reserve(grp.memberIds.size());
+                for (const UUID &mId : grp.memberIds) {
+                    const auto it = itemRows.find(mId);
+                    if (it == itemRows.end()) {
+                        continue;
+                    }
+                    if (it->second.matchesFilter ||
+                        (nameMatches && !lowerQuery.empty())) {
+                        visibleMembers.push_back(&it->second);
                     }
                 }
+                sortRowPtrs(visibleMembers);
 
-                if (doubleClicked) {
-                    if (actionSys && reg.valid(row.ent) &&
-                        reg.all_of<ECS::Comps::Module>(row.ent)) {
-                        actionSys->executeAction(
-                            "scene.enter_module",
-                            Core::ActionSystem::ActionExecCtx::forScene(
-                                session, sceneState.get(), sceneId),
-                            Actions::EnterModulePayload{
-                                .moduleEntityId = row.id,
-                            });
-                        break;
-                    }
-                    if (actionSys) {
-                        actionSys->executeAction(
-                            "scene.select_entities",
-                            Core::ActionSystem::ActionExecCtx::forScene(
-                                session, sceneState.get(), sceneId),
-                            Actions::SelectEntitiesPayload{
-                                .entityIds = {row.id},
-                                .clearExisting = true,
-                                .toggle = false,
-                            });
-                    }
-                    if (auto viewportPanel =
-                            UIMain::getActiveSceneViewportPanel()) {
-                        viewportPanel->focusCameraOnSelected();
-                    }
+                if (!nameMatches && visibleMembers.empty()) {
+                    continue;
                 }
+
+                displayedOrder.push_back(grp.id);
+                const int32_t groupIndex =
+                    static_cast<int32_t>(displayedOrder.size() - 1);
+                const size_t rowKey = m_nodesKeyCounter++;
+
+                const uint64_t rawGroupId = static_cast<uint64_t>(grp.id);
+                const int stableId =
+                    static_cast<int>(rawGroupId ^ (rawGroupId >> 32));
+                ImGui::PushID(stableId);
+                const ImGuiID openId = ImGui::GetCurrentWindow()->GetID("open");
+                bool opened =
+                    ImGui::GetCurrentWindow()->DC.StateStorage->GetInt(openId,
+                                                                       1) != 0;
+                ImGui::PopID();
+
+                const char *folderIcon =
+                    opened ? Icons::FontAwesomeIcons::FA_FOLDER_OPEN
+                           : Icons::FontAwesomeIcons::FA_FOLDER;
+                std::string editableName = grp.baseName;
+                const auto [isOpen, clicked] = Widgets::EditableTreeNode(
+                    rowKey,
+                    editableName,
+                    grp.isSelected,
+                    groupTreeFlags,
+                    folderIcon,
+                    ViewportTheme::colors.groupColor,
+                    "",
+                    rawGroupId);
+
+                if (editableName != grp.baseName && !editableName.empty()) {
+                    pendingRenames.emplace_back(grp.id, editableName);
+                }
+
+                if (auto dropped = takeDropIds(); !dropped.empty()) {
+                    pendingDrops.push_back(PendingGroupDrop{
+                        .targetGroupId = grp.id,
+                        .memberIds = std::move(dropped),
+                    });
+                }
+
+                if (clicked) {
+                    handleRowSelection(grp.id, groupIndex);
+                }
+
+                if (isOpen) {
+                    for (const ExplorerRow *member : visibleMembers) {
+                        renderLeafRow(*member);
+                    }
+                    ImGui::TreePop();
+                }
+            }
+
+            for (const ExplorerRow *row : ungroupedRows) {
+                renderLeafRow(*row);
             }
 
             const ImGuiContext &g = *ImGui::GetCurrentContext();
@@ -426,21 +690,107 @@ namespace Bess::UI {
                 if (ImGui::InvisibleButton("project_explorer_empty_click",
                                            remainingSpace) &&
                     actionSys) {
-                    actionSys->executeAction(
-                        "scene.select_entities",
-                        Core::ActionSystem::ActionExecCtx::forScene(
-                            session, sceneState.get(), sceneId),
-                        Actions::SelectEntitiesPayload{
-                            .entityIds = {},
-                            .clearExisting = true,
-                            .toggle = false,
-                        });
+                    pendingSelection = Actions::SelectEntitiesPayload{
+                        .entityIds = {},
+                        .clearExisting = true,
+                        .toggle = false,
+                    };
+                }
+                if (auto dropped = takeDropIds(); !dropped.empty()) {
+                    pendingDrops.push_back(PendingGroupDrop{
+                        .targetGroupId = UUID::null,
+                        .memberIds = std::move(dropped),
+                    });
                 }
             }
 
             drawContextMenu();
         }
         ImGui::EndChild();
+
+        m_lastDisplayedOrder = std::move(displayedOrder);
+
+        if (actionSys) {
+            auto makeCtx = [&]() {
+                return Core::ActionSystem::ActionExecCtx::forScene(
+                    session, sceneState.get(), sceneId);
+            };
+
+            for (auto &[entId, newName] : pendingRenames) {
+                actionSys->executeAction(
+                    "scene.rename_entity",
+                    makeCtx(),
+                    Actions::RenameEntityPayload{
+                        .entityId = entId,
+                        .name = std::move(newName),
+                    });
+            }
+
+            for (auto &drop : pendingDrops) {
+                if (drop.targetGroupId != UUID::null) {
+                    actionSys->executeAction(
+                        "scene.set_group_style",
+                        makeCtx(),
+                        Actions::SetGroupStylePayload{
+                            .entityId = drop.targetGroupId,
+                            .addMembers = std::move(drop.memberIds),
+                        });
+                } else {
+                    // Dropping onto root removes items from their current group.
+                    std::vector<std::pair<UUID, std::vector<UUID>>> removals;
+                    reg.view<ECS::Comps::Id, ECS::Comps::GroupNode>().each(
+                        [&](entt::entity,
+                            const ECS::Comps::Id &gId,
+                            const ECS::Comps::GroupNode &grp) {
+                            std::vector<UUID> toRemove;
+                            for (const UUID &mId : drop.memberIds) {
+                                if (grp.memberIds.contains(mId)) {
+                                    toRemove.push_back(mId);
+                                }
+                            }
+                            if (!toRemove.empty()) {
+                                removals.emplace_back(gId.id,
+                                                      std::move(toRemove));
+                            }
+                        });
+                    for (auto &[gId, toRemove] : removals) {
+                        actionSys->executeAction(
+                            "scene.set_group_style",
+                            makeCtx(),
+                            Actions::SetGroupStylePayload{
+                                .entityId = gId,
+                                .removeMembers = std::move(toRemove),
+                            });
+                    }
+                }
+            }
+
+            if (pendingEnterModule != UUID::null) {
+                actionSys->executeAction(
+                    "scene.enter_module",
+                    makeCtx(),
+                    Actions::EnterModulePayload{
+                        .moduleEntityId = pendingEnterModule,
+                    });
+            } else if (pendingFocusEntity != UUID::null) {
+                actionSys->executeAction(
+                    "scene.select_entities",
+                    makeCtx(),
+                    Actions::SelectEntitiesPayload{
+                        .entityIds = {pendingFocusEntity},
+                        .clearExisting = true,
+                        .toggle = false,
+                    });
+                if (auto viewportPanel = UIMain::getActiveSceneViewportPanel()) {
+                    viewportPanel->focusCameraOnSelected();
+                }
+            } else if (pendingSelection.has_value()) {
+                actionSys->executeAction(
+                    "scene.select_entities",
+                    makeCtx(),
+                    std::move(*pendingSelection));
+            }
+        }
 
         ImGui::Spacing();
         ImGui::Separator();
@@ -488,9 +838,29 @@ namespace Bess::UI {
             if (actionSys && activeScene && sceneState) {
                 const auto sceneCtx = Core::ActionSystem::ActionExecCtx::forScene(
                     session, sceneState.get(), activeScene->getSceneId());
+                if (actionSys->canExecute("scene.add_group", sceneCtx) &&
+                    ImGui::MenuItem("Group Selected", "Ctrl+G")) {
+                    actionSys->executeAction("scene.add_group", sceneCtx);
+                }
+                if (ImGui::MenuItem("Create Empty Group")) {
+                    glm::vec2 pos{0.f};
+                    if (auto vp = UIMain::getTargetSceneViewportPanel()) {
+                        if (auto cam = vp->getCamera()) {
+                            pos = cam->getPos();
+                        }
+                    }
+                    actionSys->executeAction(
+                        "scene.add_group",
+                        sceneCtx,
+                        Actions::AddGroupPayload{
+                            .pos = glm::vec3(pos.x, pos.y, 0.f),
+                            .name = "Group",
+                            .wrapSelectionIfEmpty = false,
+                        });
+                }
                 if (actionSys->canExecute("scene.create_module_from_selection",
                                           sceneCtx) &&
-                    ImGui::MenuItem("Convert Selection to Module", "Ctrl+G")) {
+                    ImGui::MenuItem("Convert Selection to Module", "Ctrl+M")) {
                     actionSys->executeAction(
                         "scene.create_module_from_selection", sceneCtx);
                 }
@@ -599,7 +969,28 @@ namespace Bess::UI {
     }
 
     void ProjectExplorer::groupSelectedNodes() {
-        BESS_TRACE("[ProjectExplorer] Grouping is not yet migrated to Scene V2");
+        auto &appCtx = GAppContext::getInstance();
+        auto session = appCtx.hasSubSystem<ProjectSession>()
+                           ? appCtx.getSubSystem<ProjectSession>()
+                           : nullptr;
+        auto actionSys =
+            appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
+                ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
+                : nullptr;
+        auto driverV2 =
+            (session && session->hasSubSystem<Core::SceneDriverV2>())
+                ? session->getSubSystem<Core::SceneDriverV2>()
+                : nullptr;
+        auto activeScene = driverV2 ? driverV2->getActiveScene() : nullptr;
+        if (!actionSys || !activeScene || !activeScene->getSceneState()) {
+            return;
+        }
+        actionSys->executeAction(
+            "scene.add_group",
+            Core::ActionSystem::ActionExecCtx::forScene(
+                session,
+                activeScene->getSceneState().get(),
+                activeScene->getSceneId()));
     }
 
     void ProjectExplorer::groupOnNets() {

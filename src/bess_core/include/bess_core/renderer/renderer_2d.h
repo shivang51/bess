@@ -17,6 +17,8 @@ namespace Bess {
 }
 
 namespace Bess::Core::Renderer {
+    class ITexture;
+
     enum class Renderer2DTargetFormat : uint8_t {
         None,
         RGBA8Unorm,
@@ -211,6 +213,16 @@ namespace Bess::Core::Renderer {
         virtual void clearScissorRects() = 0;
 
         virtual void drawQuad(const QuadProps &props) = 0;
+
+        [[nodiscard]] virtual std::shared_ptr<ITexture>
+        createTextureFromPixels(const uint8_t *rgbaPixels,
+                                uint32_t width,
+                                uint32_t height) {
+            (void)rgbaPixels;
+            (void)width;
+            (void)height;
+            return nullptr;
+        }
 
         [[nodiscard]] virtual CustomQuadShaderHandle
         createCustomQuadShader(const CustomQuadShaderDesc &desc) = 0;

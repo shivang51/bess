@@ -528,6 +528,61 @@ namespace Bess::Core {
             return;
         }
 
+        if (auto *imgResize =
+                std::get_if<ImageResizeInteraction>(&m_interaction)) {
+            if (!inputSubSystem->isMouseBtnPressed(MouseButton::left) ||
+                !reg.valid(imgResize->imgEnt)) {
+                return;
+            }
+            auto *tf =
+                reg.try_get<Canvas::ECS::Comps::Transform>(imgResize->imgEnt);
+            const auto *img =
+                reg.try_get<Canvas::ECS::Comps::ImageNode>(imgResize->imgEnt);
+            if (!tf || !img) {
+                return;
+            }
+
+            const glm::vec2 mouseWorld =
+                ctx.camera->toWorldPos(ctx.viewportCtx->inputCtx.mousePos);
+            glm::vec2 sign{1.f, 1.f};
+            if (imgResize->handleTag ==
+                Canvas::ECS::PickingTags::kImageResizeTL) {
+                sign = {-1.f, -1.f};
+            } else if (imgResize->handleTag ==
+                       Canvas::ECS::PickingTags::kImageResizeTR) {
+                sign = {1.f, -1.f};
+            } else if (imgResize->handleTag ==
+                       Canvas::ECS::PickingTags::kImageResizeBL) {
+                sign = {-1.f, 1.f};
+            }
+
+            constexpr float kMinSide = 16.f;
+            glm::vec2 nextScale = (mouseWorld - imgResize->anchorCorner) * sign;
+            nextScale.x = std::clamp(nextScale.x, kMinSide, 8192.f);
+            nextScale.y = std::clamp(nextScale.y, kMinSide, 8192.f);
+
+            if (img->maintainAspectRatio && img->width > 0u &&
+                img->height > 0u) {
+                const float aspect = static_cast<float>(img->width) /
+                                     static_cast<float>(img->height);
+                const glm::vec2 delta = glm::abs(nextScale - imgResize->startScale);
+                if (delta.x >= delta.y) {
+                    nextScale.y = std::max(kMinSide, nextScale.x / aspect);
+                    nextScale.x = nextScale.y * aspect;
+                } else {
+                    nextScale.x = std::max(kMinSide, nextScale.y * aspect);
+                    nextScale.y = nextScale.x / aspect;
+                }
+            }
+
+            const glm::vec2 nextCenter =
+                imgResize->anchorCorner + (sign * (nextScale * 0.5f));
+            tf->position = {nextCenter.x, nextCenter.y, tf->position.z};
+            tf->scale = nextScale;
+            imgResize->moved = true;
+            return;
+        }
+
         if (auto *jd = std::get_if<JointSlideInteraction>(&m_interaction)) {
             if (!jd->isSliding) {
                 const glm::vec2 mouseScreen =
@@ -801,12 +856,27 @@ namespace Bess::Core {
                 drag.txnCtx = txn->begin(m_attachedScene->getSceneId());
             }
 
+            OrderedSet<entt::entity> draggedEnts;
             auto selView = reg.group<Canvas::ECS::Comps::Selected,
                                      Canvas::ECS::Comps::Transform,
                                      Canvas::ECS::Comps::Dragable>();
             for (const auto &ent : selView) {
-                auto &transform =
-                    selView.get<Canvas::ECS::Comps::Transform>(ent);
+                draggedEnts.insert(ent);
+                if (const auto *group =
+                        reg.try_get<Canvas::ECS::Comps::GroupNode>(ent)) {
+                    for (const UUID &mId : group->memberIds) {
+                        const entt::entity mEnt = sceneState->findEntity(mId);
+                        if (mEnt != entt::null && reg.valid(mEnt) &&
+                            reg.all_of<Canvas::ECS::Comps::Transform,
+                                       Canvas::ECS::Comps::Dragable>(mEnt)) {
+                            draggedEnts.insert(mEnt);
+                        }
+                    }
+                }
+            }
+
+            for (const auto ent : draggedEnts) {
+                auto &transform = reg.get<Canvas::ECS::Comps::Transform>(ent);
                 const glm::vec2 offset =
                     glm::vec2(transform.position) - mouseWorld;
                 drag.ents.emplace_back(ent, offset);
@@ -1252,6 +1322,53 @@ namespace Bess::Core {
                         entity);
                 }
 
+                // Arm corner resize interaction when pressing a selected
+                // ImageNode's corner handle (tags 1..4).
+                if (!isCtrlPressed &&
+                    reg.all_of<Canvas::ECS::Comps::ImageNode,
+                               Canvas::ECS::Comps::Transform,
+                               Canvas::ECS::Comps::Id>(entity) &&
+                    pickingId.info >= Canvas::ECS::PickingTags::kImageResizeTL &&
+                    pickingId.info <= Canvas::ECS::PickingTags::kImageResizeBL) {
+                    reg.clear<Canvas::ECS::Comps::Selected>();
+                    reg.emplace_or_replace<Canvas::ECS::Comps::Selected>(entity);
+
+                    const auto &tf =
+                        reg.get<Canvas::ECS::Comps::Transform>(entity);
+                    const glm::vec2 half = tf.scale * 0.5f;
+                    glm::vec2 oppOffset{half.x, half.y};
+                    if (pickingId.info ==
+                        Canvas::ECS::PickingTags::kImageResizeTR) {
+                        oppOffset = {-half.x, half.y};
+                    } else if (pickingId.info ==
+                               Canvas::ECS::PickingTags::kImageResizeBR) {
+                        oppOffset = {-half.x, -half.y};
+                    } else if (pickingId.info ==
+                               Canvas::ECS::PickingTags::kImageResizeBL) {
+                        oppOffset = {half.x, -half.y};
+                    }
+
+                    auto &ir = m_interaction.emplace<ImageResizeInteraction>();
+                    ir.imgEnt = entity;
+                    ir.imgId = reg.get<Canvas::ECS::Comps::Id>(entity).id;
+                    ir.handleTag = pickingId.info;
+                    ir.anchorCorner =
+                        glm::vec2(tf.position.x, tf.position.y) + oppOffset;
+                    ir.startScale = tf.scale;
+
+                    if (auto sess = GAppContext::getInstance()
+                                        .getSubSystem<ProjectSession>()) {
+                        if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
+                            ir.txnCtx = txn->begin(m_attachedScene->getSceneId());
+                            ir.txnChange =
+                                ir.txnCtx
+                                    .initChange<Canvas::ECS::Comps::Transform>(
+                                        ir.imgId, ChangeType::update);
+                        }
+                    }
+                    return;
+                }
+
                 // Arm pending orthogonal wire segment drag (activates only
                 // after crossing 5px drag threshold in handelMouseMove).
                 if (!isCtrlPressed &&
@@ -1339,6 +1456,26 @@ namespace Bess::Core {
         }
 
         if (action == MouseButtonAction::release) {
+            if (auto *ir =
+                    std::get_if<ImageResizeInteraction>(&m_interaction)) {
+                if (ir->moved && ir->txnCtx.started && reg.valid(ir->imgEnt)) {
+                    if (auto sess = GAppContext::getInstance()
+                                        .getSubSystem<ProjectSession>()) {
+                        if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
+                            if (auto *tf =
+                                    reg.try_get<Canvas::ECS::Comps::Transform>(
+                                        ir->imgEnt)) {
+                                ir->txnChange.valPtr = tf;
+                                ir->txnCtx.submitChange(ir->txnChange);
+                                txn->end(ir->txnCtx);
+                            }
+                        }
+                    }
+                }
+                m_interaction = IdleInteraction{};
+                return;
+            }
+
             if (auto *jd = std::get_if<JointSlideInteraction>(&m_interaction)) {
                 if (jd->isSliding) {
                     if (jd->txnCtx.started && reg.valid(jd->jointEnt)) {

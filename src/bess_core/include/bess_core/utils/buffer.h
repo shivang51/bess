@@ -155,6 +155,27 @@ namespace Bess::Core::Utils {
         }
     }
 
+    inline void writeBytes(Buffer &buf, const std::vector<uint8_t> &vec) {
+        const uint64_t len = static_cast<uint64_t>(vec.size());
+        writeBytes(buf, len);
+        if (!vec.empty()) {
+            buf.write(vec.data(), vec.size());
+        }
+    }
+
+    inline void readBytes(Buffer &buf, std::vector<uint8_t> &vec) {
+        uint64_t len = 0;
+        readBytes(buf, len);
+        if (len > buf.remaining()) {
+            throw std::out_of_range(
+                "Corrupt byte vector length exceeds remaining buffer bytes");
+        }
+        vec.resize(static_cast<size_t>(len));
+        if (!vec.empty()) {
+            buf.read(vec.data(), vec.size());
+        }
+    }
+
     template <typename T>
     inline void writeBytes(Buffer &buf, const OrderedSet<T> &set) {
         const uint64_t len = static_cast<uint64_t>(set.size());

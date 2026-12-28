@@ -24,6 +24,7 @@
 
 #include "bess_core/settings/settings.h"
 #include "ui/ui_main/component_explorer.h"
+#include "ui/ui_main/scene_viewport_panel.h"
 #include "ui/ui_main/ui_main.h"
 
 namespace Bess {
@@ -149,6 +150,27 @@ namespace Bess {
             };
             desc.executeCB = [](ActionExecCtx) -> ActionResult {
                 UI::UIMain::getPanel<UI::ComponentExplorer>()->hide();
+                return ActionResult::success();
+            };
+            action_system->registerAction(std::move(desc));
+
+            desc = {};
+            desc.name = "app.focus_selected";
+            desc.description = "Focuses the viewport camera on selected items";
+            desc.scope = ActionScope::app;
+            desc.defaultTriggers = {
+                ActionTrigger::newTrigger()
+                    .withKey(KeyCode::f)
+                    .withScope(ActionScope::app),
+            };
+            desc.executeCB = [](ActionExecCtx) -> ActionResult {
+                auto panel = UI::UIMain::getTargetSceneViewportPanel();
+                if (!panel) {
+                    panel = UI::UIMain::getActiveSceneViewportPanel();
+                }
+                if (panel) {
+                    panel->focusCameraOnSelected();
+                }
                 return ActionResult::success();
             };
             action_system->registerAction(std::move(desc));

@@ -13,6 +13,7 @@
 #include "bess_core/viewport.h"
 #include "common/bess_uuid.h"
 #include "common/types.h"
+#include <algorithm>
 #include <memory>
 
 namespace Bess::Canvas {
@@ -26,8 +27,6 @@ namespace Bess::Canvas {
         std::shared_ptr<SimEngine::SimulationEngine> simEngine;
 
         void beginFrame(Core::Renderer::Color clearColor) const {
-            BESS_ASSERT(viewportCtx,
-                        "Viewport context is required to draw the scene");
             BESS_ASSERT(camera, "Camera is required to draw the scene");
             BESS_ASSERT(renderer, "Renderer is required to draw the scene");
             BESS_ASSERT(drawRenderTarget,
@@ -35,9 +34,11 @@ namespace Bess::Canvas {
             BESS_ASSERT(pickingRenderTarget,
                         "Picking render target is required to draw the scene");
 
-            const auto &extent = viewportCtx->transform.size;
+            const glm::vec2 extent =
+                viewportCtx ? viewportCtx->transform.size : camera->getSize();
             renderer->beginFrame({
-                .extent = {(uint32_t)extent.x, (uint32_t)extent.y},
+                .extent = {static_cast<uint32_t>(std::max(1.f, extent.x)),
+                           static_cast<uint32_t>(std::max(1.f, extent.y))},
                 .clearColor = clearColor,
                 .shouldClear = true,
                 .targetTexture = drawRenderTarget,

@@ -709,6 +709,10 @@ namespace Bess::Core::Canvas {
                     remapOrNull(entityIdMap, probe->probedPortId);
                 (void)reg.get_or_emplace<ECS::Comps::PortProbeHistory>(ent);
             }
+
+            if (auto *group = reg.try_get<ECS::Comps::GroupNode>(ent)) {
+                remapAndFilterSet(entityIdMap, group->memberIds);
+            }
         }
 
         // Snapshot final post-remap components for undo (core.Id first so

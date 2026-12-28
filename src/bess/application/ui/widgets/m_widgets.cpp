@@ -413,7 +413,11 @@ namespace Bess::UI::Widgets {
         ImGuiContext &g = *ImGui::GetCurrentContext();
         ImGuiWindow *window = g.CurrentWindow;
 
-        ImGui::PushID((int)key);
+        const int stableId =
+            payloadId != 0
+                ? static_cast<int>(payloadId ^ (payloadId >> 32))
+                : static_cast<int>(key);
+        ImGui::PushID(stableId);
 
         const float rowHeight = g.FontSize + (g.Style.FramePadding.y * 2.0f);
         const ImVec2 pos = {window->DC.CursorPos.x - 2.f,
@@ -521,7 +525,7 @@ namespace Bess::UI::Widgets {
         // NOTE: Drawing button advances cursor, so we must restore it later to
         // avoid layout glitches (shrinking height).
         ImVec2 backupCursorPos = window->DC.CursorPos;
-        if (rowHovered) {
+        if (rowHovered && !popupName.empty()) {
             ImGui::SetCursorScreenPos(
                 ImVec2(rowBB.Max.x - g.FontSize - g.Style.FramePadding.x,
                        rowBB.Min.y + g.Style.FramePadding.y));
@@ -667,7 +671,8 @@ namespace Bess::UI::Widgets {
         }
 
         if (opened) {
-            ImGui::TreePush(std::to_string(key).c_str());
+            ImGui::TreePush(
+                std::to_string(payloadId != 0 ? payloadId : key).c_str());
         }
 
         ImGui::PopID();
