@@ -476,6 +476,8 @@ namespace Bess {
             return ent;
         };
 
+        std::vector<std::pair<UUID, entt::entity>> removedIdEntities;
+
         auto applyChange = [&](TxnChange &change) {
             if (change.changeType == ChangeType::update) {
                 entt::entity ent = resolveEntity(change.entityId, false);
@@ -515,6 +517,9 @@ namespace Bess {
                 }
                 Core::Canvas::ECS::Comps::removeCompByTId(
                     change.typeId, *reg, ent);
+                if (change.typeId == idTid) {
+                    removedIdEntities.emplace_back(change.entityId, ent);
+                }
                 if (reg->orphan(ent)) {
                     reg->destroy(ent);
                     idMap.erase(change.entityId);
@@ -546,6 +551,29 @@ namespace Bess {
             for (auto &change : snapshot.changes) {
                 applyChange(change);
             }
+        }
+
+        // Destroy any entities whose Id was removed even if non-serializable
+        // transient components (caches, UI handles, hover/selection) remain.
+        for (const auto &[entityId, ent] : removedIdEntities) {
+            if (!reg->valid(ent) ||
+                reg->all_of<Core::Canvas::ECS::Comps::Id>(ent)) {
+                continue;
+            }
+            if (auto *anims =
+                    reg->try_get<Core::Canvas::ECS::Comps::Animations>(ent)) {
+                for (auto &[_, sceneAnims] : anims->animations) {
+                    for (auto &[__, clips] : sceneAnims) {
+                        for (auto &clip : clips) {
+                            if (clip) {
+                                clip->stop();
+                            }
+                        }
+                    }
+                }
+            }
+            reg->destroy(ent);
+            idMap.erase(entityId);
         }
 
         // Disconnect and remove simulation objects after ECS entities are

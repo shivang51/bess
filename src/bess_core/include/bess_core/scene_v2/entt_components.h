@@ -346,8 +346,6 @@ namespace Bess::Core::Canvas::ECS::Comps {
 }; // namespace Bess::Core::Canvas::ECS::Comps
 
 namespace Bess::Core::Canvas::ECS::PickingTags {
-    // Input port controls encode (kInputControlBase + portIdx) in PickingId::info.
-    constexpr uint32_t kInputControlBase = 0x10000u;
     // Left-edge attach ring on a PortProbe entity.
     constexpr uint32_t kProbeAnchorInfo = 1u;
 } // namespace Bess::Core::Canvas::ECS::PickingTags

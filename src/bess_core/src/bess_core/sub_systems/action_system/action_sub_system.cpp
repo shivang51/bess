@@ -137,7 +137,7 @@ namespace Bess::Core::ActionSystem {
                                             PortDirection::output,
                                         .signalKind =
                                             otherDef->getOutputPortDescriptor()
-                                                .signalKind,
+                                                .signalKindAt(otherOutIdx),
                                         .index = otherOutIdx,
                                     },
                                 .dst =
@@ -145,7 +145,8 @@ namespace Bess::Core::ActionSystem {
                                         .componentId = simId,
                                         .direction = ::Bess::SimEngine::
                                             PortDirection::input,
-                                        .signalKind = inDesc.signalKind,
+                                        .signalKind = inDesc.signalKindAt(
+                                            static_cast<int>(inIdx)),
                                         .index = (int)inIdx,
                                     },
                         });
@@ -173,7 +174,8 @@ namespace Bess::Core::ActionSystem {
                                         .componentId = simId,
                                         .direction = ::Bess::SimEngine::
                                             PortDirection::output,
-                                        .signalKind = outDesc.signalKind,
+                                        .signalKind = outDesc.signalKindAt(
+                                            static_cast<int>(outIdx)),
                                         .index = (int)outIdx,
                                     },
                                 .dst =
@@ -183,7 +185,7 @@ namespace Bess::Core::ActionSystem {
                                             PortDirection::input,
                                         .signalKind =
                                             otherDef->getInputPortDescriptor()
-                                                .signalKind,
+                                                .signalKindAt(otherInIdx),
                                         .index = otherInIdx,
                                     },
                         });
@@ -201,8 +203,8 @@ namespace Bess::Core::ActionSystem {
                 }
             }
 
-            // Record standalone Connection deletions and detach deleted wires
-            // from any surviving Port or ConnectionJoint adjacency list.
+            // Record standalone Connection deletions before detaching and
+            // destroying all deleted ECS entities.
             std::vector<
                 std::pair<::Bess::SimEngine::PortRef, ::Bess::SimEngine::PortRef>>
                 standaloneSimDisconnections;
@@ -223,8 +225,6 @@ namespace Bess::Core::ActionSystem {
                                               : conn->startPortId;
                 const entt::entity sourceEnt =
                     sceneState.findEntity(sourcePortId);
-                const entt::entity startEnt =
-                    sceneState.findEntity(conn->startPortId);
                 const entt::entity endEnt =
                     sceneState.findEntity(conn->endPortId);
                 const auto *srcPort =
@@ -259,184 +259,10 @@ namespace Bess::Core::ActionSystem {
                                                                  dstRef);
                     }
                 }
-
-                auto detachFromPort = [&](entt::entity portEnt,
-                                          const UUID &portId) {
-                    if (portEnt == entt::null || !reg.valid(portEnt) ||
-                        toDelete.contains(portId)) {
-                        return;
-                    }
-                    auto *pc =
-                        reg.try_get<Canvas::ECS::Comps::PortConnections>(
-                            portEnt);
-                    if (!pc || !pc->connections.contains(entId)) {
-                        return;
-                    }
-                    auto change =
-                        txnCtx.initChange<Canvas::ECS::Comps::PortConnections>(
-                            portId, ChangeType::update);
-                    pc->connections.erase(entId);
-                    change.valPtr = pc;
-                    txnCtx.submitChange(change);
-
-                    if (const auto *parent =
-                            reg.try_get<Canvas::ECS::Comps::Parent>(portEnt);
-                        parent && parent->parentId != UUID::null &&
-                        !toDelete.contains(parent->parentId)) {
-                        affectedParentNodes.insert(parent->parentId);
-                    }
-                };
-
-                if (startEnt != entt::null && reg.valid(startEnt) &&
-                    !toDelete.contains(conn->startPortId)) {
-                    if (auto *joint =
-                            reg.try_get<Canvas::ECS::Comps::ConnectionJoint>(
-                                startEnt)) {
-                        if (joint->branchConnections.contains(entId)) {
-                            auto change = txnCtx.initChange<
-                                Canvas::ECS::Comps::ConnectionJoint>(
-                                conn->startPortId, ChangeType::update);
-                            joint->branchConnections.erase(entId);
-                            change.valPtr = joint;
-                            txnCtx.submitChange(change);
-                        }
-                    } else {
-                        detachFromPort(startEnt, conn->startPortId);
-                    }
-                }
-                detachFromPort(endEnt, conn->endPortId);
             }
 
-            // Detach any deleted ConnectionJoint from its surviving host
-            // Connection::joints set.
-            for (const auto &entId : toDelete) {
-                const entt::entity ent = sceneState.findEntity(entId);
-                if (ent == entt::null || !reg.valid(ent)) {
-                    continue;
-                }
-                const auto *joint =
-                    reg.try_get<Canvas::ECS::Comps::ConnectionJoint>(ent);
-                if (!joint || joint->hostConnectionId == UUID::null ||
-                    toDelete.contains(joint->hostConnectionId)) {
-                    continue;
-                }
-                const entt::entity hostEnt =
-                    sceneState.findEntity(joint->hostConnectionId);
-                if (hostEnt == entt::null || !reg.valid(hostEnt)) {
-                    continue;
-                }
-                auto *hostConn =
-                    reg.try_get<Canvas::ECS::Comps::Connection>(hostEnt);
-                if (hostConn && hostConn->joints.contains(entId)) {
-                    auto change =
-                        txnCtx.initChange<Canvas::ECS::Comps::Connection>(
-                            joint->hostConnectionId, ChangeType::update);
-                    hostConn->joints.erase(entId);
-                    change.valPtr = hostConn;
-                    txnCtx.submitChange(change);
-                }
-            }
-
-            // Detach any deleted entity from surviving parents' Children sets.
-            for (const auto &entId : toDelete) {
-                const entt::entity ent = sceneState.findEntity(entId);
-                if (ent == entt::null || !reg.valid(ent)) {
-                    continue;
-                }
-                auto *parent = reg.try_get<Canvas::ECS::Comps::Parent>(ent);
-                if (!parent || toDelete.contains(parent->parentId)) {
-                    continue;
-                }
-                const entt::entity parentEnt =
-                    sceneState.findEntity(parent->parentId);
-                if (parentEnt == entt::null || !reg.valid(parentEnt)) {
-                    continue;
-                }
-                auto *parentChildren =
-                    reg.try_get<Canvas::ECS::Comps::Children>(parentEnt);
-                if (parentChildren &&
-                    parentChildren->children.contains(entId)) {
-                    auto change =
-                        txnCtx.initChange<Canvas::ECS::Comps::Children>(
-                            parent->parentId, ChangeType::update);
-                    parentChildren->children.erase(entId);
-                    change.valPtr = parentChildren;
-                    txnCtx.submitChange(change);
-                }
-            }
-
-            // Detach surviving probes whose target port is being deleted so
-            // undo re-attaches them cleanly.
-            reg.view<Canvas::ECS::Comps::Id, Canvas::ECS::Comps::PortProbe>()
-                .each([&](entt::entity probeEnt,
-                          const Canvas::ECS::Comps::Id &probeId,
-                          Canvas::ECS::Comps::PortProbe &probe) {
-                    if (toDelete.contains(probeId.id) ||
-                        probe.probedPortId == UUID::null ||
-                        !toDelete.contains(probe.probedPortId)) {
-                        return;
-                    }
-                    auto change =
-                        txnCtx.initChange<Canvas::ECS::Comps::PortProbe>(
-                            probeId.id, ChangeType::update);
-                    probe.probedPortId = UUID::null;
-                    change.valPtr = &probe;
-                    txnCtx.submitChange(change);
-                    if (auto *hist =
-                            reg.try_get<Canvas::ECS::Comps::PortProbeHistory>(
-                                probeEnt)) {
-                        hist->samples.clear();
-                    }
-                });
-
-            // Capture and remove every registered component dynamically via
-            // ECS::Comps metadata, skipping non-persistent transient components
-            // from undo capture (e.g. EntityHovered, caches, Animations) and
-            // removing Id last so lookups stay valid.
-            const auto &metas = Canvas::ECS::Comps::getAllComponentMetas();
-            const uint32_t idTid =
-                Canvas::ECS::Comps::getId<Canvas::ECS::Comps::Id>();
-
-            for (const auto &entId : toDelete) {
-                const entt::entity ent = sceneState.findEntity(entId);
-                if (ent == entt::null || !reg.valid(ent)) {
-                    continue;
-                }
-
-                if (auto *anim =
-                        reg.try_get<Canvas::ECS::Comps::Animations>(ent)) {
-                    for (auto &[_, sceneAnims] : anim->animations) {
-                        for (auto &[__, clips] : sceneAnims) {
-                            for (auto &clip : clips) {
-                                if (clip) {
-                                    clip->stop();
-                                }
-                            }
-                        }
-                    }
-                }
-
-                for (const auto &meta : metas) {
-                    if (meta.id == idTid) {
-                        continue;
-                    }
-                    if (!Canvas::ECS::Comps::hasCompByTId(meta.id, reg, ent)) {
-                        continue;
-                    }
-                    if (meta.serializable) {
-                        txnCtx.captureRemoveByTId(meta.id, entId, reg, ent);
-                    }
-                    Canvas::ECS::Comps::removeCompByTId(meta.id, reg, ent);
-                }
-
-                if (txnCtx.captureRemoveByTId(idTid, entId, reg, ent)) {
-                    Canvas::ECS::Comps::removeCompByTId(idTid, reg, ent);
-                }
-
-                if (reg.orphan(ent)) {
-                    reg.destroy(ent);
-                }
-            }
+            Canvas::ConnectionsV2::detachAndDestroyEntities(
+                sceneState, reg, toDelete, &txnCtx, &affectedParentNodes);
 
             for (const auto &[srcRef, dstRef] : standaloneSimDisconnections) {
                 sim.deleteConnection(srcRef, dstRef);
@@ -458,6 +284,25 @@ namespace Bess::Core::ActionSystem {
 
             txnScope.commit();
             return ActionResult::success(toDelete.size());
+        }
+
+        std::vector<std::pair<UUID, glm::vec2>>
+        snapshotConnectionJointPositions(
+            const Canvas::ISceneState &sceneState,
+            entt::registry &reg,
+            const Canvas::ECS::Comps::Connection &conn) {
+            std::vector<std::pair<UUID, glm::vec2>> prevJoints;
+            prevJoints.reserve(conn.joints.size());
+            for (const UUID &jointId : conn.joints) {
+                const entt::entity jointEnt = sceneState.findEntity(jointId);
+                if (jointEnt != entt::null && reg.valid(jointEnt)) {
+                    const glm::vec3 p =
+                        Canvas::ConnectionsV2::getJointWorldPos(
+                            sceneState, reg, jointEnt);
+                    prevJoints.emplace_back(jointId, glm::vec2(p.x, p.y));
+                }
+            }
+            return prevJoints;
         }
     } // namespace
 
@@ -638,20 +483,9 @@ namespace Bess::Core::ActionSystem {
                             const Canvas::ECS::Comps::Selected &,
                             const Canvas::ECS::Comps::Id &id,
                             Canvas::ECS::Comps::Connection &conn) {
-                            std::vector<std::pair<UUID, glm::vec2>> prevJoints;
-                            prevJoints.reserve(conn.joints.size());
-                            for (const UUID &jointId : conn.joints) {
-                                const entt::entity jointEnt =
-                                    ctx.sceneCtx.state->findEntity(jointId);
-                                if (jointEnt != entt::null &&
-                                    reg.valid(jointEnt)) {
-                                    const glm::vec3 p =
-                                        Canvas::ConnectionsV2::getJointWorldPos(
-                                            *ctx.sceneCtx.state, reg, jointEnt);
-                                    prevJoints.emplace_back(
-                                        jointId, glm::vec2(p.x, p.y));
-                                }
-                            }
+                            const auto prevJoints =
+                                snapshotConnectionJointPositions(
+                                    *ctx.sceneCtx.state, reg, conn);
 
                             auto change = txnCtx.initChange<
                                 Canvas::ECS::Comps::Connection>(
@@ -783,11 +617,18 @@ namespace Bess::Core::ActionSystem {
             if (!handle || handle->simId == UUID::null || !handle->def) {
                 return nullptr;
             }
-            if (handle->def->getBehaviorType() !=
+            auto sess = ctx.resolveSession();
+            const auto liveDef =
+                sess ? sess->sim().getComponentDefinition(handle->simId)
+                     : nullptr;
+            const auto &effectiveDef = liveDef ? liveDef : handle->def;
+            if (effectiveDef->getBehaviorType() !=
                 ::Bess::SimEngine::ComponentBehaviorType::input) {
                 return nullptr;
             }
-            if (portIdx >= handle->def->getOutputPortDescriptor().count) {
+            if (portIdx >=
+                static_cast<int>(
+                    effectiveDef->getOutputPortDescriptor().portCount())) {
                 return nullptr;
             }
             return handle;
@@ -825,8 +666,11 @@ namespace Bess::Core::ActionSystem {
                     }
 
                     auto &sim = sess->sim();
-                    const auto kind =
-                        handle->def->getOutputPortDescriptor().signalKind;
+                    const auto liveDef =
+                        sim.getComponentDefinition(handle->simId);
+                    const auto &effectiveDef = liveDef ? liveDef : handle->def;
+                    const auto kind = effectiveDef->getOutputPortDescriptor()
+                                          .signalKindAt(data->portIdx);
                     const ::Bess::SimEngine::PortRef ref{
                         .componentId = handle->simId,
                         .direction = ::Bess::SimEngine::PortDirection::output,
@@ -1296,14 +1140,22 @@ namespace Bess::Core::ActionSystem {
                         data->useCustomColor.value_or(conn.useCustomColor);
                     const glm::vec4 nextColor =
                         data->customColor.value_or(conn.customColor);
+                    const bool modeChanged = conn.routeMode != nextMode;
                     const bool willResetSegs =
                         data->resetCustomSegments &&
                         (conn.hasCustomSegments || !conn.segments.empty());
+                    const bool clearSegments =
+                        data->resetCustomSegments || modeChanged;
 
-                    if (conn.routeMode == nextMode &&
-                        conn.useCustomColor == nextUseColor &&
+                    if (!modeChanged && conn.useCustomColor == nextUseColor &&
                         conn.customColor == nextColor && !willResetSegs) {
                         return ActionResult::success(data->connectionId);
+                    }
+
+                    std::vector<std::pair<UUID, glm::vec2>> prevJoints;
+                    if (modeChanged || willResetSegs) {
+                        prevJoints = snapshotConnectionJointPositions(
+                            sceneState, reg, conn);
                     }
 
                     auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
@@ -1313,19 +1165,25 @@ namespace Bess::Core::ActionSystem {
                     conn.routeMode = nextMode;
                     conn.useCustomColor = nextUseColor;
                     conn.customColor = nextColor;
-                    if (data->resetCustomSegments) {
+                    if (clearSegments) {
                         conn.hasCustomSegments = false;
                         conn.segments.clear();
                     }
                     ch.valPtr = &conn;
                     txnCtx.submitChange(ch);
-                    txnScope.commit();
 
                     if (auto *cache =
                             reg.try_get<Canvas::ECS::Comps::ConnectionRouteCache>(
                                 ent)) {
                         cache->valid = false;
                     }
+
+                    if (modeChanged || willResetSegs) {
+                        Canvas::ConnectionsV2::reprojectConnectionJoints(
+                            sceneState, reg, ent, prevJoints, &txnCtx);
+                    }
+
+                    txnScope.commit();
                     return ActionResult::success(data->connectionId);
                 },
         };

@@ -3,6 +3,7 @@
 #include "bess_core/project_session/project_session.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/scene_driver.h"
+#include "bess_core/scene_v2/slot_ops.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/helpers.h"
@@ -41,17 +42,6 @@ namespace Bess::UI {
             bool isSelected = false;
         };
 
-        Core::ActionSystem::ActionExecCtx makeExecCtx(
-            const std::shared_ptr<ProjectSession> &session,
-            Core::Canvas::ISceneState *sceneState,
-            const UUID &sceneId) {
-            Core::ActionSystem::ActionExecCtx ctx;
-            ctx.projCtx.projSession = session;
-            ctx.sceneCtx.state = sceneState;
-            ctx.sceneCtx.sceneId = sceneId;
-            return ctx;
-        }
-
         const char *resolveSimIcon(const ECS::Comps::SimEngineHandle &handle) {
             if (!handle.def) {
                 return Icons::FontAwesomeIcons::FA_MICROCHIP;
@@ -64,32 +54,6 @@ namespace Bess::UI {
             default:
                 return Icons::FontAwesomeIcons::FA_MICROCHIP;
             }
-        }
-
-        std::string formatShortBadge(const SimEngine::PortState &state) {
-            switch (state.signalKind) {
-            case SimEngine::SignalKind::digital:
-                switch (state.getLogicState()) {
-                case SimEngine::LogicState::high:
-                    return "1";
-                case SimEngine::LogicState::low:
-                    return "0";
-                case SimEngine::LogicState::high_z:
-                    return "Z";
-                case SimEngine::LogicState::unknown:
-                    return "X";
-                }
-                return "0";
-            case SimEngine::SignalKind::scalar:
-                return std::format("{:.3g}", state.scalarValue);
-            case SimEngine::SignalKind::string:
-                return state.stringValue.empty() ? "\"\"" : state.stringValue;
-            case SimEngine::SignalKind::vector:
-                return std::format("[{}]", state.vectorValue.size());
-            case SimEngine::SignalKind::none:
-                break;
-            }
-            return "--";
         }
     } // namespace
 
@@ -251,7 +215,9 @@ namespace Bess::UI {
                     if (pEnt != entt::null && reg.valid(pEnt)) {
                         if (const auto *cache =
                                 reg.try_get<ECS::Comps::PortStateCache>(pEnt)) {
-                            badge = formatShortBadge(cache->state);
+                            badge = Core::Canvas::formatPortState(
+                                cache->state,
+                                Core::Canvas::PortStateFormat::compact);
                         }
                     }
                 }
@@ -353,7 +319,8 @@ namespace Bess::UI {
                         }
                         actionSys->executeAction(
                             "scene.select_entities",
-                            makeExecCtx(session, sceneState.get(), sceneId),
+                            Core::ActionSystem::ActionExecCtx::forScene(
+                                session, sceneState.get(), sceneId),
                             Actions::SelectEntitiesPayload{
                                 .entityIds = std::move(rangeIds),
                                 .clearExisting = !ctrl,
@@ -362,7 +329,8 @@ namespace Bess::UI {
                     } else if (ctrl) {
                         actionSys->executeAction(
                             "scene.select_entities",
-                            makeExecCtx(session, sceneState.get(), sceneId),
+                            Core::ActionSystem::ActionExecCtx::forScene(
+                                session, sceneState.get(), sceneId),
                             Actions::SelectEntitiesPayload{
                                 .entityIds = {row.id},
                                 .clearExisting = false,
@@ -372,7 +340,8 @@ namespace Bess::UI {
                     } else {
                         actionSys->executeAction(
                             "scene.select_entities",
-                            makeExecCtx(session, sceneState.get(), sceneId),
+                            Core::ActionSystem::ActionExecCtx::forScene(
+                                session, sceneState.get(), sceneId),
                             Actions::SelectEntitiesPayload{
                                 .entityIds = {row.id},
                                 .clearExisting = true,
@@ -386,7 +355,8 @@ namespace Bess::UI {
                     if (actionSys) {
                         actionSys->executeAction(
                             "scene.select_entities",
-                            makeExecCtx(session, sceneState.get(), sceneId),
+                            Core::ActionSystem::ActionExecCtx::forScene(
+                                session, sceneState.get(), sceneId),
                             Actions::SelectEntitiesPayload{
                                 .entityIds = {row.id},
                                 .clearExisting = true,
@@ -429,7 +399,8 @@ namespace Bess::UI {
                     actionSys) {
                     actionSys->executeAction(
                         "scene.select_entities",
-                        makeExecCtx(session, sceneState.get(), sceneId),
+                        Core::ActionSystem::ActionExecCtx::forScene(
+                            session, sceneState.get(), sceneId),
                         Actions::SelectEntitiesPayload{
                             .entityIds = {},
                             .clearExisting = true,
@@ -489,7 +460,7 @@ namespace Bess::UI {
                 activeScene && sceneState) {
                 actionSys->executeAction(
                     "scene.del_sel",
-                    makeExecCtx(
+                    Core::ActionSystem::ActionExecCtx::forScene(
                         session, sceneState.get(), activeScene->getSceneId()));
             }
 
@@ -497,7 +468,7 @@ namespace Bess::UI {
                 activeScene && sceneState) {
                 actionSys->executeAction(
                     "scene.select_entities",
-                    makeExecCtx(
+                    Core::ActionSystem::ActionExecCtx::forScene(
                         session, sceneState.get(), activeScene->getSceneId()),
                     Actions::SelectEntitiesPayload{
                         .entityIds = {},

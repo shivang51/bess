@@ -111,9 +111,20 @@ namespace Bess::Pages {
             const bool retainedUIWantsKeyboard =
                 focusedUIComponent != nullptr &&
                 focusedUIComponent->wantsKeyboardInput();
+            bool v2UIWantsKeyboard = false;
+            if (auto sess =
+                    GAppContext::getInstance().getSubSystem<ProjectSession>()) {
+                if (auto activeV2 = sess->scenesV2().getActiveScene()) {
+                    if (auto *uiSys = activeV2->getUISystem();
+                        uiSys && uiSys->hasFocusedWidget()) {
+                        v2UIWantsKeyboard = true;
+                    }
+                }
+            }
             const bool imguiWantsKeyboard = ImGui::GetIO().WantTextInput ||
                                             sceneWantsKeyboard ||
-                                            retainedUIWantsKeyboard;
+                                            retainedUIWantsKeyboard ||
+                                            v2UIWantsKeyboard;
 
             if (!imguiWantsKeyboard)
                 handleKeyboardShortcuts();

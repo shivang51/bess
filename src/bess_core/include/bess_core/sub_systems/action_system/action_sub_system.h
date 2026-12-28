@@ -221,6 +221,16 @@ namespace Bess::Core::ActionSystem {
             return *this;
         }
 
+        static ActionExecCtx forScene(std::shared_ptr<ProjectSession> session,
+                                      Canvas::ISceneState *state,
+                                      const UUID &sceneId) {
+            ActionExecCtx ctx;
+            ctx.projCtx.projSession = std::move(session);
+            ctx.sceneCtx.state = state;
+            ctx.sceneCtx.sceneId = sceneId;
+            return ctx;
+        }
+
         std::shared_ptr<ProjectSession> resolveSession() const;
     };
 

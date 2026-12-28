@@ -298,9 +298,11 @@ namespace Bess::Core::Canvas {
                 .renderer = renderer,
                 .actions = actions,
                 .session = session,
+                .themeChanged = themeChanged,
             };
 
             const size_t portSig = computePortSignature(sceneState, reg, ent);
+            bool rebuilt = false;
 
             // Mount or rebuild if provider changed, port layout changed, or
             // the widget root went missing.
@@ -328,6 +330,7 @@ namespace Bess::Core::Canvas {
                 existingUI->portSignature = portSig;
                 existingUI->layoutDirty = true;
                 existingUI->forceSync = true;
+                rebuilt = true;
             }
 
             auto *rootComp = dynamic_cast<UI::UISceneComponent *>(
@@ -337,7 +340,7 @@ namespace Bess::Core::Canvas {
             }
 
             if (provider->sync &&
-                (existingUI->forceSync ||
+                (existingUI->forceSync || themeChanged ||
                  existingUI->syncedRevision != simRevision)) {
                 provider->sync(uiCtx, *rootComp, simRevision);
                 existingUI->syncedRevision = simRevision;
@@ -376,7 +379,8 @@ namespace Bess::Core::Canvas {
             }
 
             if (auto *node = rootComp->getUINode()) {
-                if (provider->autoFitEntityScale) {
+                if (provider->autoFitEntityScale &&
+                    (rebuilt || subtreeDirty)) {
                     autoFitNodeAndRepositionPorts(
                         sceneState, reg, ent, node->getDrawSize());
                 }

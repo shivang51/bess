@@ -198,6 +198,17 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
                                entt::registry &reg,
                                const OrderedSet<UUID> &entityIds);
 
+    // Detaches surviving ports, joints, host wires, parent child lists, and
+    // probes from every entity in `toDelete`, then stops animations and
+    // destroys those entities (recording removals with Id last when `txnCtx` is
+    // active). Optionally collects surviving parent nodes whose ports lost wires.
+    BESS_API void detachAndDestroyEntities(
+        ISceneState &state,
+        entt::registry &reg,
+        const OrderedSet<UUID> &toDelete,
+        TxnContext *txnCtx = nullptr,
+        OrderedSet<UUID> *outAffectedParentNodes = nullptr);
+
     // Computes wire waypoints (custom orthogonal segments, auto orthogonal
     // Manhattan with gate loop-around, or cubic bezier [p0, c1, c2, p1]).
     BESS_API void computeWireRoute(const WireRouteInput &input,

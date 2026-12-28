@@ -1275,59 +1275,19 @@ namespace Bess::Core {
                     const UUID connId =
                         reg.get<Canvas::ECS::Comps::Id>(entity).id;
 
-                    std::vector<std::pair<UUID, glm::vec2>> prevJoints;
-                    prevJoints.reserve(conn->joints.size());
-                    for (const UUID &jointId : conn->joints) {
-                        const entt::entity jEnt =
-                            sceneState->findEntity(jointId);
-                        if (jEnt != entt::null && reg.valid(jEnt)) {
-                            const glm::vec3 p =
-                                Canvas::ConnectionsV2::getJointWorldPos(
-                                    *sceneState, reg, jEnt);
-                            prevJoints.emplace_back(
-                                jointId, glm::vec2(p.x, p.y));
-                        }
-                    }
-
-                    auto sess = GAppContext::getInstance()
-                                    .getSubSystem<ProjectSession>();
-                    auto txn =
-                        sess ? sess->getSubSystem<ProjectTxV2>() : nullptr;
-                    TxnContext txnCtx;
-                    TxnChange change;
-                    if (txn) {
-                        txnCtx = txn->begin(m_attachedScene->getSceneId());
-                        change =
-                            txnCtx.initChange<Canvas::ECS::Comps::Connection>(
-                                connId, ChangeType::update);
-                    }
-
+                    ActionSystem::Actions::SetConnectionStylePayload payload{
+                        .connectionId = connId,
+                    };
                     if (conn->hasCustomSegments) {
-                        conn->hasCustomSegments = false;
-                        conn->segments.clear();
+                        payload.resetCustomSegments = true;
                     } else {
-                        conn->routeMode =
+                        payload.routeMode =
                             conn->routeMode ==
                                     Canvas::ECS::Comps::WireRouteMode::orthogonal
                                 ? Canvas::ECS::Comps::WireRouteMode::bezier
                                 : Canvas::ECS::Comps::WireRouteMode::orthogonal;
                     }
-
-                    if (txn) {
-                        change.valPtr = conn;
-                        txnCtx.submitChange(change);
-                    }
-
-                    Canvas::ConnectionsV2::reprojectConnectionJoints(
-                        *sceneState,
-                        reg,
-                        entity,
-                        prevJoints,
-                        txn ? &txnCtx : nullptr);
-
-                    if (txn) {
-                        txn->end(txnCtx);
-                    }
+                    executeSceneAction("scene.set_connection_style", payload);
                     return;
                 }
 

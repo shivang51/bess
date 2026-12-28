@@ -7,8 +7,59 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <utility>
 #include <vector>
+
+namespace Bess::Core::Canvas {
+    std::string formatPortState(const ::Bess::SimEngine::PortState &state,
+                                PortStateFormat format) {
+        switch (state.signalKind) {
+        case ::Bess::SimEngine::SignalKind::digital:
+            if (format == PortStateFormat::verbose) {
+                switch (state.getLogicState()) {
+                case ::Bess::SimEngine::LogicState::high:
+                    return "High (1)";
+                case ::Bess::SimEngine::LogicState::low:
+                    return "Low (0)";
+                case ::Bess::SimEngine::LogicState::high_z:
+                    return "High-Z (Z)";
+                case ::Bess::SimEngine::LogicState::unknown:
+                    return "Unknown (X)";
+                }
+                return "Low (0)";
+            }
+            switch (state.getLogicState()) {
+            case ::Bess::SimEngine::LogicState::high:
+                return "1";
+            case ::Bess::SimEngine::LogicState::low:
+                return "0";
+            case ::Bess::SimEngine::LogicState::high_z:
+                return "Z";
+            case ::Bess::SimEngine::LogicState::unknown:
+                return "X";
+            }
+            return "0";
+        case ::Bess::SimEngine::SignalKind::scalar:
+            return format == PortStateFormat::badge
+                       ? std::format("{:.3g}", state.scalarValue)
+                       : std::format("{:.4g}", state.scalarValue);
+        case ::Bess::SimEngine::SignalKind::string:
+            if (format == PortStateFormat::badge &&
+                state.stringValue.size() > 8) {
+                return state.stringValue.substr(0, 6) + "..";
+            }
+            return state.stringValue.empty() ? "\"\"" : state.stringValue;
+        case ::Bess::SimEngine::SignalKind::vector:
+            return format == PortStateFormat::verbose
+                       ? std::format("[{} items]", state.vectorValue.size())
+                       : std::format("[{}]", state.vectorValue.size());
+        case ::Bess::SimEngine::SignalKind::none:
+            break;
+        }
+        return "--";
+    }
+} // namespace Bess::Core::Canvas
 
 namespace Bess::Core::Canvas::SlotsV2 {
     namespace {
@@ -94,37 +145,38 @@ namespace Bess::Core::Canvas::SlotsV2 {
 
             return portId;
         }
-
-        void destroyEntityWithTxn(ISceneState &state,
-                                  entt::registry &reg,
-                                  const UUID &entityId,
-                                  TxnContext *txnCtx) {
-            const entt::entity ent = state.findEntity(entityId);
-            if (ent == entt::null || !reg.valid(ent)) {
-                return;
-            }
-            if (auto *anims = reg.try_get<ECS::Comps::Animations>(ent)) {
-                for (auto &[_, animMap] : anims->animations) {
-                    for (auto &[__, clips] : animMap) {
-                        for (auto &clip : clips) {
-                            if (clip) {
-                                clip->stop();
-                            }
-                        }
-                    }
-                }
-            }
-            if (txnCtx && txnCtx->started) {
-                for (const auto &meta : ECS::Comps::getAllComponentMetas()) {
-                    if (!meta.serializable) {
-                        continue;
-                    }
-                    txnCtx->captureRemoveByTId(meta.id, entityId, reg, ent);
-                }
-            }
-            reg.destroy(ent);
-        }
     } // namespace
+
+    std::vector<entt::entity> collectOrderedPorts(const ISceneState &state,
+                                                  const entt::registry &reg,
+                                                  entt::entity nodeEnt,
+                                                  PortDirection dir) {
+        std::vector<std::pair<int, entt::entity>> indexed;
+        const auto *children = reg.try_get<ECS::Comps::Children>(nodeEnt);
+        if (!children) {
+            return {};
+        }
+        for (const UUID &childId : children->children) {
+            const entt::entity cEnt = state.findEntity(childId);
+            if (cEnt == entt::null || !reg.valid(cEnt)) {
+                continue;
+            }
+            const auto *port = reg.try_get<ECS::Comps::Port>(cEnt);
+            if (port && !port->isResizeTrigger && port->dir == dir &&
+                port->idx >= 0) {
+                indexed.emplace_back(port->idx, cEnt);
+            }
+        }
+        std::ranges::sort(indexed, [](const auto &a, const auto &b) {
+            return a.first < b.first;
+        });
+        std::vector<entt::entity> out;
+        out.reserve(indexed.size());
+        for (const auto &[_, e] : indexed) {
+            out.push_back(e);
+        }
+        return out;
+    }
 
     size_t countVisualRows(const PortDescriptor &desc) {
         return desc.portCount() + (desc.isResizeable ? 1u : 0u);
@@ -652,130 +704,7 @@ namespace Bess::Core::Canvas::SlotsV2 {
             toDelete.insert(pid);
         }
 
-        // Detach deleted wires and joints from surviving endpoints.
-        for (const UUID &delId : attachedDependents) {
-            const entt::entity delEnt = state.findEntity(delId);
-            if (delEnt == entt::null || !reg.valid(delEnt)) {
-                continue;
-            }
-            if (const auto *conn = reg.try_get<ECS::Comps::Connection>(delEnt)) {
-                auto detachFromPort = [&](const UUID &portId) {
-                    if (portId == UUID::null || toDelete.contains(portId)) {
-                        return;
-                    }
-                    const entt::entity pEnt = state.findEntity(portId);
-                    if (pEnt == entt::null || !reg.valid(pEnt)) {
-                        return;
-                    }
-                    auto *pc = reg.try_get<ECS::Comps::PortConnections>(pEnt);
-                    if (!pc || !pc->connections.contains(delId)) {
-                        return;
-                    }
-                    TxnChange ch;
-                    if (txnCtx && txnCtx->started) {
-                        ch = txnCtx->initChange<ECS::Comps::PortConnections>(
-                            portId, ChangeType::update);
-                    }
-                    pc->connections.erase(delId);
-                    if (txnCtx && txnCtx->started) {
-                        ch.valPtr = pc;
-                        txnCtx->submitChange(ch);
-                    }
-                };
-
-                const entt::entity startEnt =
-                    state.findEntity(conn->startPortId);
-                if (startEnt != entt::null && reg.valid(startEnt) &&
-                    !toDelete.contains(conn->startPortId)) {
-                    if (auto *joint =
-                            reg.try_get<ECS::Comps::ConnectionJoint>(startEnt);
-                        joint && joint->branchConnections.contains(delId)) {
-                        TxnChange ch;
-                        if (txnCtx && txnCtx->started) {
-                            ch =
-                                txnCtx->initChange<ECS::Comps::ConnectionJoint>(
-                                    conn->startPortId, ChangeType::update);
-                        }
-                        joint->branchConnections.erase(delId);
-                        if (txnCtx && txnCtx->started) {
-                            ch.valPtr = joint;
-                            txnCtx->submitChange(ch);
-                        }
-                    } else {
-                        detachFromPort(conn->startPortId);
-                    }
-                }
-                detachFromPort(conn->endPortId);
-            } else if (const auto *joint =
-                           reg.try_get<ECS::Comps::ConnectionJoint>(delEnt)) {
-                if (joint->hostConnectionId != UUID::null &&
-                    !toDelete.contains(joint->hostConnectionId)) {
-                    const entt::entity hostEnt =
-                        state.findEntity(joint->hostConnectionId);
-                    if (hostEnt != entt::null && reg.valid(hostEnt)) {
-                        if (auto *hostConn =
-                                reg.try_get<ECS::Comps::Connection>(hostEnt);
-                            hostConn && hostConn->joints.contains(delId)) {
-                            TxnChange ch;
-                            if (txnCtx && txnCtx->started) {
-                                ch = txnCtx->initChange<ECS::Comps::Connection>(
-                                    joint->hostConnectionId,
-                                    ChangeType::update);
-                            }
-                            hostConn->joints.erase(delId);
-                            if (txnCtx && txnCtx->started) {
-                                ch.valPtr = hostConn;
-                                txnCtx->submitChange(ch);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Detach any surviving probes watching a removed port.
-        auto probeView = reg.view<ECS::Comps::Id, ECS::Comps::PortProbe>();
-        for (const auto probeEnt : probeView) {
-            auto &probe = probeView.get<ECS::Comps::PortProbe>(probeEnt);
-            if (probe.probedPortId != UUID::null &&
-                removedPortIds.contains(probe.probedPortId)) {
-                const UUID probeId = probeView.get<ECS::Comps::Id>(probeEnt).id;
-                TxnChange ch;
-                if (txnCtx && txnCtx->started) {
-                    ch = txnCtx->initChange<ECS::Comps::PortProbe>(
-                        probeId, ChangeType::update);
-                }
-                probe.probedPortId = UUID::null;
-                if (txnCtx && txnCtx->started) {
-                    ch.valPtr = &probe;
-                    txnCtx->submitChange(ch);
-                }
-                if (auto *hist =
-                        reg.try_get<ECS::Comps::PortProbeHistory>(probeEnt)) {
-                    hist->samples.clear();
-                }
-            }
-        }
-
-        // Remove removed port(s) from parent's Children set.
-        if (auto *children = reg.try_get<ECS::Comps::Children>(nodeEnt)) {
-            TxnChange ch;
-            if (txnCtx && txnCtx->started) {
-                ch = txnCtx->initChange<ECS::Comps::Children>(
-                    idComp->id, ChangeType::update);
-            }
-            for (const UUID &pid : removedPortIds) {
-                children->children.erase(pid);
-            }
-            if (txnCtx && txnCtx->started) {
-                ch.valPtr = children;
-                txnCtx->submitChange(ch);
-            }
-        }
-
-        for (const UUID &delId : toDelete) {
-            destroyEntityWithTxn(state, reg, delId, txnCtx);
-        }
+        ConnectionsV2::detachAndDestroyEntities(state, reg, toDelete, txnCtx);
 
         relayoutNodePorts(state, reg, nodeEnt, txnCtx);
         return true;

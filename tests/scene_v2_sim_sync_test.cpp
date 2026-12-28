@@ -2986,3 +2986,301 @@ TEST_F(SceneV2SimSyncTest,
         app.removeSubSystem<Bess::Core::Animator>();
     }
 }
+
+TEST_F(SceneV2SimSyncTest, ResizePortSideShrinkAndUndoLeavesNoZombies) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace SlotsV2 = Bess::Core::Canvas::SlotsV2;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto txn = session->getSubSystem<Bess::ProjectTxV2>();
+    ASSERT_NE(txn, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+
+    auto execCtx = ActionSys::ActionExecCtx::forScene(
+        session, &state, scene->getSceneId());
+
+    auto inpDef = makeDigitalDef("ResizableInp", 0, 2);
+    inpDef->setBehaviorType(Bess::SimEngine::ComponentBehaviorType::input);
+    inpDef->setOutputSlotsInfo({SlotsGroupType::output, true, 2, {}, {}});
+
+    const UUID inpId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = inpDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(inpId, UUID::null);
+    const entt::entity inpEnt = state.findEntity(inpId);
+    ASSERT_TRUE(inpEnt != entt::null);
+
+    const size_t entitiesWith2Ports = reg.storage<entt::entity>().free_list();
+
+    // Grow 2 -> 3, then shrink 3 -> 2 -> 1 (simulating PropertiesPanel [-] clicks).
+    ASSERT_TRUE(actions
+                    .executeAction("scene.resize_port_side",
+                                   execCtx,
+                                   Actions::ResizePortSidePayload{
+                                       .entityId = inpId,
+                                       .direction = PortDirection::output,
+                                       .delta = 1,
+                                   })
+                    .ok);
+    EXPECT_EQ(
+        SlotsV2::collectOrderedPorts(state, reg, inpEnt, PortDirection::output)
+            .size(),
+        3u);
+
+    ASSERT_TRUE(actions
+                    .executeAction("scene.resize_port_side",
+                                   execCtx,
+                                   Actions::ResizePortSidePayload{
+                                       .entityId = inpId,
+                                       .direction = PortDirection::output,
+                                       .delta = -1,
+                                       .allowDisconnect = true,
+                                   })
+                    .ok);
+    const auto portsAfterShrink =
+        SlotsV2::collectOrderedPorts(state, reg, inpEnt, PortDirection::output);
+    ASSERT_EQ(portsAfterShrink.size(), 2u);
+    for (const entt::entity pEnt : portsAfterShrink) {
+        ASSERT_TRUE(reg.valid(pEnt));
+        EXPECT_TRUE(reg.all_of<ECS::Comps::Port>(pEnt));
+    }
+    EXPECT_EQ(reg.storage<entt::entity>().free_list(), entitiesWith2Ports);
+
+    // Undo shrink -> back to 3 ports; Redo shrink -> back to 2 with no zombies.
+    txn->undo();
+    EXPECT_EQ(
+        SlotsV2::collectOrderedPorts(state, reg, inpEnt, PortDirection::output)
+            .size(),
+        3u);
+
+    txn->redo();
+    EXPECT_EQ(
+        SlotsV2::collectOrderedPorts(state, reg, inpEnt, PortDirection::output)
+            .size(),
+        2u);
+    EXPECT_EQ(reg.storage<entt::entity>().free_list(), entitiesWith2Ports);
+}
+
+TEST_F(SceneV2SimSyncTest,
+       SetConnectionStyleReprojectsJointsAndClearsCustomSegments) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace ConnsV2 = Bess::Core::Canvas::ConnectionsV2;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto txn = session->getSubSystem<Bess::ProjectTxV2>();
+    ASSERT_NE(txn, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+
+    auto execCtx = ActionSys::ActionExecCtx::forScene(
+        session, &state, scene->getSceneId());
+
+    auto srcDef = makeDigitalDef("StyleSrc", 0, 1);
+    srcDef->setBehaviorType(Bess::SimEngine::ComponentBehaviorType::input);
+    auto dstDef = makeDigitalDef("StyleDst", 1, 0);
+    dstDef->setBehaviorType(Bess::SimEngine::ComponentBehaviorType::output);
+
+    const UUID srcId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = srcDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID dstId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(260.f, 80.f, 0.f),
+                               .compDef = dstDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(srcId, UUID::null);
+    ASSERT_NE(dstId, UUID::null);
+
+    const auto srcPorts = Bess::Core::Canvas::SlotsV2::collectOrderedPorts(
+        state, reg, state.findEntity(srcId), PortDirection::output);
+    const auto dstPorts = Bess::Core::Canvas::SlotsV2::collectOrderedPorts(
+        state, reg, state.findEntity(dstId), PortDirection::input);
+    ASSERT_EQ(srcPorts.size(), 1u);
+    ASSERT_EQ(dstPorts.size(), 1u);
+
+    const UUID srcPortId = reg.get<ECS::Comps::Id>(srcPorts[0]).id;
+    const UUID dstPortId = reg.get<ECS::Comps::Id>(dstPorts[0]).id;
+
+    const UUID connId = ConnsV2::connectPortEntities(
+        *session, scene->getSceneId(), srcPortId, dstPortId);
+    ASSERT_NE(connId, UUID::null);
+    const entt::entity connEnt = state.findEntity(connId);
+    ASSERT_TRUE(connEnt != entt::null);
+
+    // Give the orthogonal wire custom segments and place a joint on segment 2.
+    auto &conn = reg.get<ECS::Comps::Connection>(connEnt);
+    conn.hasCustomSegments = true;
+    conn.segments = {
+        {ECS::Comps::WireSegOrientation::horizontal, 60.f},
+        {ECS::Comps::WireSegOrientation::vertical, 80.f},
+        {ECS::Comps::WireSegOrientation::horizontal, 120.f},
+    };
+    ASSERT_TRUE(ConnsV2::ensureConnectionRoute(state, reg, connEnt));
+
+    const UUID jointId = ConnsV2::createJointOnConnection(
+        *session, scene->getSceneId(), connId, 2u, 0.5f);
+    ASSERT_NE(jointId, UUID::null);
+    const entt::entity jointEnt = state.findEntity(jointId);
+    ASSERT_TRUE(jointEnt != entt::null);
+    EXPECT_EQ(reg.get<ECS::Comps::ConnectionJoint>(jointEnt).segIdx, 2u);
+
+    // Switching Orthogonal -> Bezier via scene.set_connection_style must clear
+    // custom segments and reproject the joint onto Bezier segment 0.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.set_connection_style",
+                                   execCtx,
+                                   Actions::SetConnectionStylePayload{
+                                       .connectionId = connId,
+                                       .routeMode =
+                                           ECS::Comps::WireRouteMode::bezier,
+                                   })
+                    .ok);
+
+    const auto &afterConn = reg.get<ECS::Comps::Connection>(connEnt);
+    EXPECT_EQ(afterConn.routeMode, ECS::Comps::WireRouteMode::bezier);
+    EXPECT_FALSE(afterConn.hasCustomSegments);
+    EXPECT_TRUE(afterConn.segments.empty());
+    EXPECT_EQ(reg.get<ECS::Comps::ConnectionJoint>(jointEnt).segIdx, 0u);
+
+    // Undo restores orthogonal mode, custom segments, and joint segIdx == 2.
+    txn->undo();
+    const auto &undoneConn = reg.get<ECS::Comps::Connection>(connEnt);
+    EXPECT_EQ(undoneConn.routeMode, ECS::Comps::WireRouteMode::orthogonal);
+    EXPECT_TRUE(undoneConn.hasCustomSegments);
+    EXPECT_EQ(undoneConn.segments.size(), 3u);
+    EXPECT_EQ(reg.get<ECS::Comps::ConnectionJoint>(jointEnt).segIdx, 2u);
+
+    // Redo reapplies bezier mode and joint reprojection.
+    txn->redo();
+    EXPECT_EQ(reg.get<ECS::Comps::Connection>(connEnt).routeMode,
+              ECS::Comps::WireRouteMode::bezier);
+    EXPECT_EQ(reg.get<ECS::Comps::ConnectionJoint>(jointEnt).segIdx, 0u);
+}
+
+TEST_F(SceneV2SimSyncTest, UndoCreateCompAndWireCleansTransientComps) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace ConnsV2 = Bess::Core::Canvas::ConnectionsV2;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto txn = session->getSubSystem<Bess::ProjectTxV2>();
+    ASSERT_NE(txn, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+
+    auto execCtx = ActionSys::ActionExecCtx::forScene(
+        session, &state, scene->getSceneId());
+
+    auto srcDef = makeDigitalDef("TransientSrc", 0, 1);
+    srcDef->setBehaviorType(Bess::SimEngine::ComponentBehaviorType::input);
+    auto dstDef = makeDigitalDef("TransientDst", 1, 0);
+    dstDef->setBehaviorType(Bess::SimEngine::ComponentBehaviorType::output);
+
+    const UUID srcId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = srcDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID dstId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(200.f, 0.f, 0.f),
+                               .compDef = dstDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(srcId, UUID::null);
+    ASSERT_NE(dstId, UUID::null);
+
+    const entt::entity srcEnt = state.findEntity(srcId);
+    const auto srcPorts = Bess::Core::Canvas::SlotsV2::collectOrderedPorts(
+        state, reg, srcEnt, PortDirection::output);
+    const auto dstPorts = Bess::Core::Canvas::SlotsV2::collectOrderedPorts(
+        state, reg, state.findEntity(dstId), PortDirection::input);
+    ASSERT_EQ(srcPorts.size(), 1u);
+    ASSERT_EQ(dstPorts.size(), 1u);
+
+    // Attach non-serializable transient components before undoing creation.
+    reg.emplace_or_replace<ECS::Comps::Selected>(srcEnt);
+    reg.emplace_or_replace<ECS::Comps::PortStateCache>(srcPorts[0]);
+
+    const UUID connId = ConnsV2::connectPortEntities(
+        *session,
+        scene->getSceneId(),
+        reg.get<ECS::Comps::Id>(srcPorts[0]).id,
+        reg.get<ECS::Comps::Id>(dstPorts[0]).id);
+    ASSERT_NE(connId, UUID::null);
+    ASSERT_TRUE(
+        reg.all_of<ECS::Comps::ConnectionRouteCache>(state.findEntity(connId)));
+
+    // Undo wire creation, then dst creation, then src creation.
+    txn->undo();
+    txn->undo();
+    txn->undo();
+
+    // No zombie entities may remain despite Selected, PortStateCache, and
+    // ConnectionRouteCache being non-serializable.
+    EXPECT_EQ(reg.storage<entt::entity>().free_list(), 0u);
+}
+
+TEST_F(SceneV2SimSyncTest, FormatPortStateModes) {
+    using Bess::Core::Canvas::formatPortState;
+    using Bess::Core::Canvas::PortStateFormat;
+    using Bess::SimEngine::LogicState;
+    using Bess::SimEngine::PortState;
+
+    const auto high = PortState::digital(LogicState::high);
+    EXPECT_EQ(formatPortState(high, PortStateFormat::badge), "1");
+    EXPECT_EQ(formatPortState(high, PortStateFormat::compact), "1");
+    EXPECT_EQ(formatPortState(high, PortStateFormat::verbose), "High (1)");
+
+    const auto highZ = PortState::digital(LogicState::high_z);
+    EXPECT_EQ(formatPortState(highZ, PortStateFormat::badge), "Z");
+    EXPECT_EQ(formatPortState(highZ, PortStateFormat::verbose), "High-Z (Z)");
+
+    const auto longStr = PortState::string("abcdefghij");
+    EXPECT_EQ(formatPortState(longStr, PortStateFormat::badge), "abcdef..");
+    EXPECT_EQ(formatPortState(longStr, PortStateFormat::compact), "abcdefghij");
+    EXPECT_EQ(formatPortState(longStr, PortStateFormat::verbose), "abcdefghij");
+
+    const auto emptyStr = PortState::string("");
+    EXPECT_EQ(formatPortState(emptyStr, PortStateFormat::compact), "\"\"");
+
+    const auto vec = PortState::vector({1.0, 2.0, 3.0});
+    EXPECT_EQ(formatPortState(vec, PortStateFormat::compact), "[3]");
+    EXPECT_EQ(formatPortState(vec, PortStateFormat::verbose), "[3 items]");
+
+    PortState none{};
+    none.signalKind = Bess::SimEngine::SignalKind::none;
+    EXPECT_EQ(formatPortState(none, PortStateFormat::verbose), "--");
+}

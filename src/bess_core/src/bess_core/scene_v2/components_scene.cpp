@@ -14,20 +14,6 @@ namespace Bess::Core::Canvas {
     uint32_t ComponentsScene::s_gridShader = 0;
 
     namespace {
-#define INP_SLOT_TAG "i_slot"
-#define OUT_SLOT_TAG "o_slot"
-#define COMP_TAG "comp"
-
-        inline float getYOff(bool reset = false) {
-            static float yOff = 0.f;
-            if (reset) {
-                yOff = 0.f;
-            }
-
-            yOff += 20.f;
-            return yOff;
-        }
-
         Renderer::Color
         resolvePortColor(const ECS::Comps::PortStateCache *stateCache) {
             if (!stateCache) {
@@ -57,35 +43,163 @@ namespace Bess::Core::Canvas {
             return ViewportTheme::colors.stateLow;
         }
 
-        std::string
-        formatPortStateBadge(const ::Bess::SimEngine::PortState &portState) {
-            switch (portState.signalKind) {
-            case ::Bess::SimEngine::SignalKind::digital:
-                switch (portState.getLogicState()) {
-                case ::Bess::SimEngine::LogicState::high:
-                    return "1";
-                case ::Bess::SimEngine::LogicState::low:
-                    return "0";
-                case ::Bess::SimEngine::LogicState::high_z:
-                    return "Z";
-                case ::Bess::SimEngine::LogicState::unknown:
-                    return "X";
-                }
-                return "0";
-            case ::Bess::SimEngine::SignalKind::scalar:
-                return std::format("{:.3g}", portState.scalarValue);
-            case ::Bess::SimEngine::SignalKind::string:
-                if (portState.stringValue.size() > 8) {
-                    return portState.stringValue.substr(0, 6) + "..";
-                }
-                return portState.stringValue.empty() ? "\"\""
-                                                     : portState.stringValue;
-            case ::Bess::SimEngine::SignalKind::vector:
-                return std::format("[{}]", portState.vectorValue.size());
-            case ::Bess::SimEngine::SignalKind::none:
-                break;
+        // Keeps SimEngine node frames and PortProbe pills sized to fit their
+        // text and ports before SceneUISystem lays out controls and before draw.
+        void syncEntityBounds(
+            ISceneState &sceneState,
+            const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer) {
+            if (!renderer) {
+                return;
             }
-            return "--";
+
+            auto &reg = sceneState.getRegistry();
+            const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
+
+            auto simView = reg.view<ECS::Comps::SimEngineHandle,
+                                    ECS::Comps::Label,
+                                    ECS::Comps::Transform>();
+            for (const entt::entity entity : simView) {
+                const auto &handle =
+                    simView.get<ECS::Comps::SimEngineHandle>(entity);
+                const auto &label = simView.get<ECS::Comps::Label>(entity);
+
+                const float headerTextW =
+                    renderer
+                        ->measureText(label.text,
+                                      {.fontSize = styles.headerFontSize})
+                        .x;
+                float maxInLblW = 0.f;
+                float maxOutLblW = 0.f;
+                size_t inRows = 0;
+                size_t outRows = 0;
+
+                if (const auto *children =
+                        reg.try_get<ECS::Comps::Children>(entity)) {
+                    for (const UUID &childId : children->children) {
+                        const entt::entity cEnt =
+                            sceneState.findEntity(childId);
+                        if (cEnt == entt::null || !reg.valid(cEnt)) {
+                            continue;
+                        }
+                        const auto *port = reg.try_get<ECS::Comps::Port>(cEnt);
+                        if (!port) {
+                            continue;
+                        }
+                        if (port->dir ==
+                            ::Bess::SimEngine::PortDirection::input) {
+                            ++inRows;
+                            if (!port->isResizeTrigger) {
+                                if (const auto *pLbl =
+                                        reg.try_get<ECS::Comps::Label>(cEnt);
+                                    pLbl && !pLbl->text.empty()) {
+                                    const float w =
+                                        renderer
+                                            ->measureText(
+                                                pLbl->text,
+                                                {.fontSize =
+                                                     styles.slotLabelSize})
+                                            .x;
+                                    maxInLblW = std::max(maxInLblW, w);
+                                }
+                            }
+                        } else if (port->dir ==
+                                   ::Bess::SimEngine::PortDirection::output) {
+                            ++outRows;
+                            if (!port->isResizeTrigger) {
+                                if (const auto *pLbl =
+                                        reg.try_get<ECS::Comps::Label>(cEnt);
+                                    pLbl && !pLbl->text.empty()) {
+                                    const float w =
+                                        renderer
+                                            ->measureText(
+                                                pLbl->text,
+                                                {.fontSize =
+                                                     styles.slotLabelSize})
+                                            .x;
+                                    maxOutLblW = std::max(maxOutLblW, w);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                const float headerMinW = headerTextW + (styles.paddingX * 2.f);
+                const float leftColW =
+                    (styles.slotRadius * 2.f) +
+                    (maxInLblW > 0.f ? (4.f + maxInLblW) : 0.f);
+                float rightColW =
+                    (styles.slotRadius * 2.f) +
+                    (maxOutLblW > 0.f ? (4.f + maxOutLblW) : 0.f);
+                if (handle.def &&
+                    handle.def->getBehaviorType() ==
+                        ::Bess::SimEngine::ComponentBehaviorType::output) {
+                    rightColW += 18.f;
+                }
+                const float minWidth = std::max(
+                    {100.f,
+                     headerMinW,
+                     leftColW + rightColW + (styles.paddingX * 2.f) + 12.f});
+                const float minHeight = SlotsV2::computeNodeHeightForRows(
+                    std::max<size_t>(1, std::max(inRows, outRows)));
+
+                auto &tf = simView.get<ECS::Comps::Transform>(entity);
+                if (tf.scale.x < minWidth - 0.5f ||
+                    tf.scale.y < minHeight - 0.5f) {
+                    tf.scale.x = std::max(tf.scale.x, minWidth);
+                    SlotsV2::relayoutNodePorts(
+                        sceneState,
+                        reg,
+                        entity,
+                        nullptr,
+                        std::max(tf.scale.y, minHeight));
+                }
+            }
+
+            constexpr float kProbeNameFontSize = 9.f;
+            constexpr float kProbeBadgeFontSize = 8.5f;
+            constexpr float kProbePillHeight = 26.f;
+
+            auto probeView =
+                reg.view<ECS::Comps::PortProbe, ECS::Comps::Transform>();
+            for (const entt::entity entity : probeView) {
+                const auto &probe = probeView.get<ECS::Comps::PortProbe>(entity);
+                const auto *label = reg.try_get<ECS::Comps::Label>(entity);
+                const std::string name =
+                    (label && !label->text.empty()) ? label->text : "Probe";
+
+                entt::entity portEnt = entt::null;
+                if (probe.probedPortId != UUID::null) {
+                    const entt::entity candidate =
+                        sceneState.findEntity(probe.probedPortId);
+                    if (candidate != entt::null && reg.valid(candidate) &&
+                        reg.all_of<ECS::Comps::Port>(candidate)) {
+                        portEnt = candidate;
+                    }
+                }
+
+                const bool isAttached = portEnt != entt::null;
+                const auto *stateCache =
+                    isAttached ? reg.try_get<ECS::Comps::PortStateCache>(portEnt)
+                               : nullptr;
+                const std::string badgeText =
+                    isAttached
+                        ? (stateCache
+                               ? formatPortState(stateCache->state,
+                                                 PortStateFormat::badge)
+                               : "0")
+                        : "--";
+
+                const glm::vec2 nameSize = renderer->measureText(
+                    name, {.fontSize = kProbeNameFontSize});
+                const glm::vec2 badgeSize = renderer->measureText(
+                    badgeText, {.fontSize = kProbeBadgeFontSize});
+                const float badgeWidth = std::max(20.f, badgeSize.x + 10.f);
+                const float pillWidth =
+                    std::max(84.f, 26.f + nameSize.x + 8.f + badgeWidth + 6.f);
+
+                auto &tf = probeView.get<ECS::Comps::Transform>(entity);
+                tf.scale = {pillWidth, kProbePillHeight};
+            }
         }
 
         void drawOutputIndicators(entt::registry &reg,
@@ -170,7 +284,9 @@ namespace Bess::Core::Canvas {
                 view.renderer->drawCircle(ringProps);
 
                 const std::string badgeText =
-                    stateCache ? formatPortStateBadge(stateCache->state) : "0";
+                    stateCache ? formatPortState(stateCache->state,
+                                                 PortStateFormat::badge)
+                               : "0";
                 constexpr float kLedFontSize = 8.f;
                 const glm::vec2 txtSize = view.renderer->measureText(
                     badgeText, {.fontSize = kLedFontSize});
@@ -243,7 +359,8 @@ namespace Bess::Core::Canvas {
 
             const std::string badgeText =
                 isAttached ? (stateCache
-                                  ? formatPortStateBadge(stateCache->state)
+                                  ? formatPortState(stateCache->state,
+                                                    PortStateFormat::badge)
                                   : "0")
                            : "--";
             const Renderer::Color accentColor =
@@ -252,18 +369,22 @@ namespace Bess::Core::Canvas {
 
             constexpr float kNameFontSize = 9.f;
             constexpr float kBadgeFontSize = 8.5f;
-            const glm::vec2 nameSize =
-                view.renderer->measureText(name, {.fontSize = kNameFontSize});
             const glm::vec2 badgeSize = view.renderer->measureText(
                 badgeText, {.fontSize = kBadgeFontSize});
 
             const float badgeWidth = std::max(20.f, badgeSize.x + 10.f);
-            const float pillHeight = 26.f;
+            const float pillHeight =
+                transform.scale.y > 0.f ? transform.scale.y : 26.f;
             const float pillWidth =
-                std::max(84.f, 26.f + nameSize.x + 8.f + badgeWidth + 6.f);
-
-            auto &mutableTf = reg.get<ECS::Comps::Transform>(entity);
-            mutableTf.scale = {pillWidth, pillHeight};
+                transform.scale.x > 0.f
+                    ? transform.scale.x
+                    : std::max(84.f,
+                               26.f +
+                                   view.renderer
+                                       ->measureText(
+                                           name, {.fontSize = kNameFontSize})
+                                       .x +
+                                   8.f + badgeWidth + 6.f);
 
             const glm::vec3 pos = transform.position;
             const PickingId bodyPickId{
@@ -485,6 +606,7 @@ namespace Bess::Core::Canvas {
         }
 
         if (m_sceneState && view.renderer) {
+            syncEntityBounds(*m_sceneState, view.renderer);
             m_uiSystem.syncEntities(*m_sceneState,
                                     m_uuid,
                                     m_simSyncSystem.getLastSyncedRevision(),
@@ -792,106 +914,10 @@ namespace Bess::Core::Canvas {
             const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
             const auto &label = reg.get<ECS::Comps::Label>(entity);
 
-            // Enforce minimum width and height so titles, port labels, and
-            // resized pin rows never overflow the node frame.
-            if (m_sceneState && view.renderer) {
-                const float headerTextW =
-                    view.renderer
-                        ->measureText(label.text,
-                                      {.fontSize = styles.headerFontSize})
-                        .x;
-                float maxInLblW = 0.f;
-                float maxOutLblW = 0.f;
-                size_t inRows = 0;
-                size_t outRows = 0;
-
-                if (const auto *children =
-                        reg.try_get<ECS::Comps::Children>(entity)) {
-                    for (const UUID &childId : children->children) {
-                        const entt::entity cEnt =
-                            m_sceneState->findEntity(childId);
-                        if (cEnt == entt::null || !reg.valid(cEnt)) {
-                            continue;
-                        }
-                        const auto *port = reg.try_get<ECS::Comps::Port>(cEnt);
-                        if (!port) {
-                            continue;
-                        }
-                        if (port->dir ==
-                            ::Bess::SimEngine::PortDirection::input) {
-                            ++inRows;
-                            if (!port->isResizeTrigger) {
-                                if (const auto *pLbl =
-                                        reg.try_get<ECS::Comps::Label>(cEnt);
-                                    pLbl && !pLbl->text.empty()) {
-                                    const float w =
-                                        view.renderer
-                                            ->measureText(
-                                                pLbl->text,
-                                                {.fontSize =
-                                                     styles.slotLabelSize})
-                                            .x;
-                                    maxInLblW = std::max(maxInLblW, w);
-                                }
-                            }
-                        } else if (port->dir ==
-                                   ::Bess::SimEngine::PortDirection::output) {
-                            ++outRows;
-                            if (!port->isResizeTrigger) {
-                                if (const auto *pLbl =
-                                        reg.try_get<ECS::Comps::Label>(cEnt);
-                                    pLbl && !pLbl->text.empty()) {
-                                    const float w =
-                                        view.renderer
-                                            ->measureText(
-                                                pLbl->text,
-                                                {.fontSize =
-                                                     styles.slotLabelSize})
-                                            .x;
-                                    maxOutLblW = std::max(maxOutLblW, w);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                const float headerMinW = headerTextW + (styles.paddingX * 2.f);
-                const float leftColW =
-                    (styles.slotRadius * 2.f) +
-                    (maxInLblW > 0.f ? (4.f + maxInLblW) : 0.f);
-                float rightColW =
-                    (styles.slotRadius * 2.f) +
-                    (maxOutLblW > 0.f ? (4.f + maxOutLblW) : 0.f);
-                if (handle->def &&
-                    handle->def->getBehaviorType() ==
-                        ::Bess::SimEngine::ComponentBehaviorType::output) {
-                    rightColW += 18.f;
-                }
-                const float minWidth = std::max(
-                    {100.f,
-                     headerMinW,
-                     leftColW + rightColW + (styles.paddingX * 2.f) + 12.f});
-                const float minHeight = SlotsV2::computeNodeHeightForRows(
-                    std::max<size_t>(1, std::max(inRows, outRows)));
-
-                auto &mutableTf = reg.get<ECS::Comps::Transform>(entity);
-                if (mutableTf.scale.x < minWidth - 0.5f ||
-                    mutableTf.scale.y < minHeight - 0.5f) {
-                    mutableTf.scale.x = std::max(mutableTf.scale.x, minWidth);
-                    SlotsV2::relayoutNodePorts(
-                        *m_sceneState,
-                        reg,
-                        entity,
-                        nullptr,
-                        std::max(mutableTf.scale.y, minHeight));
-                }
-            }
-
-            const auto &effectiveTf = reg.get<ECS::Comps::Transform>(entity);
             const auto pickingId = PickingId{.runtimeId = (uint32_t)entity};
-            const auto pos = effectiveTf.position + parentPos;
+            const auto pos = transform.position + parentPos;
 
-            glm::vec2 drawScale = effectiveTf.scale;
+            glm::vec2 drawScale = transform.scale;
             if (const auto *fx =
                     reg.try_get<ECS::Comps::VisualEffect>(entity)) {
                 drawScale += fx->scaleOffset;
@@ -927,7 +953,7 @@ namespace Bess::Core::Canvas {
                 handle->def->getBehaviorType() ==
                     ::Bess::SimEngine::ComponentBehaviorType::output) {
                 drawOutputIndicators(
-                    reg, *m_sceneState, entity, pos, effectiveTf.scale, view);
+                    reg, *m_sceneState, entity, pos, transform.scale, view);
             }
 
         } else if (reg.all_of<ECS::Comps::PortProbe>(entity) && m_sceneState) {

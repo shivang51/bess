@@ -9,6 +9,7 @@
 #include "bess_core/scene/scene_ui/controls/toggle_btn_comp.h"
 #include "bess_core/scene/scene_ui/ui_view.h"
 #include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/scene_v2/slot_ops.h"
 #include "bess_core/settings/viewport_theme.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/logger.h"
@@ -39,53 +40,20 @@ namespace Bess::Core::Canvas {
                 return;
             }
 
-            ActionSystem::ActionExecCtx execCtx;
-            execCtx.projCtx.projSession =
+            auto resolvedSession =
                 session ? session
                         : (appCtx.hasSubSystem<ProjectSession>()
                                ? appCtx.getSubSystem<ProjectSession>()
                                : nullptr);
-            execCtx.sceneCtx.state = sceneState;
-            execCtx.sceneCtx.sceneId = sceneId;
             actionSys->executeAction(
                 "sim.set_input_state",
-                std::move(execCtx),
+                ActionSystem::ActionExecCtx::forScene(
+                    std::move(resolvedSession), sceneState, sceneId),
                 ActionSystem::Actions::SetInputStatePayload{
                     .entityId = entityId,
                     .portIdx = portIdx,
                     .state = state,
                 });
-        }
-
-        std::vector<entt::entity>
-        collectOrderedPorts(const ISceneState &sceneState,
-                            const entt::registry &reg,
-                            entt::entity entity,
-                            ::Bess::SimEngine::PortDirection dir) {
-            std::vector<std::pair<int, entt::entity>> indexed;
-            const auto *children = reg.try_get<ECS::Comps::Children>(entity);
-            if (!children) {
-                return {};
-            }
-            for (const UUID &childId : children->children) {
-                const entt::entity cEnt = sceneState.findEntity(childId);
-                if (cEnt == entt::null || !reg.valid(cEnt)) {
-                    continue;
-                }
-                const auto *port = reg.try_get<ECS::Comps::Port>(cEnt);
-                if (port && port->dir == dir && port->idx >= 0) {
-                    indexed.emplace_back(port->idx, cEnt);
-                }
-            }
-            std::ranges::sort(indexed, [](const auto &a, const auto &b) {
-                return a.first < b.first;
-            });
-            std::vector<entt::entity> out;
-            out.reserve(indexed.size());
-            for (const auto &[_, e] : indexed) {
-                out.push_back(e);
-            }
-            return out;
         }
 
         void applyDigitalToggleColors(UI::ToggleBtnComp &toggle) {
@@ -106,7 +74,7 @@ namespace Bess::Core::Canvas {
                                       ::Bess::SimEngine::PortDirection dir,
                                       const ECS::Comps::Transform &tf) {
             const auto ports =
-                collectOrderedPorts(sceneState, reg, entity, dir);
+                SlotsV2::collectOrderedPorts(sceneState, reg, entity, dir);
             if (!ports.empty()) {
                 if (const auto *portTf =
                         reg.try_get<ECS::Comps::Transform>(ports.front())) {
@@ -118,34 +86,6 @@ namespace Bess::Core::Canvas {
             const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
             return tf.position.y - (tf.scale.y * 0.5f) + styles.headerHeight +
                    styles.paddingY;
-        }
-
-        std::string
-        formatReadoutValue(const ::Bess::SimEngine::PortState &portState) {
-            switch (portState.signalKind) {
-            case ::Bess::SimEngine::SignalKind::scalar:
-                return std::format("{:.4g}", portState.scalarValue);
-            case ::Bess::SimEngine::SignalKind::string:
-                return portState.stringValue.empty() ? "\"\""
-                                                     : portState.stringValue;
-            case ::Bess::SimEngine::SignalKind::vector:
-                return std::format("[{}]", portState.vectorValue.size());
-            case ::Bess::SimEngine::SignalKind::digital:
-                switch (portState.getLogicState()) {
-                case ::Bess::SimEngine::LogicState::high:
-                    return "1";
-                case ::Bess::SimEngine::LogicState::low:
-                    return "0";
-                case ::Bess::SimEngine::LogicState::high_z:
-                    return "Z";
-                case ::Bess::SimEngine::LogicState::unknown:
-                    return "X";
-                }
-                return "0";
-            case ::Bess::SimEngine::SignalKind::none:
-                break;
-            }
-            return "--";
         }
 
         NodeUIProvider makeSimInputProvider() {
@@ -169,7 +109,7 @@ namespace Bess::Core::Canvas {
                     return nullptr;
                 }
                 const auto &reg = ctx.sceneState->getRegistry();
-                const auto ports = collectOrderedPorts(
+                const auto ports = SlotsV2::collectOrderedPorts(
                     *ctx.sceneState,
                     reg,
                     ctx.entity,
@@ -321,7 +261,7 @@ namespace Bess::Core::Canvas {
                     return;
                 }
                 const auto &reg = ctx.sceneState->getRegistry();
-                const auto ports = collectOrderedPorts(
+                const auto ports = SlotsV2::collectOrderedPorts(
                     *ctx.sceneState,
                     reg,
                     ctx.entity,
@@ -345,7 +285,9 @@ namespace Bess::Core::Canvas {
                     if (ctrlComp && cache) {
                         if (auto *toggle =
                                 dynamic_cast<UI::ToggleBtnComp *>(ctrlComp)) {
-                            applyDigitalToggleColors(*toggle);
+                            if (ctx.themeChanged) {
+                                applyDigitalToggleColors(*toggle);
+                            }
                             const bool isHigh =
                                 cache->state.getLogicState() ==
                                 ::Bess::SimEngine::LogicState::high;
@@ -416,7 +358,7 @@ namespace Bess::Core::Canvas {
                     ::Bess::SimEngine::ComponentBehaviorType::output) {
                     return false;
                 }
-                return handle->def->getInputPortDescriptor().signalKind !=
+                return handle->def->getInputPortDescriptor().signalKindAt(0) !=
                        ::Bess::SimEngine::SignalKind::digital;
             };
 
@@ -426,7 +368,7 @@ namespace Bess::Core::Canvas {
                     return nullptr;
                 }
                 const auto &reg = ctx.sceneState->getRegistry();
-                const auto ports = collectOrderedPorts(
+                const auto ports = SlotsV2::collectOrderedPorts(
                     *ctx.sceneState,
                     reg,
                     ctx.entity,
@@ -443,7 +385,10 @@ namespace Bess::Core::Canvas {
                     const auto *cache =
                         reg.try_get<ECS::Comps::PortStateCache>(portEnt);
                     const std::string text =
-                        cache ? formatReadoutValue(cache->state) : "0";
+                        cache
+                            ? formatPortState(cache->state,
+                                              PortStateFormat::compact)
+                            : "0";
 
                     UI::UIElementStyle lblStyle;
                     lblStyle.fontSize = 8.5f;
@@ -484,7 +429,7 @@ namespace Bess::Core::Canvas {
                     return;
                 }
                 const auto &reg = ctx.sceneState->getRegistry();
-                const auto ports = collectOrderedPorts(
+                const auto ports = SlotsV2::collectOrderedPorts(
                     *ctx.sceneState,
                     reg,
                     ctx.entity,
@@ -507,8 +452,8 @@ namespace Bess::Core::Canvas {
                     const auto *cache =
                         reg.try_get<ECS::Comps::PortStateCache>(ports[idx]);
                     if (lblComp && cache) {
-                        const std::string text =
-                            formatReadoutValue(cache->state);
+                        const std::string text = formatPortState(
+                            cache->state, PortStateFormat::compact);
                         if (lblComp->getName() != text) {
                             lblComp->setName(text);
                         }

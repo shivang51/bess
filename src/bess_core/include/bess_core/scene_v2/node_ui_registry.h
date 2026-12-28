@@ -27,6 +27,7 @@ namespace Bess::Core::Canvas {
         std::shared_ptr<Core::Renderer::IRenderer2D> renderer = nullptr;
         std::shared_ptr<ActionSystem::ActionSubSystem> actions = nullptr;
         std::shared_ptr<ProjectSession> session = nullptr;
+        bool themeChanged = false;
     };
 
     // Describes how to build, sync, and position a Yoga/BessTheme UI subtree

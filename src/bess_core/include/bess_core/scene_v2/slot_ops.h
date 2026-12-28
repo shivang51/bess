@@ -9,11 +9,34 @@
 #include "common/types.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace Bess::Core::Canvas {
+    enum class PortStateFormat : uint8_t {
+        badge,
+        compact,
+        verbose,
+    };
+
+    // Formats a simulation port's value for badges, readouts, or inspector rows.
+    BESS_API std::string
+    formatPortState(const ::Bess::SimEngine::PortState &state,
+                    PortStateFormat format = PortStateFormat::compact);
+} // namespace Bess::Core::Canvas
 
 namespace Bess::Core::Canvas::SlotsV2 {
     // Hard cap on dynamically grown ports per side so scripts or runaway actions
     // cannot exhaust memory or break layout.
     constexpr size_t kMaxResizablePorts = 64;
+
+    // Returns real (non-trigger) child port entities on `dir`, sorted by index.
+    BESS_API std::vector<entt::entity>
+    collectOrderedPorts(const ISceneState &state,
+                        const entt::registry &reg,
+                        entt::entity nodeEnt,
+                        ::Bess::SimEngine::PortDirection dir);
 
     BESS_API size_t
     countVisualRows(const ::Bess::SimEngine::PortDescriptor &desc);
