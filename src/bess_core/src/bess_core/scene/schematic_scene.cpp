@@ -1295,6 +1295,141 @@ namespace Bess::Core::Canvas {
         }
     }
 
+    namespace {
+        glm::vec2 getEntityWorldPos2D(const ISceneState &state,
+                                      const entt::registry &reg,
+                                      entt::entity ent) {
+            glm::vec2 pos{0.f};
+            int depthGuard = 0;
+            while (ent != entt::null && reg.valid(ent) && depthGuard++ < 32) {
+                if (const auto *tf = reg.try_get<ECS::Comps::Transform>(ent)) {
+                    pos.x += tf->position.x;
+                    pos.y += tf->position.y;
+                }
+                const auto *parent = reg.try_get<ECS::Comps::Parent>(ent);
+                if (!parent || parent->parentId == UUID::null) {
+                    break;
+                }
+                ent = state.findEntity(parent->parentId);
+            }
+            return pos;
+        }
+
+        template <typename TResolveEndpoint>
+        bool buildSchematicWireRouteInput(const ISceneState &state,
+                                          const entt::registry &reg,
+                                          entt::entity connEnt,
+                                          Connections::WireRouteInput &routeIn,
+                                          TResolveEndpoint &&resolveEndpoint) {
+            const auto *conn = reg.try_get<ECS::Comps::Connection>(connEnt);
+            if (!conn) {
+                return false;
+            }
+            const entt::entity startEnt = state.findEntity(conn->startPortId);
+            const entt::entity endEnt = state.findEntity(conn->endPortId);
+            if (startEnt == entt::null || endEnt == entt::null ||
+                !reg.valid(startEnt) || !reg.valid(endEnt)) {
+                return false;
+            }
+
+            routeIn = {};
+            routeIn.mode = conn->routeMode;
+            routeIn.hasCustomSegments = conn->hasCustomSegments;
+            routeIn.segments = conn->segments;
+
+            if (reg.all_of<ECS::Comps::Port>(startEnt)) {
+                routeIn.hasStartBounds = SchematicScene::getPortSchematicPos(
+                    state,
+                    reg,
+                    startEnt,
+                    routeIn.startPos,
+                    &routeIn.startParentPos,
+                    &routeIn.startParentSize);
+                if (!routeIn.hasStartBounds) {
+                    routeIn.startPos = resolveEndpoint(startEnt);
+                }
+            } else {
+                routeIn.startPos = resolveEndpoint(startEnt);
+            }
+
+            if (reg.all_of<ECS::Comps::Port>(endEnt)) {
+                routeIn.hasEndBounds = SchematicScene::getPortSchematicPos(
+                    state,
+                    reg,
+                    endEnt,
+                    routeIn.endPos,
+                    &routeIn.endParentPos,
+                    &routeIn.endParentSize);
+                if (!routeIn.hasEndBounds) {
+                    routeIn.endPos = resolveEndpoint(endEnt);
+                }
+            } else {
+                routeIn.endPos = resolveEndpoint(endEnt);
+            }
+
+            return true;
+        }
+    } // namespace
+
+    glm::vec2 SchematicScene::getJointSchematicPos(const ISceneState &state,
+                                                   const entt::registry &reg,
+                                                   entt::entity jointEnt,
+                                                   int depth) {
+        if (depth >= 16 || jointEnt == entt::null || !reg.valid(jointEnt)) {
+            return {0.f, 0.f};
+        }
+        if (const auto *joint =
+                reg.try_get<ECS::Comps::ConnectionJoint>(jointEnt)) {
+            const entt::entity hostEnt =
+                state.findEntity(joint->hostConnectionId);
+            if (hostEnt != entt::null && reg.valid(hostEnt)) {
+                std::vector<glm::vec2> hostPts;
+                const auto *hostConn =
+                    reg.try_get<ECS::Comps::Connection>(hostEnt);
+                if (hostConn &&
+                    computeConnectionRoute(
+                        state, reg, hostEnt, hostPts, depth + 1) &&
+                    hostPts.size() >= 2) {
+                    return Connections::evalRoutePoint(
+                        hostPts, hostConn->routeMode, joint->segIdx, joint->t);
+                }
+            }
+        }
+        return getEntityWorldPos2D(state, reg, jointEnt);
+    }
+
+    bool SchematicScene::computeConnectionRoute(
+        const ISceneState &state,
+        const entt::registry &reg,
+        entt::entity connEnt,
+        std::vector<glm::vec2> &outPoints,
+        int depth) {
+        outPoints.clear();
+        if (depth >= 16 || connEnt == entt::null || !reg.valid(connEnt)) {
+            return false;
+        }
+
+        auto resolveEndpoint = [&](entt::entity endpointEnt) -> glm::vec2 {
+            if (reg.all_of<ECS::Comps::Port>(endpointEnt)) {
+                glm::vec2 tip{0.f};
+                if (getPortSchematicPos(state, reg, endpointEnt, tip)) {
+                    return tip;
+                }
+            } else if (reg.all_of<ECS::Comps::ConnectionJoint>(endpointEnt)) {
+                return getJointSchematicPos(state, reg, endpointEnt, depth + 1);
+            }
+            return getEntityWorldPos2D(state, reg, endpointEnt);
+        };
+
+        Connections::WireRouteInput routeIn;
+        if (!buildSchematicWireRouteInput(
+                state, reg, connEnt, routeIn, resolveEndpoint)) {
+            return false;
+        }
+        Connections::computeWireRoute(routeIn, outPoints);
+        return outPoints.size() >= 2;
+    }
+
     glm::vec2 SchematicScene::resolveEndpointSchematicPos(
         entt::registry &reg, entt::entity endpointEnt, int depth) {
         if (!m_sceneState || depth >= 16 || endpointEnt == entt::null ||
@@ -1355,50 +1490,18 @@ namespace Bess::Core::Canvas {
         if (!conn) {
             return false;
         }
-        const entt::entity startEnt =
-            m_sceneState->findEntity(conn->startPortId);
-        const entt::entity endEnt = m_sceneState->findEntity(conn->endPortId);
-        if (startEnt == entt::null || endEnt == entt::null ||
-            !reg.valid(startEnt) || !reg.valid(endEnt)) {
-            return false;
-        }
 
         Connections::WireRouteInput routeIn;
-        routeIn.mode = conn->routeMode;
-        routeIn.hasCustomSegments = conn->hasCustomSegments;
-        routeIn.segments = conn->segments;
-
-        if (reg.all_of<ECS::Comps::Port>(startEnt)) {
-            routeIn.hasStartBounds =
-                getPortSchematicPos(*m_sceneState,
-                                    reg,
-                                    startEnt,
-                                    routeIn.startPos,
-                                    &routeIn.startParentPos,
-                                    &routeIn.startParentSize);
-            if (!routeIn.hasStartBounds) {
-                routeIn.startPos =
-                    resolveEndpointSchematicPos(reg, startEnt, depth + 1);
-            }
-        } else {
-            routeIn.startPos =
-                resolveEndpointSchematicPos(reg, startEnt, depth + 1);
-        }
-
-        if (reg.all_of<ECS::Comps::Port>(endEnt)) {
-            routeIn.hasEndBounds = getPortSchematicPos(*m_sceneState,
-                                                       reg,
-                                                       endEnt,
-                                                       routeIn.endPos,
-                                                       &routeIn.endParentPos,
-                                                       &routeIn.endParentSize);
-            if (!routeIn.hasEndBounds) {
-                routeIn.endPos =
-                    resolveEndpointSchematicPos(reg, endEnt, depth + 1);
-            }
-        } else {
-            routeIn.endPos =
-                resolveEndpointSchematicPos(reg, endEnt, depth + 1);
+        if (!buildSchematicWireRouteInput(
+                *m_sceneState,
+                reg,
+                connEnt,
+                routeIn,
+                [&](entt::entity endpointEnt) {
+                    return resolveEndpointSchematicPos(
+                        reg, endpointEnt, depth + 1);
+                })) {
+            return false;
         }
 
         auto &cache = m_schematicWireCaches[connEnt];

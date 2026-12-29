@@ -55,6 +55,17 @@ namespace Bess::Core::Canvas {
                                         glm::vec2 *outParentCenter = nullptr,
                                         glm::vec2 *outParentSize = nullptr);
 
+        static bool computeConnectionRoute(const ISceneState &state,
+                                           const entt::registry &reg,
+                                           entt::entity connEnt,
+                                           std::vector<glm::vec2> &outPoints,
+                                           int depth = 0);
+
+        static glm::vec2 getJointSchematicPos(const ISceneState &state,
+                                              const entt::registry &reg,
+                                              entt::entity jointEnt,
+                                              int depth = 0);
+
         void init() override;
         void destroy() override;
         void update(TimeMs ts) override;

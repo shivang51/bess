@@ -8642,3 +8642,466 @@ TEST_F(SceneSimSyncTest,
     client.update(Bess::TimeMs(16.0), updCtx);
     EXPECT_FALSE(reg.all_of<ECS::Comps::EntityHovered>(outPortEnt));
 }
+
+TEST_F(SceneSimSyncTest, ModulePortLabelSyncBidirectionalAndAtomicUndo) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace Canvas = Bess::Core::Canvas;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    const UUID sceneId = scene->getSceneId();
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto outerCtx =
+        ActionSys::ActionExecCtx::forScene(session, &state, sceneId);
+
+    const UUID modId = Canvas::Modules::createEmptyModule(
+        *session, sceneId, {0.f, 0.f, 0.f}, "ALU");
+    ASSERT_NE(modId, UUID::null);
+    const entt::entity modEnt = state.findEntity(modId);
+    ASSERT_TRUE(modEnt != entt::null);
+    const auto &modComp = reg.get<ECS::Comps::Module>(modEnt);
+    ASSERT_NE(modComp.innerSceneId, UUID::null);
+
+    auto innerScene = session->scenes().getSceneWithId(modComp.innerSceneId);
+    ASSERT_NE(innerScene, nullptr);
+    auto &innerState = *innerScene->getSceneState();
+    auto &innerReg = innerState.getRegistry();
+    auto innerCtx = ActionSys::ActionExecCtx::forScene(
+        session, &innerState, modComp.innerSceneId);
+
+    const entt::entity modInBndEnt =
+        innerState.findEntity(modComp.inputEntityId);
+    const entt::entity modOutBndEnt =
+        innerState.findEntity(modComp.outputEntityId);
+    ASSERT_TRUE(modInBndEnt != entt::null);
+    ASSERT_TRUE(modOutBndEnt != entt::null);
+
+    const auto outerInPorts = Canvas::Slots::collectOrderedPorts(
+        state, reg, modEnt, PortDirection::input);
+    const auto outerOutPorts = Canvas::Slots::collectOrderedPorts(
+        state, reg, modEnt, PortDirection::output);
+    const auto innerInPorts = Canvas::Slots::collectOrderedPorts(
+        innerState, innerReg, modInBndEnt, PortDirection::output);
+    const auto innerOutPorts = Canvas::Slots::collectOrderedPorts(
+        innerState, innerReg, modOutBndEnt, PortDirection::input);
+    ASSERT_FALSE(outerInPorts.empty());
+    ASSERT_FALSE(outerOutPorts.empty());
+    ASSERT_EQ(outerInPorts.size(), innerInPorts.size());
+    ASSERT_EQ(outerOutPorts.size(), innerOutPorts.size());
+
+    const UUID outerInPortId = reg.get<ECS::Comps::Id>(outerInPorts[0]).id;
+    const UUID outerOutPortId = reg.get<ECS::Comps::Id>(outerOutPorts[0]).id;
+    const UUID innerInPortId =
+        innerReg.get<ECS::Comps::Id>(innerInPorts[0]).id;
+    const UUID innerOutPortId =
+        innerReg.get<ECS::Comps::Id>(innerOutPorts[0]).id;
+
+    const std::string origInName =
+        reg.get<ECS::Comps::Label>(outerInPorts[0]).text;
+    const std::string origOutName =
+        reg.get<ECS::Comps::Label>(outerOutPorts[0]).text;
+
+    // 1. Rename outer Module input port -> inner ModuleInput output port syncs.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.rename_entity",
+                                   outerCtx,
+                                   Actions::RenameEntityPayload{
+                                       .entityId = outerInPortId,
+                                       .name = "CLK",
+                                   })
+                    .ok);
+    EXPECT_EQ(reg.get<ECS::Comps::Label>(outerInPorts[0]).text, "CLK");
+    EXPECT_EQ(innerReg.get<ECS::Comps::Label>(innerInPorts[0]).text, "CLK");
+
+    // A single undo reverts BOTH scenes atomically.
+    txn->undo();
+    EXPECT_EQ(reg.get<ECS::Comps::Label>(outerInPorts[0]).text, origInName);
+    EXPECT_EQ(innerReg.get<ECS::Comps::Label>(innerInPorts[0]).text,
+              origInName);
+
+    txn->redo();
+    EXPECT_EQ(reg.get<ECS::Comps::Label>(outerInPorts[0]).text, "CLK");
+    EXPECT_EQ(innerReg.get<ECS::Comps::Label>(innerInPorts[0]).text, "CLK");
+
+    // 2. Rename outer Module output port -> inner ModuleOutput input port syncs.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.rename_entity",
+                                   outerCtx,
+                                   Actions::RenameEntityPayload{
+                                       .entityId = outerOutPortId,
+                                       .name = "SUM",
+                                   })
+                    .ok);
+    EXPECT_EQ(reg.get<ECS::Comps::Label>(outerOutPorts[0]).text, "SUM");
+    EXPECT_EQ(innerReg.get<ECS::Comps::Label>(innerOutPorts[0]).text, "SUM");
+
+    // 3. Rename inner ModuleInput & ModuleOutput ports -> outer Module syncs.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.rename_entity",
+                                   innerCtx,
+                                   Actions::RenameEntityPayload{
+                                       .entityId = innerInPortId,
+                                       .name = "DATA_IN",
+                                   })
+                    .ok);
+    EXPECT_EQ(innerReg.get<ECS::Comps::Label>(innerInPorts[0]).text, "DATA_IN");
+    EXPECT_EQ(reg.get<ECS::Comps::Label>(outerInPorts[0]).text, "DATA_IN");
+
+    ASSERT_TRUE(actions
+                    .executeAction("scene.rename_entity",
+                                   innerCtx,
+                                   Actions::RenameEntityPayload{
+                                       .entityId = innerOutPortId,
+                                       .name = "CARRY",
+                                   })
+                    .ok);
+    EXPECT_EQ(innerReg.get<ECS::Comps::Label>(innerOutPorts[0]).text, "CARRY");
+    EXPECT_EQ(reg.get<ECS::Comps::Label>(outerOutPorts[0]).text, "CARRY");
+
+    // Undo inner rename reverts both sides back to "SUM".
+    txn->undo();
+    EXPECT_EQ(innerReg.get<ECS::Comps::Label>(innerOutPorts[0]).text, "SUM");
+    EXPECT_EQ(reg.get<ECS::Comps::Label>(outerOutPorts[0]).text, "SUM");
+    EXPECT_NE(origOutName, "SUM");
+}
+
+TEST_F(SceneSimSyncTest,
+       GroupCopyPasteAndDuplicateIncludesMembersAndInternalWires) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace Canvas = Bess::Core::Canvas;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    const UUID sceneId = scene->getSceneId();
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(session, &state, sceneId);
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto inpDef = catalog.getComponentDefinition("Digital Input");
+    auto outDef = catalog.getComponentDefinition("Digital Output");
+    ASSERT_NE(inpDef, nullptr);
+    ASSERT_NE(outDef, nullptr);
+
+    const UUID inId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = {0.f, 0.f, 0.f},
+                               .compDef = inpDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID outId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = {200.f, 0.f, 0.f},
+                               .compDef = outDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(inId, UUID::null);
+    ASSERT_NE(outId, UUID::null);
+
+    const auto inOutPorts = Canvas::Slots::collectOrderedPorts(
+        state, reg, state.findEntity(inId), PortDirection::output);
+    const auto outInPorts = Canvas::Slots::collectOrderedPorts(
+        state, reg, state.findEntity(outId), PortDirection::input);
+    ASSERT_FALSE(inOutPorts.empty());
+    ASSERT_FALSE(outInPorts.empty());
+
+    const UUID srcPortId = reg.get<ECS::Comps::Id>(inOutPorts[0]).id;
+    const UUID dstPortId = reg.get<ECS::Comps::Id>(outInPorts[0]).id;
+    ASSERT_TRUE(actions
+                    .executeAction("scene.connect_ports",
+                                   execCtx,
+                                   Canvas::Connections::ConnectPortsUserData{
+                                       .portAId = srcPortId,
+                                       .portBId = dstPortId,
+                                   })
+                    .ok);
+
+    // Group the two connected nodes.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(inId));
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(outId));
+    const UUID innerGroupId =
+        actions.executeAction("scene.add_group", execCtx).valueOr(UUID::null);
+    ASSERT_NE(innerGroupId, UUID::null);
+
+    // Also add a third node and wrap innerGroup + third node in an outer group
+    // to exercise nested group copying.
+    const UUID extraId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = {100.f, 160.f, 0.f},
+                               .compDef = outDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(extraId, UUID::null);
+
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(extraId));
+    const UUID outerGroupId =
+        actions.executeAction("scene.add_group", execCtx).valueOr(UUID::null);
+    ASSERT_NE(outerGroupId, UUID::null);
+    reg.get<ECS::Comps::GroupNode>(state.findEntity(outerGroupId))
+        .memberIds.insert(innerGroupId);
+
+    ASSERT_EQ(reg.view<ECS::Comps::GroupNode>().size(), 2u);
+    ASSERT_EQ(reg.view<ECS::Comps::SimEngineHandle>().size(), 3u);
+    ASSERT_EQ(reg.view<ECS::Comps::Connection>().size(), 1u);
+
+    // Select ONLY the outer group and copy + paste.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(outerGroupId));
+
+    ASSERT_TRUE(actions.executeAction("scene.copy", execCtx).ok);
+    ASSERT_TRUE(actions
+                    .executeAction("scene.paste",
+                                   execCtx,
+                                   Actions::PasteEntitiesPayload{
+                                       .targetPos = glm::vec2{500.f, 500.f},
+                                   })
+                    .ok);
+
+    // Both groups, all 3 sim nodes, and the internal wire must be cloned.
+    EXPECT_EQ(reg.view<ECS::Comps::GroupNode>().size(), 4u);
+    EXPECT_EQ(reg.view<ECS::Comps::SimEngineHandle>().size(), 6u);
+    EXPECT_EQ(reg.view<ECS::Comps::Connection>().size(), 2u);
+
+    // Original groups must remain untouched and cloned groups must reference
+    // only cloned members.
+    const auto &origOuterMembers =
+        reg.get<ECS::Comps::GroupNode>(state.findEntity(outerGroupId))
+            .memberIds;
+    EXPECT_TRUE(origOuterMembers.contains(innerGroupId));
+    EXPECT_TRUE(origOuterMembers.contains(extraId));
+
+    size_t clonedGroupsChecked = 0;
+    reg.view<ECS::Comps::Id, ECS::Comps::GroupNode>().each(
+        [&](entt::entity,
+            const ECS::Comps::Id &id,
+            const ECS::Comps::GroupNode &grp) {
+            if (id.id == innerGroupId || id.id == outerGroupId) {
+                return;
+            }
+            ++clonedGroupsChecked;
+            EXPECT_EQ(grp.memberIds.size(), 2u);
+            for (const UUID &mId : grp.memberIds) {
+                EXPECT_NE(mId, inId);
+                EXPECT_NE(mId, outId);
+                EXPECT_NE(mId, extraId);
+                EXPECT_NE(mId, innerGroupId);
+                EXPECT_NE(mId, outerGroupId);
+                EXPECT_TRUE(state.findEntity(mId) != entt::null);
+            }
+        });
+    EXPECT_EQ(clonedGroupsChecked, 2u);
+
+    // Verify cloned wire also created a valid simulation connection.
+    size_t connectedSimOutputs = 0;
+    reg.view<ECS::Comps::SimEngineHandle>().each(
+        [&](const ECS::Comps::SimEngineHandle &h) {
+            if (h.simId == UUID::null) {
+                return;
+            }
+            const auto bundle = session->sim().getConnections(h.simId);
+            for (const auto &edges : bundle.outputs) {
+                connectedSimOutputs += edges.size();
+            }
+        });
+    EXPECT_EQ(connectedSimOutputs, 2u);
+
+    // Undo cleanly removes the entire pasted nested group and its members.
+    txn->undo();
+    EXPECT_EQ(reg.view<ECS::Comps::GroupNode>().size(), 2u);
+    EXPECT_EQ(reg.view<ECS::Comps::SimEngineHandle>().size(), 3u);
+    EXPECT_EQ(reg.view<ECS::Comps::Connection>().size(), 1u);
+
+    // Duplicate (Ctrl+D) with only innerGroup selected clones inner group +
+    // its 2 members + internal wire cleanly.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(innerGroupId));
+    ASSERT_TRUE(actions
+                    .executeAction("scene.duplicate",
+                                   execCtx,
+                                   Actions::PasteEntitiesPayload{
+                                       .targetPos = glm::vec2{-300.f, 0.f},
+                                   })
+                    .ok);
+    EXPECT_EQ(reg.view<ECS::Comps::GroupNode>().size(), 3u);
+    EXPECT_EQ(reg.view<ECS::Comps::SimEngineHandle>().size(), 5u);
+    EXPECT_EQ(reg.view<ECS::Comps::Connection>().size(), 2u);
+}
+
+TEST_F(SceneSimSyncTest, SchematicWireSegmentDragAndHoverUseSchematicRoute) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace Canvas = Bess::Core::Canvas;
+    using Bess::Core::Viewport::SceneCursor;
+    using Bess::Core::Viewport::ViewportMode;
+
+    auto &app = Bess::GAppContext::getInstance();
+    if (!app.hasSubSystem<Bess::InputSubSystem>()) {
+        app.addSubSystem<Bess::InputSubSystem>()->onInit();
+    }
+    auto inpSub = app.getSubSystem<Bess::InputSubSystem>();
+    ASSERT_NE(inpSub, nullptr);
+    inpSub->onBeginFrame();
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    const UUID sceneId = scene->getSceneId();
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(session, &state, sceneId);
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto inpDef = catalog.getComponentDefinition("Digital Input");
+    auto outDef = catalog.getComponentDefinition("Digital Output");
+    ASSERT_NE(inpDef, nullptr);
+    ASSERT_NE(outDef, nullptr);
+
+    const UUID inId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = {0.f, 0.f, 0.f},
+                               .compDef = inpDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID outId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = {300.f, 120.f, 0.f},
+                               .compDef = outDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(inId, UUID::null);
+    ASSERT_NE(outId, UUID::null);
+
+    const auto inOutPorts = Canvas::Slots::collectOrderedPorts(
+        state, reg, state.findEntity(inId), PortDirection::output);
+    const auto outInPorts = Canvas::Slots::collectOrderedPorts(
+        state, reg, state.findEntity(outId), PortDirection::input);
+    ASSERT_FALSE(inOutPorts.empty());
+    ASSERT_FALSE(outInPorts.empty());
+
+    const UUID connId =
+        actions
+            .executeAction("scene.connect_ports",
+                           execCtx,
+                           Canvas::Connections::ConnectPortsUserData{
+                               .portAId =
+                                   reg.get<ECS::Comps::Id>(inOutPorts[0]).id,
+                               .portBId =
+                                   reg.get<ECS::Comps::Id>(outInPorts[0]).id,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(connId, UUID::null);
+    const entt::entity connEnt = state.findEntity(connId);
+    ASSERT_TRUE(connEnt != entt::null);
+
+    // Clear any normal-view ConnectionRouteCache so schematic hover/drag must
+    // rely solely on SchematicScene's route.
+    if (reg.all_of<ECS::Comps::ConnectionRouteCache>(connEnt)) {
+        reg.remove<ECS::Comps::ConnectionRouteCache>(connEnt);
+    }
+
+    std::vector<glm::vec2> schemPts;
+    ASSERT_TRUE(Canvas::SchematicScene::computeConnectionRoute(
+        state, reg, connEnt, schemPts));
+    ASSERT_GE(schemPts.size(), 4u);
+
+    auto &conn = reg.get<ECS::Comps::Connection>(connEnt);
+    bool midIsVert = false;
+    ASSERT_TRUE(Canvas::Connections::getWireSegmentOrientation(
+        schemPts, conn.routeMode, 1u, midIsVert));
+    EXPECT_TRUE(midIsVert);
+
+    // Hovering segment 1 (vertical) in schematic mode requests resizeHorizontal
+    // cursor even without a normal-view ConnectionRouteCache.
+    auto vpCtx = std::make_shared<Bess::Core::Viewport::ViewportContext>();
+    vpCtx->mode = ViewportMode::schematic;
+    vpCtx->transform.size = {800.f, 600.f};
+    vpCtx->inputCtx.mousePos = {400.f, 300.f};
+    vpCtx->inputCtx.pickingId =
+        Bess::PickingId{static_cast<uint32_t>(connEnt), 1u};
+    auto camera = std::make_shared<Bess::Camera>(800.f, 600.f);
+
+    Bess::Core::ViewportClient client;
+    client.init();
+    client.attachScene(scene);
+
+    Bess::Canvas::ViewportUpdateContext updCtx{
+        .isFocused = true,
+        .camera = camera,
+        .viewportCtx = vpCtx,
+        .renderer = nullptr,
+        .pickingTexture = 0,
+    };
+    client.update(Bess::TimeMs(16.0), updCtx);
+    EXPECT_EQ(vpCtx->inputCtx.cursorRequest.cursor,
+              SceneCursor::resizeHorizontal);
+
+    // Drag the middle vertical segment by +35px in X and verify schematic route
+    // reflects the shift.
+    const float origMidX = schemPts[1].x;
+    const auto prepMid = Canvas::Connections::prepareWireSegmentDrag(
+        conn, schemPts, 1u, false);
+    ASSERT_TRUE(prepMid.valid);
+    EXPECT_TRUE(prepMid.isVerticalSeg);
+    const float initPrev = conn.segments[prepMid.activeSegIdx - 1].delta;
+    const bool hasNext =
+        static_cast<size_t>(prepMid.activeSegIdx + 1) + 1 < conn.segments.size();
+    const float initNext =
+        hasNext ? conn.segments[prepMid.activeSegIdx + 1].delta : 0.f;
+    Canvas::Connections::applyWireSegmentDragDelta(
+        conn, prepMid.activeSegIdx, 35.f, initPrev, initNext, hasNext);
+
+    std::vector<glm::vec2> draggedPts;
+    ASSERT_TRUE(Canvas::SchematicScene::computeConnectionRoute(
+        state, reg, connEnt, draggedPts));
+    ASSERT_GE(draggedPts.size(), 4u);
+    EXPECT_NEAR(draggedPts[1].x, origMidX + 35.f, 0.5f);
+    EXPECT_NEAR(draggedPts[2].x, origMidX + 35.f, 0.5f);
+
+    // Also test dragging the head segment (segIdx = 0 -> splits head and shifts Y).
+    const auto prepHead = Canvas::Connections::prepareWireSegmentDrag(
+        conn, draggedPts, 0u, false);
+    ASSERT_TRUE(prepHead.valid);
+    EXPECT_FALSE(prepHead.isVerticalSeg);
+    const float initHeadPrev = conn.segments[prepHead.activeSegIdx - 1].delta;
+    const bool hasHeadNext =
+        static_cast<size_t>(prepHead.activeSegIdx + 1) + 1 <
+        conn.segments.size();
+    const float initHeadNext =
+        hasHeadNext ? conn.segments[prepHead.activeSegIdx + 1].delta : 0.f;
+    Canvas::Connections::applyWireSegmentDragDelta(conn,
+                                                   prepHead.activeSegIdx,
+                                                   -25.f,
+                                                   initHeadPrev,
+                                                   initHeadNext,
+                                                   hasHeadNext);
+
+    std::vector<glm::vec2> splitPts;
+    ASSERT_TRUE(Canvas::SchematicScene::computeConnectionRoute(
+        state, reg, connEnt, splitPts));
+    EXPECT_GT(splitPts.size(), draggedPts.size());
+    EXPECT_NEAR(splitPts[prepHead.activeSegIdx].y,
+                draggedPts[0].y - 25.f,
+                0.5f);
+}

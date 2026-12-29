@@ -172,6 +172,8 @@ namespace Bess::UI {
         m_portInputScalarBuffers.clear();
         m_editingPortInputStr = -1;
         m_portInputStrBuffers.clear();
+        m_editingPortLabelId = UUID::null;
+        m_portLabelBuffers.clear();
         m_textContentBuffer.clear();
         m_editingTextContent = false;
         m_draggingTextFontSize = false;
@@ -678,6 +680,9 @@ namespace Bess::UI {
             }
 
             if (!inputPorts.empty() || !outputPorts.empty()) {
+                const bool portsEditable =
+                    reg.any_of<ECS::Comps::Module, ECS::Comps::ModuleBoundary>(
+                        ent);
                 ImGui::Separator();
                 ImGui::TextDisabled("Ports");
                 if (ImGui::BeginTable(
@@ -717,10 +722,45 @@ namespace Bess::UI {
 
                             ImGui::TableNextRow();
                             ImGui::TableSetColumnIndex(0);
+                            ImGui::AlignTextToFramePadding();
                             ImGui::TextUnformatted(dirTag);
                             ImGui::TableSetColumnIndex(1);
-                            ImGui::TextUnformatted(pName.c_str());
+                            if (portsEditable && actionSys && pLbl &&
+                                reg.all_of<ECS::Comps::Id>(pEnt)) {
+                                const UUID portId =
+                                    reg.get<ECS::Comps::Id>(pEnt).id;
+                                auto &buf = m_portLabelBuffers[portId];
+                                if (m_editingPortLabelId != portId) {
+                                    buf = pLbl->text;
+                                }
+                                ImGui::PushID(dirTag);
+                                ImGui::PushID(port.idx);
+                                ImGui::SetNextItemWidth(-FLT_MIN);
+                                Widgets::TextBox("##PortLabel", buf);
+                                if (ImGui::IsItemActive()) {
+                                    m_editingPortLabelId = portId;
+                                } else if (m_editingPortLabelId == portId) {
+                                    m_editingPortLabelId = UUID::null;
+                                }
+                                if (ImGui::IsItemDeactivatedAfterEdit()) {
+                                    actionSys->executeAction(
+                                        "scene.rename_entity",
+                                        Core::ActionSystem::ActionExecCtx::
+                                            forScene(session,
+                                                     sceneState.get(),
+                                                     sceneId),
+                                        Actions::RenameEntityPayload{
+                                            .entityId = portId,
+                                            .name = buf,
+                                        });
+                                }
+                                ImGui::PopID();
+                                ImGui::PopID();
+                            } else {
+                                ImGui::TextUnformatted(pName.c_str());
+                            }
                             ImGui::TableSetColumnIndex(2);
+                            ImGui::AlignTextToFramePadding();
                             ImGui::TextUnformatted(stateTxt.c_str());
                         }
                     };

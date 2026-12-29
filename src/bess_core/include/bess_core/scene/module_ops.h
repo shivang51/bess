@@ -77,4 +77,12 @@ namespace Bess::Core::Canvas::Modules {
                                            entt::entity boundaryPortEnt,
                                            const std::string &newLabel,
                                            TxnContext *txnCtx);
+
+    // Mirrors a port rename on an outer Module entity onto its paired inner
+    // Module Input/Output boundary port in the same transaction.
+    BESS_API void syncInnerModulePortLabel(ProjectSession &session,
+                                           const UUID &ownerSceneId,
+                                           entt::entity modulePortEnt,
+                                           const std::string &newLabel,
+                                           TxnContext *txnCtx = nullptr);
 } // namespace Bess::Core::Canvas::Modules

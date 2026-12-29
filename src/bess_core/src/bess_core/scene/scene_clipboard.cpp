@@ -32,6 +32,70 @@ namespace Bess::Core::Canvas {
                     collectWithDescendants(state, reg, childId, out);
                 }
             }
+            if (const auto *group = reg.try_get<ECS::Comps::GroupNode>(ent)) {
+                for (const UUID &memberId : group->memberIds) {
+                    const entt::entity memberEnt = state.findEntity(memberId);
+                    if (memberEnt == entt::null || !reg.valid(memberEnt) ||
+                        reg.all_of<ECS::Comps::ModuleBoundary>(memberEnt)) {
+                        continue;
+                    }
+                    collectWithDescendants(state, reg, memberId, out);
+                }
+            }
+        }
+
+        void expandInternalConnections(const ISceneState &sceneState,
+                                       const entt::registry &reg,
+                                       OrderedSet<UUID> &copiedIds) {
+            bool changed = true;
+            while (changed) {
+                changed = false;
+
+                reg.view<ECS::Comps::Id, ECS::Comps::Connection>().each(
+                    [&](entt::entity,
+                        const ECS::Comps::Id &id,
+                        const ECS::Comps::Connection &conn) {
+                        if (copiedIds.contains(id.id) ||
+                            !copiedIds.contains(conn.endPortId)) {
+                            return;
+                        }
+                        if (copiedIds.contains(conn.startPortId)) {
+                            copiedIds.insert(id.id);
+                            changed = true;
+                            return;
+                        }
+                        const entt::entity startEnt =
+                            sceneState.findEntity(conn.startPortId);
+                        if (startEnt != entt::null && reg.valid(startEnt)) {
+                            if (const auto *joint =
+                                    reg.try_get<ECS::Comps::ConnectionJoint>(
+                                        startEnt);
+                                joint &&
+                                copiedIds.contains(joint->hostConnectionId)) {
+                                copiedIds.insert(conn.startPortId);
+                                copiedIds.insert(id.id);
+                                changed = true;
+                            }
+                        }
+                    });
+
+                reg.view<ECS::Comps::Id, ECS::Comps::ConnectionJoint>().each(
+                    [&](entt::entity,
+                        const ECS::Comps::Id &id,
+                        const ECS::Comps::ConnectionJoint &joint) {
+                        if (copiedIds.contains(id.id) ||
+                            !copiedIds.contains(joint.hostConnectionId)) {
+                            return;
+                        }
+                        for (const UUID &branchId : joint.branchConnections) {
+                            if (copiedIds.contains(branchId)) {
+                                copiedIds.insert(id.id);
+                                changed = true;
+                                break;
+                            }
+                        }
+                    });
+            }
         }
 
         UUID remapOrNull(const HashMap<UUID, UUID> &map, const UUID &orig) {
@@ -137,55 +201,7 @@ namespace Bess::Core::Canvas {
 
         // Pull in internal wires and nested joints whose endpoints stay inside
         // the copied subgraph.
-        bool changed = true;
-        while (changed) {
-            changed = false;
-
-            reg.view<ECS::Comps::Id, ECS::Comps::Connection>().each(
-                [&](entt::entity,
-                    const ECS::Comps::Id &id,
-                    const ECS::Comps::Connection &conn) {
-                    if (copiedIds.contains(id.id) ||
-                        !copiedIds.contains(conn.endPortId)) {
-                        return;
-                    }
-                    if (copiedIds.contains(conn.startPortId)) {
-                        copiedIds.insert(id.id);
-                        changed = true;
-                        return;
-                    }
-                    const entt::entity startEnt =
-                        sceneState.findEntity(conn.startPortId);
-                    if (startEnt != entt::null && reg.valid(startEnt)) {
-                        if (const auto *joint =
-                                reg.try_get<ECS::Comps::ConnectionJoint>(
-                                    startEnt);
-                            joint &&
-                            copiedIds.contains(joint->hostConnectionId)) {
-                            copiedIds.insert(conn.startPortId);
-                            copiedIds.insert(id.id);
-                            changed = true;
-                        }
-                    }
-                });
-
-            reg.view<ECS::Comps::Id, ECS::Comps::ConnectionJoint>().each(
-                [&](entt::entity,
-                    const ECS::Comps::Id &id,
-                    const ECS::Comps::ConnectionJoint &joint) {
-                    if (copiedIds.contains(id.id) ||
-                        !copiedIds.contains(joint.hostConnectionId)) {
-                        return;
-                    }
-                    for (const UUID &branchId : joint.branchConnections) {
-                        if (copiedIds.contains(branchId)) {
-                            copiedIds.insert(id.id);
-                            changed = true;
-                            break;
-                        }
-                    }
-                });
-        }
+        expandInternalConnections(sceneState, reg, copiedIds);
 
         return copyIds(session, sceneState, copiedIds);
     }
@@ -214,6 +230,22 @@ namespace Bess::Core::Canvas {
         clear();
 
         const auto &reg = sceneState.getRegistry();
+        OrderedSet<UUID> expandedIds;
+        bool hadGroupExpansion = false;
+        for (const UUID &entId : copiedIds) {
+            const size_t before = expandedIds.size();
+            collectWithDescendants(sceneState, reg, entId, expandedIds);
+            const entt::entity ent = sceneState.findEntity(entId);
+            if (ent != entt::null && reg.valid(ent) &&
+                reg.all_of<ECS::Comps::GroupNode>(ent) &&
+                expandedIds.size() > before + 1) {
+                hadGroupExpansion = true;
+            }
+        }
+        if (hadGroupExpansion) {
+            expandInternalConnections(sceneState, reg, expandedIds);
+        }
+
         const auto &metas = ECS::Comps::getAllComponentMetas();
         const uint32_t idTid = ECS::Comps::getId<ECS::Comps::Id>();
         auto &sim = session.sim();
@@ -222,8 +254,8 @@ namespace Bess::Core::Canvas {
         glm::vec2 maxPos{std::numeric_limits<float>::lowest()};
         bool hasBounds = false;
 
-        m_entities.reserve(copiedIds.size());
-        for (const UUID &entId : copiedIds) {
+        m_entities.reserve(expandedIds.size());
+        for (const UUID &entId : expandedIds) {
             const entt::entity ent = sceneState.findEntity(entId);
             if (ent == entt::null || !reg.valid(ent)) {
                 continue;

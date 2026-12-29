@@ -1278,6 +1278,12 @@ namespace Bess::Core::ActionSystem {
                             ent,
                             label.text,
                             &txnCtx);
+                        Canvas::Modules::syncInnerModulePortLabel(
+                            *sess,
+                            ctx.sceneCtx.sceneId,
+                            ent,
+                            label.text,
+                            &txnCtx);
                     }
                     txnScope.commit();
                     return ActionResult::success(label.text);

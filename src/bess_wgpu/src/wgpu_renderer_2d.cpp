@@ -1760,6 +1760,7 @@ namespace Bess::Wgpu {
             PathStrokeOpaqueNoPicking,
             PathStrokeTransparent,
             PathStrokeTransparentNoPicking,
+            PathStrokeStencilClear,
             Text,
             BitmapText,
         };
@@ -2109,6 +2110,14 @@ namespace Bess::Wgpu {
                 sizeof(PathInstance));
             renderPass.Draw(range.vertexCount, 1, 0, 0);
             m_impl->stats.drawCallCount++;
+            if (transparent) {
+                passState.setPipeline(
+                    renderPass,
+                    {RenderPipelineKind::PathStrokeStencilClear, 0},
+                    m_impl->pathPipeline->getStrokeStencilClearPipeline());
+                renderPass.Draw(range.vertexCount, 1, 0, 0);
+                m_impl->stats.drawCallCount++;
+            }
         };
 
         auto renderPathStrokeBatch = [&](const PathStrokeBatch &batch,

@@ -128,6 +128,38 @@ namespace Bess::Core {
                 sceneState, reg, mouseWorld, excludeJointId, hitRadius);
         }
 
+        bool resolveActiveConnectionRoute(const Canvas::ISceneState &sceneState,
+                                          entt::registry &reg,
+                                          entt::entity connEnt,
+                                          bool isSchematic,
+                                          std::vector<glm::vec2> &outPoints) {
+            if (isSchematic) {
+                return Canvas::SchematicScene::computeConnectionRoute(
+                    sceneState, reg, connEnt, outPoints);
+            }
+            if (!Canvas::Connections::ensureConnectionRoute(
+                    sceneState, reg, connEnt)) {
+                return false;
+            }
+            outPoints =
+                reg.get<Canvas::ECS::Comps::ConnectionRouteCache>(connEnt)
+                    .points;
+            return outPoints.size() >= 2;
+        }
+
+        glm::vec2 resolveActiveJointPos(const Canvas::ISceneState &sceneState,
+                                        entt::registry &reg,
+                                        entt::entity jointEnt,
+                                        bool isSchematic) {
+            if (isSchematic) {
+                return Canvas::SchematicScene::getJointSchematicPos(
+                    sceneState, reg, jointEnt);
+            }
+            const glm::vec3 p =
+                Canvas::Connections::getJointWorldPos(sceneState, reg, jointEnt);
+            return {p.x, p.y};
+        }
+
         ActionSystem::MetaKey
         getMetaKeyState(const std::shared_ptr<InputSubSystem> &inputSubSystem) {
             ActionSystem::MetaKey metaKeyState = ActionSystem::MetaKey::none;
@@ -334,7 +366,8 @@ namespace Bess::Core {
         Canvas::ISceneState &sceneState,
         const glm::vec2 &worldMin,
         const glm::vec2 &worldMax,
-        bool additive) {
+        bool additive,
+        bool isSchematic) {
         auto &reg = sceneState.getRegistry();
         const glm::vec2 boxMin = glm::min(worldMin, worldMax);
         const glm::vec2 boxMax = glm::max(worldMin, worldMax);
@@ -344,6 +377,7 @@ namespace Bess::Core {
         }
 
         size_t matched = 0;
+        std::vector<glm::vec2> routePts;
         auto rootView = reg.view<Canvas::ECS::Comps::Id>(
             entt::exclude<Canvas::ECS::Comps::Parent>);
         for (const entt::entity ent : rootView) {
@@ -354,17 +388,14 @@ namespace Bess::Core {
             bool hit = false;
             if (const auto *conn =
                     reg.try_get<Canvas::ECS::Comps::Connection>(ent)) {
-                if (Canvas::Connections::ensureConnectionRoute(
-                        sceneState, reg, ent)) {
-                    const auto &cache =
-                        reg.get<Canvas::ECS::Comps::ConnectionRouteCache>(ent);
+                if (resolveActiveConnectionRoute(
+                        sceneState, reg, ent, isSchematic, routePts)) {
                     hit = wireHitsBox(
-                        cache.points, conn->routeMode, boxMin, boxMax);
+                        routePts, conn->routeMode, boxMin, boxMax);
                 }
             } else if (reg.all_of<Canvas::ECS::Comps::ConnectionJoint>(ent)) {
-                const glm::vec3 jPos =
-                    Canvas::Connections::getJointWorldPos(sceneState, reg, ent);
-                const glm::vec2 p{jPos.x, jPos.y};
+                const glm::vec2 p =
+                    resolveActiveJointPos(sceneState, reg, ent, isSchematic);
                 constexpr float kJointHitRadius = 5.f;
                 hit = boxesOverlap(p - glm::vec2(kJointHitRadius),
                                    p + glm::vec2(kJointHitRadius),
@@ -414,8 +445,13 @@ namespace Bess::Core {
         }
         const glm::vec2 w0 = ctx.camera->toWorldPos(selBox.startPos);
         const glm::vec2 w1 = ctx.camera->toWorldPos(selBox.endPos);
-        selectEntitiesInBox(
-            *m_attachedScene->getSceneState(), w0, w1, selBox.isAdditive);
+        const bool isSchematic =
+            ctx.viewportCtx && ctx.viewportCtx->isSchematicMode();
+        selectEntitiesInBox(*m_attachedScene->getSceneState(),
+                            w0,
+                            w1,
+                            selBox.isAdditive,
+                            isSchematic);
     }
 
     ActionSystem::ActionResult
@@ -617,7 +653,8 @@ namespace Bess::Core {
 
     void ViewportClient::updateHoverState(const ViewportUpdateContext &ctx) {
         const auto &pickingId = m_frameState.pickingId;
-        auto &reg = m_attachedScene->getSceneState()->getRegistry();
+        auto sceneState = m_attachedScene->getSceneState();
+        auto &reg = sceneState->getRegistry();
 
         const auto *uiSys =
             m_attachedScene ? m_attachedScene->getUISystem() : nullptr;
@@ -693,13 +730,13 @@ namespace Bess::Core {
             } else if (const auto *conn =
                            reg.try_get<Canvas::ECS::Comps::Connection>(
                                newEntity)) {
-                const auto *cache =
-                    reg.try_get<Canvas::ECS::Comps::ConnectionRouteCache>(
-                        newEntity);
+                const bool isSchematic = ctx.viewportCtx->isSchematicMode();
+                std::vector<glm::vec2> routePts;
                 bool isVertical = false;
-                if (cache &&
+                if (resolveActiveConnectionRoute(
+                        *sceneState, reg, newEntity, isSchematic, routePts) &&
                     Canvas::Connections::getWireSegmentOrientation(
-                        cache->points,
+                        routePts,
                         conn->routeMode,
                         pickingId.info,
                         isVertical)) {
@@ -1031,21 +1068,21 @@ namespace Bess::Core {
                             jd->jointEnt)) {
                     const entt::entity hostEnt =
                         sceneState->findEntity(joint->hostConnectionId);
+                    const bool isSchematic =
+                        ctx.viewportCtx && ctx.viewportCtx->isSchematicMode();
+                    std::vector<glm::vec2> hostPts;
                     if (hostEnt != entt::null && reg.valid(hostEnt) &&
-                        Canvas::Connections::ensureConnectionRoute(
-                            *sceneState, reg, hostEnt)) {
+                        resolveActiveConnectionRoute(
+                            *sceneState, reg, hostEnt, isSchematic, hostPts)) {
                         const auto &hostConn =
                             reg.get<Canvas::ECS::Comps::Connection>(hostEnt);
-                        const auto &hostCache =
-                            reg.get<Canvas::ECS::Comps::ConnectionRouteCache>(
-                                hostEnt);
                         const glm::vec2 mouseWorld = ctx.camera->toWorldPos(
                             ctx.viewportCtx->inputCtx.mousePos);
                         uint32_t newSegIdx = joint->segIdx;
                         float newT = joint->t;
                         glm::vec2 snappedPt{0.f};
                         if (Canvas::Connections::projectPointOntoRoute(
-                                hostCache.points,
+                                hostPts,
                                 hostConn.routeMode,
                                 mouseWorld,
                                 newSegIdx,
@@ -1072,6 +1109,8 @@ namespace Bess::Core {
             }
             const glm::vec2 mouseScreen = ctx.viewportCtx->inputCtx.mousePos;
             const glm::vec2 mouseWorld = ctx.camera->toWorldPos(mouseScreen);
+            const bool isSchematic =
+                ctx.viewportCtx && ctx.viewportCtx->isSchematicMode();
 
             if (wd->isPending && !wd->isActive) {
                 if (glm::length(mouseScreen - wd->startScreenPos) <=
@@ -1079,19 +1118,16 @@ namespace Bess::Core {
                     return;
                 }
 
+                std::vector<glm::vec2> cachePts;
                 if (!reg.valid(wd->connEnt) ||
-                    !Canvas::Connections::ensureConnectionRoute(
-                        *sceneState, reg, wd->connEnt)) {
+                    !resolveActiveConnectionRoute(
+                        *sceneState, reg, wd->connEnt, isSchematic, cachePts)) {
                     m_interaction = IdleInteraction{};
                     return;
                 }
 
                 auto &conn =
                     reg.get<Canvas::ECS::Comps::Connection>(wd->connEnt);
-                const auto cachePts =
-                    reg.get<Canvas::ECS::Comps::ConnectionRouteCache>(
-                           wd->connEnt)
-                        .points;
                 const size_t oldSegCount =
                     cachePts.size() >= 2 ? cachePts.size() - 1 : 0;
                 const bool splittingHead = (wd->pendingSegIdx == 0);
@@ -1113,11 +1149,9 @@ namespace Bess::Core {
                                 reg.try_get<Canvas::ECS::Comps::ConnectionJoint>(
                                     jEnt);
                             joint && joint->segIdx == wd->pendingSegIdx) {
-                            const glm::vec3 p =
-                                Canvas::Connections::getJointWorldPos(
-                                    *sceneState, reg, jEnt);
-                            splitJointPositions.emplace_back(
-                                jointId, glm::vec2(p.x, p.y));
+                            const glm::vec2 p = resolveActiveJointPos(
+                                *sceneState, reg, jEnt, isSchematic);
+                            splitJointPositions.emplace_back(jointId, p);
                             splitJointIds.insert(jointId);
                         }
                     }
@@ -1176,12 +1210,51 @@ namespace Bess::Core {
                 }
 
                 if (!splitJointPositions.empty()) {
-                    Canvas::Connections::reprojectConnectionJoints(
-                        *sceneState,
-                        reg,
-                        wd->connEnt,
-                        splitJointPositions,
-                        nullptr);
+                    if (isSchematic) {
+                        std::vector<glm::vec2> newPts;
+                        if (Canvas::SchematicScene::computeConnectionRoute(
+                                *sceneState, reg, wd->connEnt, newPts)) {
+                            for (const auto &[jointId, worldPos] :
+                                 splitJointPositions) {
+                                const entt::entity jEnt =
+                                    sceneState->findEntity(jointId);
+                                if (jEnt == entt::null || !reg.valid(jEnt)) {
+                                    continue;
+                                }
+                                auto *joint = reg.try_get<
+                                    Canvas::ECS::Comps::ConnectionJoint>(jEnt);
+                                if (!joint) {
+                                    continue;
+                                }
+                                uint32_t newSeg = joint->segIdx;
+                                float newT = joint->t;
+                                glm::vec2 snapped{0.f};
+                                if (Canvas::Connections::projectPointOntoRoute(
+                                        newPts,
+                                        conn.routeMode,
+                                        worldPos,
+                                        newSeg,
+                                        newT,
+                                        snapped)) {
+                                    joint->segIdx = newSeg;
+                                    joint->t = std::clamp(newT, 0.04f, 0.96f);
+                                    if (auto *tf = reg.try_get<
+                                            Canvas::ECS::Comps::Transform>(
+                                            jEnt)) {
+                                        tf->position =
+                                            glm::vec3(snapped, tf->position.z);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Canvas::Connections::reprojectConnectionJoints(
+                            *sceneState,
+                            reg,
+                            wd->connEnt,
+                            splitJointPositions,
+                            nullptr);
+                    }
                 }
 
                 wd->isPending = false;
@@ -1551,21 +1624,21 @@ namespace Bess::Core {
                         return true;
                     }
 
+                    const bool isSchematic =
+                        ctx.viewportCtx && ctx.viewportCtx->isSchematicMode();
+                    std::vector<glm::vec2> hostPts;
                     if (isEntValid &&
                         reg.all_of<Canvas::ECS::Comps::Connection,
                                    Canvas::ECS::Comps::Id>(entity) &&
-                        Canvas::Connections::ensureConnectionRoute(
-                            *sceneState, reg, entity)) {
+                        resolveActiveConnectionRoute(
+                            *sceneState, reg, entity, isSchematic, hostPts)) {
                         const auto &hostConn =
                             reg.get<Canvas::ECS::Comps::Connection>(entity);
-                        const auto &hostCache =
-                            reg.get<Canvas::ECS::Comps::ConnectionRouteCache>(
-                                entity);
                         uint32_t projSeg = 0;
                         float projT = 0.5f;
                         glm::vec2 closestPt{0.f};
                         if (Canvas::Connections::projectPointOntoRoute(
-                                hostCache.points,
+                                hostPts,
                                 hostConn.routeMode,
                                 mouseWorld,
                                 projSeg,
@@ -1810,30 +1883,32 @@ namespace Bess::Core {
 
             if (inputSubSystem->isAltPressed() && isEntValid &&
                 reg.all_of<Canvas::ECS::Comps::Connection,
-                           Canvas::ECS::Comps::Id>(entity) &&
-                Canvas::Connections::ensureConnectionRoute(
-                    *sceneState, reg, entity)) {
-                const auto &hostConn =
-                    reg.get<Canvas::ECS::Comps::Connection>(entity);
-                const auto &hostCache =
-                    reg.get<Canvas::ECS::Comps::ConnectionRouteCache>(entity);
-                uint32_t projSeg = 0;
-                float projT = 0.5f;
-                glm::vec2 closestPt{0.f};
-                if (Canvas::Connections::projectPointOntoRoute(
-                        hostCache.points,
-                        hostConn.routeMode,
-                        mouseWorld,
-                        projSeg,
-                        projT,
-                        closestPt)) {
-                    Canvas::Connections::CreateJointUserData userData;
-                    userData.hostConnId =
-                        reg.get<Canvas::ECS::Comps::Id>(entity).id;
-                    userData.segIdx = projSeg;
-                    userData.t = std::clamp(projT, 0.06f, 0.94f);
-                    executeSceneAction("scene.create_joint", userData);
-                    return;
+                           Canvas::ECS::Comps::Id>(entity)) {
+                const bool isSchematic =
+                    ctx.viewportCtx && ctx.viewportCtx->isSchematicMode();
+                std::vector<glm::vec2> hostPts;
+                if (resolveActiveConnectionRoute(
+                        *sceneState, reg, entity, isSchematic, hostPts)) {
+                    const auto &hostConn =
+                        reg.get<Canvas::ECS::Comps::Connection>(entity);
+                    uint32_t projSeg = 0;
+                    float projT = 0.5f;
+                    glm::vec2 closestPt{0.f};
+                    if (Canvas::Connections::projectPointOntoRoute(
+                            hostPts,
+                            hostConn.routeMode,
+                            mouseWorld,
+                            projSeg,
+                            projT,
+                            closestPt)) {
+                        Canvas::Connections::CreateJointUserData userData;
+                        userData.hostConnId =
+                            reg.get<Canvas::ECS::Comps::Id>(entity).id;
+                        userData.segIdx = projSeg;
+                        userData.t = std::clamp(projT, 0.06f, 0.94f);
+                        executeSceneAction("scene.create_joint", userData);
+                        return;
+                    }
                 }
             }
         }
@@ -1942,15 +2017,16 @@ namespace Bess::Core {
                                Canvas::ECS::Comps::Id>(entity)) {
                     const auto &conn =
                         reg.get<Canvas::ECS::Comps::Connection>(entity);
+                    const bool isSchematic =
+                        ctx.viewportCtx && ctx.viewportCtx->isSchematicMode();
+                    std::vector<glm::vec2> routePts;
                     bool isVertical = false;
                     if (conn.routeMode ==
                             Canvas::ECS::Comps::WireRouteMode::orthogonal &&
-                        Canvas::Connections::ensureConnectionRoute(
-                            *sceneState, reg, entity) &&
+                        resolveActiveConnectionRoute(
+                            *sceneState, reg, entity, isSchematic, routePts) &&
                         Canvas::Connections::getWireSegmentOrientation(
-                            reg.get<Canvas::ECS::Comps::ConnectionRouteCache>(
-                                   entity)
-                                .points,
+                            routePts,
                             conn.routeMode,
                             pickingId.info,
                             isVertical)) {
@@ -2311,10 +2387,8 @@ namespace Bess::Core {
             if (hoverJointEnt != entt::null) {
                 const UUID targetId =
                     reg.get<Canvas::ECS::Comps::Id>(hoverJointEnt).id;
-                const glm::vec3 targetWorld3 =
-                    Canvas::Connections::getJointWorldPos(
-                        *sceneState, reg, hoverJointEnt);
-                connCtx.endWorldPos = {targetWorld3.x, targetWorld3.y};
+                connCtx.endWorldPos = resolveActiveJointPos(
+                    *sceneState, reg, hoverJointEnt, isSchematic);
                 connCtx.hasHoverTarget = true;
                 ctx.viewportCtx->inputCtx.requestCursor(
                     Viewport::SceneCursor::pointer, 2);
@@ -2335,21 +2409,22 @@ namespace Bess::Core {
             if (m_frameState.pickingId.isValid()) {
                 const entt::entity hoverConnEnt =
                     static_cast<entt::entity>(m_frameState.pickingId.runtimeId);
+                std::vector<glm::vec2> hostPts;
                 if (reg.valid(hoverConnEnt) &&
                     reg.all_of<Canvas::ECS::Comps::Connection,
                                Canvas::ECS::Comps::Id>(hoverConnEnt) &&
-                    Canvas::Connections::ensureConnectionRoute(
-                        *sceneState, reg, hoverConnEnt)) {
+                    resolveActiveConnectionRoute(*sceneState,
+                                                 reg,
+                                                 hoverConnEnt,
+                                                 isSchematic,
+                                                 hostPts)) {
                     const auto &hostConn =
                         reg.get<Canvas::ECS::Comps::Connection>(hoverConnEnt);
-                    const auto &hostCache =
-                        reg.get<Canvas::ECS::Comps::ConnectionRouteCache>(
-                            hoverConnEnt);
                     uint32_t projSeg = 0;
                     float projT = 0.5f;
                     glm::vec2 closestPt{0.f};
                     if (Canvas::Connections::projectPointOntoRoute(
-                            hostCache.points,
+                            hostPts,
                             hostConn.routeMode,
                             mouseWorld,
                             projSeg,
@@ -2358,7 +2433,7 @@ namespace Bess::Core {
                         const float clampedT = std::clamp(projT, 0.06f, 0.94f);
                         const glm::vec2 snappedPt =
                             Canvas::Connections::evalRoutePoint(
-                                hostCache.points,
+                                hostPts,
                                 hostConn.routeMode,
                                 projSeg,
                                 clampedT);

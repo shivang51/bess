@@ -36,6 +36,8 @@ namespace Bess::UI {
         std::unordered_map<int, double> m_portInputScalarBuffers;
         int m_editingPortInputStr = -1;
         std::unordered_map<int, std::string> m_portInputStrBuffers;
+        UUID m_editingPortLabelId = UUID::null;
+        std::unordered_map<UUID, std::string> m_portLabelBuffers;
         std::string m_textContentBuffer;
         bool m_editingTextContent = false;
         bool m_draggingTextFontSize = false;

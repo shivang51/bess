@@ -1944,4 +1944,90 @@ namespace Bess::Core::Canvas::Modules {
             return;
         }
     }
+
+    void syncInnerModulePortLabel(ProjectSession &session,
+                                  const UUID &ownerSceneId,
+                                  entt::entity modulePortEnt,
+                                  const std::string &newLabel,
+                                  TxnContext *txnCtx) {
+        auto &driver = session.scenes();
+        const auto ownerScene = driver.getSceneWithId(ownerSceneId);
+        if (!ownerScene || !ownerScene->getSceneState()) {
+            return;
+        }
+        auto &ownerState = *ownerScene->getSceneState();
+        auto &ownerReg = ownerState.getRegistry();
+        if (modulePortEnt == entt::null || !ownerReg.valid(modulePortEnt)) {
+            return;
+        }
+        const auto *port = ownerReg.try_get<ECS::Comps::Port>(modulePortEnt);
+        const auto *parent =
+            ownerReg.try_get<ECS::Comps::Parent>(modulePortEnt);
+        if (!port || port->isResizeTrigger || !parent ||
+            parent->parentId == UUID::null) {
+            return;
+        }
+        const entt::entity modEnt = ownerState.findEntity(parent->parentId);
+        if (modEnt == entt::null || !ownerReg.valid(modEnt)) {
+            return;
+        }
+        const auto *mod = ownerReg.try_get<ECS::Comps::Module>(modEnt);
+        if (!mod || mod->innerSceneId == UUID::null) {
+            return;
+        }
+
+        const bool isModuleInput = (port->dir == PortDirection::input);
+        const UUID targetBoundaryId =
+            isModuleInput ? mod->inputEntityId : mod->outputEntityId;
+        const PortDirection innerDir =
+            isModuleInput ? PortDirection::output : PortDirection::input;
+        if (targetBoundaryId == UUID::null) {
+            return;
+        }
+
+        const auto innerScene = driver.getSceneWithId(mod->innerSceneId);
+        if (!innerScene || !innerScene->getSceneState()) {
+            return;
+        }
+        auto &innerState = *innerScene->getSceneState();
+        auto &innerReg = innerState.getRegistry();
+        const entt::entity bndEnt = innerState.findEntity(targetBoundaryId);
+        if (bndEnt == entt::null || !innerReg.valid(bndEnt)) {
+            return;
+        }
+
+        const auto innerPorts = Slots::collectOrderedPorts(
+            innerState, innerReg, bndEnt, innerDir);
+        for (const entt::entity innerPortEnt : innerPorts) {
+            if (innerReg.get<ECS::Comps::Port>(innerPortEnt).idx != port->idx) {
+                continue;
+            }
+            auto *innerLbl = innerReg.try_get<ECS::Comps::Label>(innerPortEnt);
+            if (!innerLbl || innerLbl->text == newLabel) {
+                return;
+            }
+            const UUID innerPortId =
+                innerReg.get<ECS::Comps::Id>(innerPortEnt).id;
+            auto txn = (txnCtx && txnCtx->started &&
+                        session.hasSubSystem<ProjectTx>())
+                           ? session.getSubSystem<ProjectTx>()
+                           : nullptr;
+            if (txn) {
+                auto innerScope = txn->beginScope(mod->innerSceneId);
+                auto ch = innerScope->initChange<ECS::Comps::Label>(
+                    innerPortId, ChangeType::update);
+                innerLbl->text = newLabel;
+                ch.valPtr = innerLbl;
+                innerScope->submitChange(ch);
+                Slots::relayoutNodePorts(
+                    innerState, innerReg, bndEnt, &innerScope.ctx());
+                innerScope.commit();
+            } else {
+                innerLbl->text = newLabel;
+                Slots::relayoutNodePorts(
+                    innerState, innerReg, bndEnt, nullptr);
+            }
+            return;
+        }
+    }
 } // namespace Bess::Core::Canvas::Modules

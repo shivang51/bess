@@ -35,7 +35,8 @@ namespace Bess::Core {
         static size_t selectEntitiesInBox(Canvas::ISceneState &sceneState,
                                           const glm::vec2 &worldMin,
                                           const glm::vec2 &worldMax,
-                                          bool additive);
+                                          bool additive,
+                                          bool isSchematic = false);
 
       private:
         void updateHoverState(const ViewportUpdateContext &ctx);
