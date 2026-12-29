@@ -2,9 +2,9 @@
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
 #include "bess_core/scene/camera.h"
-#include "bess_core/scene_v2/entt_components.h"
-#include "bess_core/scene_v2/scene_driver.h"
-#include "bess_core/scene_v2/schematic_scene.h"
+#include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/scene_driver.h"
+#include "bess_core/scene/schematic_scene.h"
 #include "bess_wgpu/wgpu_texture.h"
 #include "common/logger.h"
 #include "imgui.h"
@@ -77,14 +77,14 @@ namespace Bess::UI {
             scene->draw(view);
         }
 
-        std::shared_ptr<Core::SceneDriverV2> getSceneDriverV2() {
+        std::shared_ptr<Core::SceneDriver> getSceneDriver() {
             auto &appCtx = GAppContext::getInstance();
             if (!appCtx.hasSubSystem<ProjectSession>()) {
                 return nullptr;
             }
             auto session = appCtx.getSubSystem<ProjectSession>();
-            return session && session->hasSubSystem<Core::SceneDriverV2>()
-                       ? session->getSubSystem<Core::SceneDriverV2>()
+            return session && session->hasSubSystem<Core::SceneDriver>()
+                       ? session->getSubSystem<Core::SceneDriver>()
                        : nullptr;
         }
     } // namespace
@@ -118,7 +118,7 @@ namespace Bess::UI {
                               selectedScene
                                   ? getSceneLabel(selectedScene).c_str()
                                   : "No Scene")) {
-            if (const auto sceneDriver = getSceneDriverV2()) {
+            if (const auto sceneDriver = getSceneDriver()) {
                 for (const auto &scene : sceneDriver->getScenes()) {
                     if (!scene) {
                         continue;
@@ -242,7 +242,7 @@ namespace Bess::UI {
     }
 
     void SceneExportWindow::refreshSelectedScene() {
-        const auto sceneDriver = getSceneDriverV2();
+        const auto sceneDriver = getSceneDriver();
         if (!sceneDriver) {
             m_selectedSceneId = UUID::null;
             return;
@@ -259,7 +259,7 @@ namespace Bess::UI {
 
     std::shared_ptr<Core::Canvas::ISceneBase>
     SceneExportWindow::getSelectedScene() const {
-        const auto sceneDriver = getSceneDriverV2();
+        const auto sceneDriver = getSceneDriver();
         if (!sceneDriver || m_selectedSceneId == UUID::null) {
             return nullptr;
         }
@@ -276,7 +276,7 @@ namespace Bess::UI {
             return "Root";
         }
 
-        const auto sceneDriver = getSceneDriverV2();
+        const auto sceneDriver = getSceneDriver();
         if (!sceneDriver) {
             return std::format("Scene {}",
                                static_cast<uint64_t>(scene->getSceneId()));

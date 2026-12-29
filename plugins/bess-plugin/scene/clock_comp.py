@@ -1,6 +1,6 @@
 import math
 
-from bessplug.api import bess_ui, scene_v2
+from bessplug.api import bess_ui, scene
 from bessplug.api.common import vec2
 from bessplug.api.scene import (
     Dropdown,
@@ -37,10 +37,10 @@ def _apply_clock_attr(
 ) -> None:
     before = comp_def.to_json()
     setattr(comp_def, attr, value)
-    scene_v2.commit_comp_def_change(scene_id, entity_id, before, merge_key)
+    scene.commit_comp_def_change(scene_id, entity_id, before, merge_key)
 
 
-def _build_clock_ui(ctx: scene_v2.NodeUICtx):
+def _build_clock_ui(ctx: scene.NodeUICtx):
     comp_def = ctx.comp_def
     if comp_def is None:
         return None
@@ -157,7 +157,7 @@ def _build_clock_ui(ctx: scene_v2.NodeUICtx):
     return ui.column(children=[freq_row, duty_slider, unit_row], style=col_style)
 
 
-def _sync_clock_ui(ctx: scene_v2.NodeUICtx, root, _sim_rev: int):
+def _sync_clock_ui(ctx: scene.NodeUICtx, root, _sim_rev: int):
     comp_def = ctx.comp_def
     if comp_def is None or root is None:
         return
@@ -184,7 +184,7 @@ def _sync_clock_ui(ctx: scene_v2.NodeUICtx, root, _sim_rev: int):
             unit_dropdown.set_selected_index(expected_idx)
 
 
-def _draw_clock_properties(ctx: scene_v2.NodePropertiesCtx):
+def _draw_clock_properties(ctx: scene.NodePropertiesCtx):
     comp_def = ctx.comp_def
     if comp_def is None:
         return
@@ -229,7 +229,7 @@ def _draw_clock_properties(ctx: scene_v2.NodePropertiesCtx):
 
 
 def register_clock(owner_plugin: str) -> None:
-    scene_v2.register_node_ui(
+    scene.register_node_ui(
         "Clock",
         build=_build_clock_ui,
         sync=_sync_clock_ui,
@@ -238,7 +238,7 @@ def register_clock(owner_plugin: str) -> None:
         sync_every_frame=True,
         owner_plugin=owner_plugin,
     )
-    scene_v2.register_component_extension(
+    scene.register_component_extension(
         "Clock",
         draw_properties=_draw_clock_properties,
         owner_plugin=owner_plugin,

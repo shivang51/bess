@@ -2,7 +2,7 @@
 #include "bess_core/asset_manager/asset_manager.h"
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
-#include "bess_core/scene_v2/scene_ui_system.h"
+#include "bess_core/scene/scene_ui_system.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/input_sub_system.h"
 #include "bess_core/sub_systems/input_sub_system_types.h"
@@ -82,19 +82,19 @@ namespace Bess::Pages {
 
         auto &appCtx = GAppContext::getInstance();
         const auto activePanel = UI::UIMain::getActiveSceneViewportPanel();
-        auto activeSceneV2 =
-            activePanel ? activePanel->getAttachedSceneV2() : nullptr;
-        if (!activeSceneV2) {
+        auto activeScene =
+            activePanel ? activePanel->getAttachedScene() : nullptr;
+        if (!activeScene) {
             if (auto sess = appCtx.getSubSystem<ProjectSession>()) {
-                activeSceneV2 = sess->scenesV2().getActiveScene();
+                activeScene = sess->scenes().getActiveScene();
             }
         }
 
-        if (activeSceneV2) {
-            const auto *uiSys = activeSceneV2->getUISystem();
-            const bool v2UIWantsKeyboard = uiSys && uiSys->hasFocusedWidget();
+        if (activeScene) {
+            const auto *uiSys = activeScene->getUISystem();
+            const bool uiWantsKeyboard = uiSys && uiSys->hasFocusedWidget();
             const bool keyboardCaptured =
-                ImGui::GetIO().WantTextInput || v2UIWantsKeyboard;
+                ImGui::GetIO().WantTextInput || uiWantsKeyboard;
 
             if (!keyboardCaptured) {
                 handleKeyboardShortcuts();
@@ -173,8 +173,8 @@ namespace Bess::Pages {
     void MainPage::handleKeyboardShortcuts() {
         auto &appCtx = GAppContext::getInstance();
         if (auto sess = appCtx.getSubSystem<ProjectSession>()) {
-            if (auto activeV2 = sess->scenesV2().getActiveScene()) {
-                if (auto *uiSys = activeV2->getUISystem();
+            if (auto activeScene = sess->scenes().getActiveScene()) {
+                if (auto *uiSys = activeScene->getUISystem();
                     uiSys && uiSys->hasFocusedWidget()) {
                     return;
                 }
@@ -212,14 +212,14 @@ namespace Bess::Pages {
                     const uint64_t sceneHash = trigger.toUint64();
                     if (actionSubSystem->hasAction(sceneHash)) {
                         if (auto sess = appCtx.getSubSystem<ProjectSession>()) {
-                            if (auto activeV2 =
-                                    sess->scenesV2().getActiveScene();
-                                activeV2 && activeV2->getSceneState()) {
+                            if (auto activeScene =
+                                    sess->scenes().getActiveScene();
+                                activeScene && activeScene->getSceneState()) {
                                 auto sceneCtx =
                                     Core::ActionSystem::ActionExecCtx::forScene(
                                         sess,
-                                        activeV2->getSceneState().get(),
-                                        activeV2->getSceneId());
+                                        activeScene->getSceneState().get(),
+                                        activeScene->getSceneId());
                                 if (activePanel && activePanel->getCamera()) {
                                     sceneCtx.sceneCtx.mouseWorldPos =
                                         activePanel->isFocused()

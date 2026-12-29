@@ -1,13 +1,13 @@
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/g_app_context.h"
-#include "bess_core/project_session/project_transaction_v2.h"
-#include "bess_core/scene_v2/connection_ops.h"
-#include "bess_core/scene_v2/entt_components.h"
-#include "bess_core/scene_v2/layout_ops.h"
-#include "bess_core/scene_v2/module_ops.h"
-#include "bess_core/scene_v2/monitor_ops.h"
-#include "bess_core/scene_v2/scene_clipboard.h"
-#include "bess_core/scene_v2/slot_ops.h"
+#include "bess_core/project_session/project_transaction.h"
+#include "bess_core/scene/connection_ops.h"
+#include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/layout_ops.h"
+#include "bess_core/scene/module_ops.h"
+#include "bess_core/scene/monitor_ops.h"
+#include "bess_core/scene/scene_clipboard.h"
+#include "bess_core/scene/slot_ops.h"
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/logger.h"
@@ -100,9 +100,9 @@ namespace Bess::Core::ActionSystem {
                 return ActionResult::failure("No active project session");
             }
 
-            auto txn = sess->getSubSystem<ProjectTxV2>();
+            auto txn = sess->getSubSystem<ProjectTx>();
             if (!txn) {
-                return ActionResult::failure("ProjectTxV2 subsystem unavailable");
+                return ActionResult::failure("ProjectTx subsystem unavailable");
             }
 
             auto &sceneState = *ctx.sceneCtx.state;
@@ -126,7 +126,7 @@ namespace Bess::Core::ActionSystem {
             // Cascade-delete any Connection entities attached to ports being
             // deleted so no dangling wires remain.
             const OrderedSet<UUID> attachedConns =
-                Canvas::ConnectionsV2::collectAttachedConnections(
+                Canvas::Connections::collectAttachedConnections(
                     sceneState, reg, toDelete);
             for (const UUID &connId : attachedConns) {
                 toDelete.insert(connId);
@@ -352,9 +352,9 @@ namespace Bess::Core::ActionSystem {
                                       dstPort->simId,
                                       dstPort->idx};
                     const auto srcRef =
-                        Canvas::ConnectionsV2::makePortRef(*srcPort);
+                        Canvas::Connections::makePortRef(*srcPort);
                     const auto dstRef =
-                        Canvas::ConnectionsV2::makePortRef(*dstPort);
+                        Canvas::Connections::makePortRef(*dstPort);
                     if (!hasRecordedEdge(key)) {
                         recordedEdges.push_back(key);
                         txnCtx.recordSimOp(SimTxnOp{
@@ -371,7 +371,7 @@ namespace Bess::Core::ActionSystem {
                 }
             }
 
-            Canvas::ModulesV2::teardownModulesForDeletion(
+            Canvas::Modules::teardownModulesForDeletion(
                 *sess, ctx.sceneCtx.sceneId, toDelete, txnCtx);
 
             // Prune deleted member UUIDs from surviving groups inside the same
@@ -402,7 +402,7 @@ namespace Bess::Core::ActionSystem {
                     txnCtx.submitChange(ch);
                 });
 
-            Canvas::ConnectionsV2::detachAndDestroyEntities(
+            Canvas::Connections::detachAndDestroyEntities(
                 sceneState, reg, toDelete, &txnCtx, &affectedParentNodes);
 
             for (const auto &[srcRef, dstRef] : standaloneSimDisconnections) {
@@ -418,7 +418,7 @@ namespace Bess::Core::ActionSystem {
             for (const UUID &parentId : affectedParentNodes) {
                 const entt::entity parentEnt = sceneState.findEntity(parentId);
                 if (parentEnt != entt::null && reg.valid(parentEnt)) {
-                    Canvas::SlotsV2::shrinkTrailingUnusedPorts(
+                    Canvas::Slots::shrinkTrailingUnusedPorts(
                         *sess, ctx.sceneCtx.sceneId, sceneState, parentEnt, &txnCtx);
                 }
             }
@@ -438,7 +438,7 @@ namespace Bess::Core::ActionSystem {
                 const entt::entity jointEnt = sceneState.findEntity(jointId);
                 if (jointEnt != entt::null && reg.valid(jointEnt)) {
                     const glm::vec3 p =
-                        Canvas::ConnectionsV2::getJointWorldPos(
+                        Canvas::Connections::getJointWorldPos(
                             sceneState, reg, jointEnt);
                     prevJoints.emplace_back(jointId, glm::vec2(p.x, p.y));
                 }
@@ -541,13 +541,13 @@ namespace Bess::Core::ActionSystem {
 
         ActionDesc connectPortsAction{
             .name = "scene.connect_ports",
-            .description = "Connects two ports in SimulationEngine and Scene V2",
+            .description = "Connects two ports in SimulationEngine and Scene",
             .scope = ActionScope::scene,
             .defaultTriggers = {},
             .canExecuteCB =
                 [](const ActionExecCtx &ctx) {
                     const auto *data = ctx.getPayload<
-                        Canvas::ConnectionsV2::ConnectPortsUserData>();
+                        Canvas::Connections::ConnectPortsUserData>();
                     return data != nullptr && data->portAId != UUID::null &&
                            data->portBId != UUID::null &&
                            ctx.sceneCtx.state != nullptr &&
@@ -557,14 +557,14 @@ namespace Bess::Core::ActionSystem {
             .executeCB =
                 [](ActionExecCtx ctx) -> ActionResult {
                     const auto *data = ctx.getPayload<
-                        Canvas::ConnectionsV2::ConnectPortsUserData>();
+                        Canvas::Connections::ConnectPortsUserData>();
                     auto sess = ctx.resolveSession();
                     if (!data || !sess) {
                         return ActionResult::failure(
                             "Invalid context or payload for scene.connect_ports");
                     }
                     const UUID connId =
-                        Canvas::ConnectionsV2::connectPortEntities(
+                        Canvas::Connections::connectPortEntities(
                             *sess,
                             ctx.sceneCtx.sceneId,
                             data->portAId,
@@ -608,10 +608,10 @@ namespace Bess::Core::ActionSystem {
                     if (!sess) {
                         return ActionResult::failure("No active project session");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
                     auto &reg = ctx.sceneCtx.state->getRegistry();
@@ -647,7 +647,7 @@ namespace Bess::Core::ActionSystem {
                             change.valPtr = &conn;
                             txnCtx.submitChange(change);
 
-                            Canvas::ConnectionsV2::reprojectConnectionJoints(
+                            Canvas::Connections::reprojectConnectionJoints(
                                 *ctx.sceneCtx.state,
                                 reg,
                                 connEnt,
@@ -671,21 +671,21 @@ namespace Bess::Core::ActionSystem {
             .canExecuteCB =
                 [](const ActionExecCtx &ctx) {
                     return ctx.getPayload<
-                               Canvas::ConnectionsV2::CreateJointUserData>() !=
+                               Canvas::Connections::CreateJointUserData>() !=
                                nullptr &&
                            ctx.resolveSession() != nullptr;
                 },
             .executeCB =
                 [](ActionExecCtx ctx) -> ActionResult {
                     const auto *data = ctx.getPayload<
-                        Canvas::ConnectionsV2::CreateJointUserData>();
+                        Canvas::Connections::CreateJointUserData>();
                     auto sess = ctx.resolveSession();
                     if (!data || !sess) {
                         return ActionResult::failure(
                             "Invalid context or payload for scene.create_joint");
                     }
                     const UUID jointId =
-                        Canvas::ConnectionsV2::createJointOnConnection(
+                        Canvas::Connections::createJointOnConnection(
                             *sess,
                             ctx.sceneCtx.sceneId,
                             data->hostConnId,
@@ -709,14 +709,14 @@ namespace Bess::Core::ActionSystem {
             .canExecuteCB =
                 [](const ActionExecCtx &ctx) {
                     return ctx.getPayload<
-                               Canvas::ConnectionsV2::CreateJointUserData>() !=
+                               Canvas::Connections::CreateJointUserData>() !=
                                nullptr &&
                            ctx.resolveSession() != nullptr;
                 },
             .executeCB =
                 [](ActionExecCtx ctx) -> ActionResult {
                     const auto *data = ctx.getPayload<
-                        Canvas::ConnectionsV2::CreateJointUserData>();
+                        Canvas::Connections::CreateJointUserData>();
                     auto sess = ctx.resolveSession();
                     if (!data || !sess) {
                         return ActionResult::failure(
@@ -724,7 +724,7 @@ namespace Bess::Core::ActionSystem {
                             "scene.create_joint_and_connect");
                     }
                     const auto [jointId, connId] =
-                        Canvas::ConnectionsV2::createJointAndConnect(
+                        Canvas::Connections::createJointAndConnect(
                             *sess,
                             ctx.sceneCtx.sceneId,
                             data->hostConnId,
@@ -736,7 +736,7 @@ namespace Bess::Core::ActionSystem {
                             "Failed to create joint and branch connection");
                     }
                     return ActionResult::success(
-                        Canvas::ConnectionsV2::CreateJointAndConnectResult{
+                        Canvas::Connections::CreateJointAndConnectResult{
                             .jointId = jointId,
                             .connectionId = connId,
                         });
@@ -993,10 +993,10 @@ namespace Bess::Core::ActionSystem {
                     if (!sess) {
                         return ActionResult::failure("No active project session");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
                     Actions::AddProbePayload payload;
@@ -1121,10 +1121,10 @@ namespace Bess::Core::ActionSystem {
                         return ActionResult::failure(
                             "Invalid context or payload for scene.attach_probe");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
                     auto &sceneState = *ctx.sceneCtx.state;
@@ -1190,7 +1190,7 @@ namespace Bess::Core::ActionSystem {
 
         ActionDesc renameEntityAction{
             .name = "scene.rename_entity",
-            .description = "Renames a Scene V2 entity label",
+            .description = "Renames a Scene entity label",
             .scope = ActionScope::scene,
             .defaultTriggers = {},
             .canExecuteCB =
@@ -1216,10 +1216,10 @@ namespace Bess::Core::ActionSystem {
                         return ActionResult::failure(
                             "Invalid context or payload for scene.rename_entity");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
                     auto &sceneState = *ctx.sceneCtx.state;
@@ -1255,7 +1255,7 @@ namespace Bess::Core::ActionSystem {
                         }
                     }
                     if (reg.all_of<Canvas::ECS::Comps::SimEngineHandle>(ent)) {
-                        Canvas::SlotsV2::relayoutNodePorts(
+                        Canvas::Slots::relayoutNodePorts(
                             sceneState, reg, ent, &txnCtx);
                     }
                     if (reg.all_of<Canvas::ECS::Comps::Port>(ent)) {
@@ -1268,11 +1268,11 @@ namespace Bess::Core::ActionSystem {
                                 reg.valid(parentEnt) &&
                                 reg.all_of<Canvas::ECS::Comps::SimEngineHandle>(
                                     parentEnt)) {
-                                Canvas::SlotsV2::relayoutNodePorts(
+                                Canvas::Slots::relayoutNodePorts(
                                     sceneState, reg, parentEnt, &txnCtx);
                             }
                         }
-                        Canvas::ModulesV2::syncOuterModulePortLabel(
+                        Canvas::Modules::syncOuterModulePortLabel(
                             *sess,
                             ctx.sceneCtx.sceneId,
                             ent,
@@ -1287,7 +1287,7 @@ namespace Bess::Core::ActionSystem {
 
         ActionDesc setTransformAction{
             .name = "scene.set_transform",
-            .description = "Updates a Scene V2 entity transform",
+            .description = "Updates a Scene entity transform",
             .scope = ActionScope::scene,
             .defaultTriggers = {},
             .canExecuteCB =
@@ -1313,10 +1313,10 @@ namespace Bess::Core::ActionSystem {
                         return ActionResult::failure(
                             "Invalid context or payload for scene.set_transform");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
                     auto &sceneState = *ctx.sceneCtx.state;
@@ -1355,7 +1355,7 @@ namespace Bess::Core::ActionSystem {
 
         ActionDesc setConnectionStyleAction{
             .name = "scene.set_connection_style",
-            .description = "Updates Scene V2 connection style and routing",
+            .description = "Updates Scene connection style and routing",
             .scope = ActionScope::scene,
             .defaultTriggers = {},
             .canExecuteCB =
@@ -1382,10 +1382,10 @@ namespace Bess::Core::ActionSystem {
                             "Invalid context or payload for "
                             "scene.set_connection_style");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
                     auto &sceneState = *ctx.sceneCtx.state;
@@ -1443,7 +1443,7 @@ namespace Bess::Core::ActionSystem {
                     }
 
                     if (modeChanged || willResetSegs) {
-                        Canvas::ConnectionsV2::reprojectConnectionJoints(
+                        Canvas::Connections::reprojectConnectionJoints(
                             sceneState, reg, ent, prevJoints, &txnCtx);
                     }
 
@@ -1455,7 +1455,7 @@ namespace Bess::Core::ActionSystem {
 
         ActionDesc selectEntitiesAction{
             .name = "scene.select_entities",
-            .description = "Updates Scene V2 entity selection",
+            .description = "Updates Scene entity selection",
             .scope = ActionScope::scene,
             .defaultTriggers = {},
             .canExecuteCB =
@@ -1537,12 +1537,12 @@ namespace Bess::Core::ActionSystem {
                         return false;
                     }
                     if (data->delta > 0) {
-                        return Canvas::SlotsV2::canGrowSide(
+                        return Canvas::Slots::canGrowSide(
                             *liveDef,
                             data->direction,
                             static_cast<size_t>(data->delta));
                     }
-                    return Canvas::SlotsV2::canShrinkSide(
+                    return Canvas::Slots::canShrinkSide(
                         *ctx.sceneCtx.state,
                         reg,
                         ent,
@@ -1562,10 +1562,10 @@ namespace Bess::Core::ActionSystem {
                             "Invalid context or payload for "
                             "scene.resize_port_side");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
                     auto &sceneState = *ctx.sceneCtx.state;
@@ -1581,7 +1581,7 @@ namespace Bess::Core::ActionSystem {
 
                     if (data->delta > 0) {
                         const UUID createdPortId =
-                            Canvas::SlotsV2::growPortSide(
+                            Canvas::Slots::growPortSide(
                                 *sess,
                                 ctx.sceneCtx.sceneId,
                                 sceneState,
@@ -1600,7 +1600,7 @@ namespace Bess::Core::ActionSystem {
 
                     const size_t steps = static_cast<size_t>(-data->delta);
                     for (size_t step = 0; step < steps; ++step) {
-                        const bool shrank = Canvas::SlotsV2::shrinkPortSide(
+                        const bool shrank = Canvas::Slots::shrinkPortSide(
                             *sess,
                             ctx.sceneCtx.sceneId,
                             sceneState,
@@ -1641,7 +1641,7 @@ namespace Bess::Core::ActionSystem {
 
         ActionDesc copyAction{
             .name = "scene.copy",
-            .description = "Copies selected entities to the V2 scene clipboard",
+            .description = "Copies selected entities to the scene clipboard",
             .scope = ActionScope::scene,
             .defaultTriggers =
                 {
@@ -1659,7 +1659,7 @@ namespace Bess::Core::ActionSystem {
                             "No active scene state or project session");
                     }
                     const size_t count =
-                        Canvas::SceneClipboardV2::instance().copySelection(
+                        Canvas::SceneClipboard::instance().copySelection(
                             *sess, *ctx.sceneCtx.state);
                     if (count == 0) {
                         return ActionResult::failure("No entities selected");
@@ -1690,7 +1690,7 @@ namespace Bess::Core::ActionSystem {
                             "No active scene state or project session");
                     }
                     const size_t count =
-                        Canvas::SceneClipboardV2::instance().copySelection(
+                        Canvas::SceneClipboard::instance().copySelection(
                             *sess, *ctx.sceneCtx.state);
                     if (count == 0) {
                         return ActionResult::failure("No entities selected");
@@ -1702,7 +1702,7 @@ namespace Bess::Core::ActionSystem {
 
         ActionDesc pasteAction{
             .name = "scene.paste",
-            .description = "Pastes entities from the V2 scene clipboard",
+            .description = "Pastes entities from the scene clipboard",
             .scope = ActionScope::scene,
             .defaultTriggers =
                 {
@@ -1715,7 +1715,7 @@ namespace Bess::Core::ActionSystem {
                 [](const ActionExecCtx &ctx) {
                     return ctx.sceneCtx.state != nullptr &&
                            ctx.resolveSession() != nullptr &&
-                           !Canvas::SceneClipboardV2::instance().empty();
+                           !Canvas::SceneClipboard::instance().empty();
                 },
             .executeCB =
                 [](ActionExecCtx ctx) -> ActionResult {
@@ -1724,7 +1724,7 @@ namespace Bess::Core::ActionSystem {
                         return ActionResult::failure(
                             "No active scene state or project session");
                     }
-                    if (Canvas::SceneClipboardV2::instance().empty()) {
+                    if (Canvas::SceneClipboard::instance().empty()) {
                         return ActionResult::failure("Clipboard is empty");
                     }
                     std::optional<glm::vec2> targetPos =
@@ -1734,7 +1734,7 @@ namespace Bess::Core::ActionSystem {
                         payload && payload->targetPos.has_value()) {
                         targetPos = payload->targetPos;
                     }
-                    auto pastedIds = Canvas::SceneClipboardV2::instance().paste(
+                    auto pastedIds = Canvas::SceneClipboard::instance().paste(
                         *sess,
                         ctx.sceneCtx.sceneId,
                         *ctx.sceneCtx.state,
@@ -1769,7 +1769,7 @@ namespace Bess::Core::ActionSystem {
                     }
                     // Keep Ctrl+D on a local clipboard so it doesn't overwrite
                     // whatever the user copied with Ctrl+C.
-                    Canvas::SceneClipboardV2 localClip;
+                    Canvas::SceneClipboard localClip;
                     if (localClip.copySelection(*sess, *ctx.sceneCtx.state) ==
                         0) {
                         return ActionResult::failure("No entities selected");
@@ -1796,7 +1796,7 @@ namespace Bess::Core::ActionSystem {
 
         ActionDesc createModuleAction{
             .name = "scene.create_module",
-            .description = "Creates a new empty module in the active V2 scene",
+            .description = "Creates a new empty module in the active scene",
             .scope = ActionScope::scene,
             .defaultTriggers = {},
             .canExecuteCB =
@@ -1822,7 +1822,7 @@ namespace Bess::Core::ActionSystem {
                             name = payload->name;
                         }
                     }
-                    const UUID modId = Canvas::ModulesV2::createEmptyModule(
+                    const UUID modId = Canvas::Modules::createEmptyModule(
                         *sess, ctx.sceneCtx.sceneId, pos, name);
                     if (modId == UUID::null) {
                         return ActionResult::failure(
@@ -1861,7 +1861,7 @@ namespace Bess::Core::ActionSystem {
                         name = payload->name;
                     }
                     const UUID modId =
-                        Canvas::ModulesV2::createModuleFromSelection(
+                        Canvas::Modules::createModuleFromSelection(
                             *sess, ctx.sceneCtx.sceneId, name);
                     if (modId == UUID::null) {
                         return ActionResult::failure(
@@ -1894,7 +1894,7 @@ namespace Bess::Core::ActionSystem {
                     }
                     const auto *mod = reg.try_get<Canvas::ECS::Comps::Module>(ent);
                     return mod && mod->innerSceneId != UUID::null &&
-                           sess->scenesV2().getSceneWithId(mod->innerSceneId) !=
+                           sess->scenes().getSceneWithId(mod->innerSceneId) !=
                                nullptr;
                 },
             .executeCB =
@@ -1914,10 +1914,10 @@ namespace Bess::Core::ActionSystem {
                     }
                     const auto *mod = reg.try_get<Canvas::ECS::Comps::Module>(ent);
                     if (!mod || mod->innerSceneId == UUID::null ||
-                        !sess->scenesV2().getSceneWithId(mod->innerSceneId)) {
+                        !sess->scenes().getSceneWithId(mod->innerSceneId)) {
                         return ActionResult::failure("Module scene not found");
                     }
-                    sess->scenesV2().setActiveSceneId(mod->innerSceneId);
+                    sess->scenes().setActiveSceneId(mod->innerSceneId);
                     return ActionResult::success(mod->innerSceneId);
                 },
         };
@@ -1940,9 +1940,9 @@ namespace Bess::Core::ActionSystem {
                     if (!sess) {
                         return false;
                     }
-                    const auto active = sess->scenesV2().getActiveScene();
+                    const auto active = sess->scenes().getActiveScene();
                     return active && !active->isRootScene() &&
-                           sess->scenesV2().getSceneWithId(
+                           sess->scenes().getSceneWithId(
                                active->getParentSceneId()) != nullptr;
                 },
             .executeCB =
@@ -1951,15 +1951,15 @@ namespace Bess::Core::ActionSystem {
                     if (!sess) {
                         return ActionResult::failure("No active project session");
                     }
-                    const auto active = sess->scenesV2().getActiveScene();
+                    const auto active = sess->scenes().getActiveScene();
                     if (!active || active->isRootScene()) {
                         return ActionResult::failure("Already at root scene");
                     }
                     const UUID parentId = active->getParentSceneId();
-                    if (!sess->scenesV2().getSceneWithId(parentId)) {
+                    if (!sess->scenes().getSceneWithId(parentId)) {
                         return ActionResult::failure("Parent scene not found");
                     }
-                    sess->scenesV2().setActiveSceneId(parentId);
+                    sess->scenes().setActiveSceneId(parentId);
                     return ActionResult::success(parentId);
                 },
         };
@@ -1967,7 +1967,7 @@ namespace Bess::Core::ActionSystem {
 
         ActionDesc openSceneAction{
             .name = "scene.open_scene",
-            .description = "Activates a registered V2 scene by ID",
+            .description = "Activates a registered scene by ID",
             .scope = ActionScope::scene,
             .defaultTriggers = {},
             .canExecuteCB =
@@ -1977,7 +1977,7 @@ namespace Bess::Core::ActionSystem {
                     auto sess = ctx.resolveSession();
                     return payload && sess &&
                            payload->sceneId != UUID::null &&
-                           sess->scenesV2().getSceneWithId(payload->sceneId) !=
+                           sess->scenes().getSceneWithId(payload->sceneId) !=
                                nullptr;
                 },
             .executeCB =
@@ -1986,10 +1986,10 @@ namespace Bess::Core::ActionSystem {
                         ctx.getPayload<Actions::OpenScenePayload>();
                     auto sess = ctx.resolveSession();
                     if (!payload || !sess || payload->sceneId == UUID::null ||
-                        !sess->scenesV2().getSceneWithId(payload->sceneId)) {
+                        !sess->scenes().getSceneWithId(payload->sceneId)) {
                         return ActionResult::failure("Target scene not found");
                     }
-                    sess->scenesV2().setActiveSceneId(payload->sceneId);
+                    sess->scenes().setActiveSceneId(payload->sceneId);
                     return ActionResult::success(payload->sceneId);
                 },
         };
@@ -2202,10 +2202,10 @@ namespace Bess::Core::ActionSystem {
                         return ActionResult::failure(
                             "Invalid context for scene.add_text");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
                     Actions::AddTextPayload payload;
@@ -2293,10 +2293,10 @@ namespace Bess::Core::ActionSystem {
                             "Invalid context or payload for "
                             "scene.set_text_style");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
                     auto &sceneState = *ctx.sceneCtx.state;
@@ -2389,10 +2389,10 @@ namespace Bess::Core::ActionSystem {
                         return ActionResult::failure(
                             "Invalid context for scene.add_group");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
                     Actions::AddGroupPayload payload;
@@ -2536,10 +2536,10 @@ namespace Bess::Core::ActionSystem {
                         return ActionResult::failure(
                             "Invalid context for scene.group_on_nets");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
                     auto &sceneState = *ctx.sceneCtx.state;
@@ -2647,7 +2647,7 @@ namespace Bess::Core::ActionSystem {
 
                     // Inspect existing groups so we can strip reassigned
                     // members and reuse groups that become (or already are)
-                    // empty, updating each group at most once in ProjectTxV2.
+                    // empty, updating each group at most once in ProjectTx.
                     struct ExistingGroupPlan {
                         entt::entity ent = entt::null;
                         UUID id = UUID::null;
@@ -2889,7 +2889,7 @@ namespace Bess::Core::ActionSystem {
                     }
 
                     if (!emptiedGroupsToDestroy.empty()) {
-                        Canvas::ConnectionsV2::detachAndDestroyEntities(
+                        Canvas::Connections::detachAndDestroyEntities(
                             sceneState, reg, emptiedGroupsToDestroy, &txnCtx);
                     }
 
@@ -2962,10 +2962,10 @@ namespace Bess::Core::ActionSystem {
                         return ActionResult::failure(
                             "Invalid context for scene.ungroup");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
                     auto &sceneState = *ctx.sceneCtx.state;
@@ -3075,7 +3075,7 @@ namespace Bess::Core::ActionSystem {
                     }
 
                     if (!groupsToDestroy.empty()) {
-                        Canvas::ConnectionsV2::detachAndDestroyEntities(
+                        Canvas::Connections::detachAndDestroyEntities(
                             sceneState, reg, groupsToDestroy, &txnCtx);
                     }
 
@@ -3123,10 +3123,10 @@ namespace Bess::Core::ActionSystem {
                             "Invalid context or payload for "
                             "scene.set_group_style");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
                     auto &sceneState = *ctx.sceneCtx.state;
@@ -3252,10 +3252,10 @@ namespace Bess::Core::ActionSystem {
                         return ActionResult::failure(
                             "Invalid context for scene.add_image");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
                     Actions::AddImagePayload payload;
@@ -3375,10 +3375,10 @@ namespace Bess::Core::ActionSystem {
                             "Invalid context or payload for "
                             "scene.set_image_data");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
                     auto &sceneState = *ctx.sceneCtx.state;
@@ -3480,10 +3480,10 @@ namespace Bess::Core::ActionSystem {
                             "Invalid context or payload for "
                             "scene.set_image_style");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
                     auto &sceneState = *ctx.sceneCtx.state;
@@ -3564,20 +3564,20 @@ namespace Bess::Core::ActionSystem {
                         return ActionResult::failure(
                             "Invalid context for scene.auto_layout");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
-                    Canvas::LayoutV2::HierarchicalLayoutOptions opts{};
+                    Canvas::Layout::HierarchicalLayoutOptions opts{};
                     if (const auto *payload =
                             ctx.getPayload<Actions::AutoLayoutPayload>()) {
                         opts = payload->options;
                     }
 
                     auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
-                    const auto res = Canvas::LayoutV2::applyHierarchicalLayout(
+                    const auto res = Canvas::Layout::applyHierarchicalLayout(
                         *ctx.sceneCtx.state,
                         sess->sim(),
                         &txnScope.ctx(),
@@ -3629,10 +3629,10 @@ namespace Bess::Core::ActionSystem {
                 if (!sess) {
                     return ActionResult::failure("No active project session");
                 }
-                auto txn = sess->getSubSystem<ProjectTxV2>();
+                auto txn = sess->getSubSystem<ProjectTx>();
                 if (!txn) {
                     return ActionResult::failure(
-                        "ProjectTxV2 subsystem unavailable");
+                        "ProjectTx subsystem unavailable");
                 }
 
                 auto &sceneState = *ctx.sceneCtx.state;
@@ -3749,10 +3749,10 @@ namespace Bess::Core::ActionSystem {
                         return ActionResult::failure(
                             "Invalid context for scene.add_monitor");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
                     Actions::AddMonitorPayload payload;
@@ -3852,10 +3852,10 @@ namespace Bess::Core::ActionSystem {
                             "Invalid context or payload for "
                             "scene.monitor_add_port");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
                     auto &sceneState = *ctx.sceneCtx.state;
@@ -3924,10 +3924,10 @@ namespace Bess::Core::ActionSystem {
                             "Invalid context or payload for "
                             "scene.monitor_remove_port");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
                     auto &sceneState = *ctx.sceneCtx.state;
@@ -3994,10 +3994,10 @@ namespace Bess::Core::ActionSystem {
                             "Invalid context or payload for "
                             "scene.monitor_update");
                     }
-                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    auto txn = sess->getSubSystem<ProjectTx>();
                     if (!txn) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
 
                     auto &sceneState = *ctx.sceneCtx.state;
@@ -4128,14 +4128,14 @@ namespace Bess::Core::ActionSystem {
 
         ActionDesc getRootSceneIdAction{
             .name = "scene.get_root_scene_id",
-            .description = "Returns the root Scene V2 UUID for the session",
+            .description = "Returns the root Scene UUID for the session",
             .scope = ActionScope::project,
             .defaultTriggers = {},
             .canExecuteCB =
                 [](const ActionExecCtx &ctx) {
                     auto sess = ctx.resolveSession();
                     return sess != nullptr &&
-                           sess->scenesV2().getRootSceneId() != UUID::null;
+                           sess->scenes().getRootSceneId() != UUID::null;
                 },
             .executeCB =
                 [](ActionExecCtx ctx) -> ActionResult {
@@ -4144,7 +4144,7 @@ namespace Bess::Core::ActionSystem {
                         return ActionResult::failure(
                             "No active project session");
                     }
-                    const UUID rootId = sess->scenesV2().getRootSceneId();
+                    const UUID rootId = sess->scenes().getRootSceneId();
                     if (rootId == UUID::null) {
                         return ActionResult::failure("No root scene available");
                     }
@@ -4156,7 +4156,7 @@ namespace Bess::Core::ActionSystem {
         ActionDesc getNodeInfoAction{
             .name = "scene.get_node_info",
             .description = "Reads sim handle, module metadata, and ordered "
-                           "port IDs for a Scene V2 node",
+                           "port IDs for a Scene node",
             .scope = ActionScope::scene,
             .defaultTriggers = {},
             .canExecuteCB =
@@ -4204,7 +4204,7 @@ namespace Bess::Core::ActionSystem {
                         info.outputEntityId = mod->outputEntityId;
                     }
 
-                    const auto inPorts = Canvas::SlotsV2::collectOrderedPorts(
+                    const auto inPorts = Canvas::Slots::collectOrderedPorts(
                         sceneState,
                         reg,
                         ent,
@@ -4217,7 +4217,7 @@ namespace Bess::Core::ActionSystem {
                         }
                     }
 
-                    const auto outPorts = Canvas::SlotsV2::collectOrderedPorts(
+                    const auto outPorts = Canvas::Slots::collectOrderedPorts(
                         sceneState,
                         reg,
                         ent,
@@ -4237,28 +4237,28 @@ namespace Bess::Core::ActionSystem {
 
         ActionDesc clearHistoryAction{
             .name = "scene.clear_history",
-            .description = "Clears Scene V2 undo and redo history",
+            .description = "Clears Scene undo and redo history",
             .scope = ActionScope::project,
             .defaultTriggers = {},
             .canExecuteCB =
                 [](const ActionExecCtx &ctx) {
                     auto sess = ctx.resolveSession();
                     return sess != nullptr &&
-                           sess->hasSubSystem<ProjectTxV2>();
+                           sess->hasSubSystem<ProjectTx>();
                 },
             .executeCB =
                 [](ActionExecCtx ctx) -> ActionResult {
                     auto sess = ctx.resolveSession();
-                    if (!sess || !sess->hasSubSystem<ProjectTxV2>()) {
+                    if (!sess || !sess->hasSubSystem<ProjectTx>()) {
                         return ActionResult::failure(
-                            "ProjectTxV2 subsystem unavailable");
+                            "ProjectTx subsystem unavailable");
                     }
                     bool markClean = false;
                     if (const auto *data =
                             ctx.getPayload<Actions::ClearHistoryPayload>()) {
                         markClean = data->markClean;
                     }
-                    sess->getSubSystem<ProjectTxV2>()->clear(markClean);
+                    sess->getSubSystem<ProjectTx>()->clear(markClean);
                     return ActionResult::success();
                 },
         };
@@ -4362,12 +4362,12 @@ namespace Bess::Core::ActionSystem {
                         return ActionResult::failure(
                             "SimulationEngine rejected port connection");
                     }
-                    if (sess->hasSubSystem<ProjectTxV2>()) {
-                        auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (sess->hasSubSystem<ProjectTx>()) {
+                        auto txn = sess->getSubSystem<ProjectTx>();
                         const UUID txnSceneId =
                             ctx.sceneCtx.sceneId != UUID::null
                                 ? ctx.sceneCtx.sceneId
-                                : sess->scenesV2().getRootSceneId();
+                                : sess->scenes().getRootSceneId();
                         if (txnSceneId != UUID::null) {
                             auto scope = txn->beginScope(txnSceneId);
                             scope->recordSimOp(SimTxnOp{
@@ -4439,12 +4439,12 @@ namespace Bess::Core::ActionSystem {
                     }
 
                     sess->sim().deleteConnection(outRef, inRef);
-                    if (sess->hasSubSystem<ProjectTxV2>()) {
-                        auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (sess->hasSubSystem<ProjectTx>()) {
+                        auto txn = sess->getSubSystem<ProjectTx>();
                         const UUID txnSceneId =
                             ctx.sceneCtx.sceneId != UUID::null
                                 ? ctx.sceneCtx.sceneId
-                                : sess->scenesV2().getRootSceneId();
+                                : sess->scenes().getRootSceneId();
                         if (txnSceneId != UUID::null) {
                             auto scope = txn->beginScope(txnSceneId);
                             scope->recordSimOp(SimTxnOp{
@@ -4691,7 +4691,7 @@ namespace Bess::Core::ActionSystem {
                 ctx.sceneCtx.sceneId != UUID::null) {
                 ActionExecCtx resolved = ctx;
                 if (auto sess = resolved.resolveSession()) {
-                    if (const auto scene = sess->scenesV2().getSceneWithId(
+                    if (const auto scene = sess->scenes().getSceneWithId(
                             resolved.sceneCtx.sceneId)) {
                         resolved.sceneCtx.state = scene->getSceneState().get();
                     }
@@ -4731,7 +4731,7 @@ namespace Bess::Core::ActionSystem {
             ctx.sceneCtx.sceneId != UUID::null) {
             if (auto sess = ctx.resolveSession()) {
                 if (const auto scene =
-                        sess->scenesV2().getSceneWithId(ctx.sceneCtx.sceneId)) {
+                        sess->scenes().getSceneWithId(ctx.sceneCtx.sceneId)) {
                     ctx.sceneCtx.state = scene->getSceneState().get();
                 }
             }
@@ -4768,17 +4768,17 @@ namespace Bess::Core::ActionSystem {
             sess = GAppContext::getInstance().getSubSystem<ProjectSession>();
         }
 
-        if (!sess || !sess->hasSubSystem<ProjectTxV2>()) {
+        if (!sess || !sess->hasSubSystem<ProjectTx>()) {
             return fn();
         }
 
         const UUID txnSceneId =
-            sceneId != UUID::null ? sceneId : sess->scenesV2().getRootSceneId();
+            sceneId != UUID::null ? sceneId : sess->scenes().getRootSceneId();
         if (txnSceneId == UUID::null) {
             return fn();
         }
 
-        auto scope = sess->getSubSystem<ProjectTxV2>()->beginScope(txnSceneId);
+        auto scope = sess->getSubSystem<ProjectTx>()->beginScope(txnSceneId);
         ActionResult res = fn();
         if (res.ok) {
             scope.commit();

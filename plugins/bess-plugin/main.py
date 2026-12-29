@@ -1,7 +1,7 @@
 from typing import override
 
 from bessplug import Plugin
-from bessplug.api import bess_ui, scene_v2, sim_engine
+from bessplug.api import bess_ui, scene as scene_api, sim_engine
 from bessplug.api.common import vec2
 from bessplug.api.sim_engine.driver import CompDef
 
@@ -53,7 +53,7 @@ class BessPlugin(Plugin):
 
     @override
     def cleanup(self):
-        scene_v2.unregister_plugin_extensions(self.name)
+        scene_api.unregister_plugin_extensions(self.name)
 
     @override
     def draw_ui(self):

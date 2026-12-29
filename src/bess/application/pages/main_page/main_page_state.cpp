@@ -2,9 +2,9 @@
 
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
-#include "bess_core/project_session/project_transaction_v2.h"
-#include "bess_core/scene_v2/layout_ops.h"
-#include "bess_core/scene_v2/scene_driver.h"
+#include "bess_core/project_session/project_transaction.h"
+#include "bess_core/scene/layout_ops.h"
+#include "bess_core/scene/scene_driver.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "bverilog/sim_engine_importer.h"
@@ -231,38 +231,38 @@ namespace Bess::Pages {
             return result;
         }
 
-        auto activeV2 = projectCtx->scenesV2().getActiveScene();
-        if (!activeV2 || !activeV2->getSceneState()) {
+        auto activeScene = projectCtx->scenes().getActiveScene();
+        if (!activeScene || !activeScene->getSceneState()) {
             return result;
         }
 
-        auto &v2State = *activeV2->getSceneState();
-        Core::Canvas::LayoutV2::HierarchicalLayoutResult v2Res;
+        auto &sceneState = *activeScene->getSceneState();
+        Core::Canvas::Layout::HierarchicalLayoutResult layoutRes;
         if (appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()) {
             auto actionSys =
                 appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>();
             const auto execCtx = Core::ActionSystem::ActionExecCtx::forScene(
-                projectCtx, &v2State, activeV2->getSceneId());
+                projectCtx, &sceneState, activeScene->getSceneId());
             const auto actionRes =
                 actionSys->executeAction("scene.auto_layout", execCtx);
             if (actionRes.ok) {
-                v2Res = actionRes.valueOr(v2Res);
+                layoutRes = actionRes.valueOr(layoutRes);
             }
-        } else if (auto txn = projectCtx->getSubSystem<ProjectTxV2>()) {
-            auto txnScope = txn->beginScope(activeV2->getSceneId());
-            v2Res = Core::Canvas::LayoutV2::applyHierarchicalLayout(
-                v2State, projectCtx->sim(), &txnScope.ctx());
-            if (v2Res.applied && !txnScope.ctx().currentChanges.empty()) {
+        } else if (auto txn = projectCtx->getSubSystem<ProjectTx>()) {
+            auto txnScope = txn->beginScope(activeScene->getSceneId());
+            layoutRes = Core::Canvas::Layout::applyHierarchicalLayout(
+                sceneState, projectCtx->sim(), &txnScope.ctx());
+            if (layoutRes.applied && !txnScope.ctx().currentChanges.empty()) {
                 txnScope.commit();
             }
         } else {
-            v2Res = Core::Canvas::LayoutV2::applyHierarchicalLayout(
-                v2State, projectCtx->sim(), nullptr);
+            layoutRes = Core::Canvas::Layout::applyHierarchicalLayout(
+                sceneState, projectCtx->sim(), nullptr);
         }
 
-        result.laidOutNodes = v2Res.laidOutNodes;
-        result.uniqueEdges = v2Res.uniqueEdges;
-        result.applied = v2Res.applied;
+        result.laidOutNodes = layoutRes.laidOutNodes;
+        result.uniqueEdges = layoutRes.uniqueEdges;
+        result.applied = layoutRes.applied;
         return result;
     }
 
@@ -399,13 +399,13 @@ namespace Bess::Pages {
             appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
                 ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
                 : nullptr;
-        auto driverV2 =
-            session && session->hasSubSystem<Core::SceneDriverV2>()
-                ? session->getSubSystem<Core::SceneDriverV2>()
+        auto driver =
+            session && session->hasSubSystem<Core::SceneDriver>()
+                ? session->getSubSystem<Core::SceneDriver>()
                 : nullptr;
-        auto activeSceneV2 = driverV2 ? driverV2->getActiveScene() : nullptr;
+        auto activeScene = driver ? driver->getActiveScene() : nullptr;
 
-        if (!actionSys || !activeSceneV2 || !activeSceneV2->getSceneState()) {
+        if (!actionSys || !activeScene || !activeScene->getSceneState()) {
             BESS_ERROR("No active scene available for dropped files");
             return;
         }
@@ -436,8 +436,8 @@ namespace Bess::Pages {
                 "scene.add_image",
                 Core::ActionSystem::ActionExecCtx::forScene(
                     session,
-                    activeSceneV2->getSceneState().get(),
-                    activeSceneV2->getSceneId()),
+                    activeScene->getSceneState().get(),
+                    activeScene->getSceneId()),
                 Core::ActionSystem::Actions::AddImagePayload{
                     .pos = {basePos.x + offset, basePos.y + offset, 0.f},
                     .name = fileName.empty() ? "Image" : fileName,
@@ -457,8 +457,8 @@ namespace Bess::Pages {
                 "scene.select_entities",
                 Core::ActionSystem::ActionExecCtx::forScene(
                     session,
-                    activeSceneV2->getSceneState().get(),
-                    activeSceneV2->getSceneId()),
+                    activeScene->getSceneState().get(),
+                    activeScene->getSceneId()),
                 Core::ActionSystem::Actions::SelectEntitiesPayload{
                     .entityIds = std::move(addedIds),
                     .clearExisting = true,

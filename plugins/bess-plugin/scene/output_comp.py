@@ -1,9 +1,9 @@
-from bessplug.api import scene_v2
+from bessplug.api import scene
 from bessplug.api.common import theme, vec2, vec3
 from bessplug.api.sim_engine import LogicState
 
 
-def _draw_digital_output(ctx: scene_v2.NodeDrawCtx) -> None:
+def _draw_digital_output(ctx: scene.NodeDrawCtx) -> None:
     renderer = ctx.renderer
     if renderer is None:
         return
@@ -55,7 +55,7 @@ def _draw_digital_output(ctx: scene_v2.NodeDrawCtx) -> None:
 
 
 def register_digital_output(owner_plugin: str) -> None:
-    scene_v2.register_component_extension(
+    scene.register_component_extension(
         "Digital Output",
         min_body_size=vec2(68, 28),
         draw_body=_draw_digital_output,

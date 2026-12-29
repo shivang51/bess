@@ -1,9 +1,9 @@
 #pragma once
 
-#include "bess_core/project_session/project_transaction_v2.h"
-#include "bess_core/scene_v2/entt_components.h"
-#include "bess_core/scene_v2/entt_systems.h"
-#include "bess_core/scene_v2/scene_base.h"
+#include "bess_core/project_session/project_transaction.h"
+#include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/entt_systems.h"
+#include "bess_core/scene/scene_base.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/input_sub_system_types.h"
 #include "entt/entity/fwd.hpp"

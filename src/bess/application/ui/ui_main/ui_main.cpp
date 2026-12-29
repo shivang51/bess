@@ -1,7 +1,7 @@
 #include "ui/ui_main/ui_main.h"
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
-#include "bess_core/scene_v2/scene_driver.h"
+#include "bess_core/scene/scene_driver.h"
 #include "bess_core/settings/viewport_theme.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "common/logger.h"
@@ -127,29 +127,29 @@ namespace Bess::UI {
             return panel;
         }
 
-        std::shared_ptr<Core::SceneDriverV2> currentSceneDriverV2() {
+        std::shared_ptr<Core::SceneDriver> currentSceneDriver() {
             auto &appCtx = Bess::GAppContext::getInstance();
             auto projectCtx = appCtx.hasSubSystem<Bess::ProjectSession>()
                                   ? appCtx.getSubSystem<Bess::ProjectSession>()
                                   : nullptr;
             return (projectCtx &&
-                    projectCtx->hasSubSystem<Core::SceneDriverV2>())
-                       ? projectCtx->getSubSystem<Core::SceneDriverV2>()
+                    projectCtx->hasSubSystem<Core::SceneDriver>())
+                       ? projectCtx->getSubSystem<Core::SceneDriver>()
                        : nullptr;
         }
 
-        bool sceneBelongsToDriverV2(
-            const std::shared_ptr<Core::SceneDriverV2> &driverV2,
-            const std::shared_ptr<Core::Canvas::ISceneBase> &sceneV2) {
-            return driverV2 && sceneV2 &&
-                   driverV2->getSceneWithId(sceneV2->getSceneId()) == sceneV2;
+        bool sceneBelongsToDriver(
+            const std::shared_ptr<Core::SceneDriver> &driver,
+            const std::shared_ptr<Core::Canvas::ISceneBase> &scene) {
+            return driver && scene &&
+                   driver->getSceneWithId(scene->getSceneId()) == scene;
         }
 
         bool isUsableSceneViewportPanel(
             const std::shared_ptr<SceneViewportPanel> &panel) {
             return panel && panel->getVisible() &&
-                   sceneBelongsToDriverV2(currentSceneDriverV2(),
-                                          panel->getAttachedSceneV2());
+                   sceneBelongsToDriver(currentSceneDriver(),
+                                          panel->getAttachedScene());
         }
 
         std::shared_ptr<SceneViewportPanel>
@@ -460,15 +460,15 @@ namespace Bess::UI {
                 appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
                     ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
                     : nullptr;
-            auto activeV2 = session.scenesV2().getActiveScene();
-            auto v2State = activeV2 ? activeV2->getSceneState() : nullptr;
+            auto activeScene = session.scenes().getActiveScene();
+            auto sceneState = activeScene ? activeScene->getSceneState() : nullptr;
 
             Core::ActionSystem::ActionExecCtx projCtx;
             projCtx.projCtx.projSession = sessionPtr;
             auto sceneCtx = Core::ActionSystem::ActionExecCtx::forScene(
                 sessionPtr,
-                v2State.get(),
-                activeV2 ? activeV2->getSceneId() : UUID::null);
+                sceneState.get(),
+                activeScene ? activeScene->getSceneId() : UUID::null);
             if (auto targetPanel = getTargetSceneViewportPanel();
                 targetPanel && targetPanel->getCamera()) {
                 sceneCtx.sceneCtx.mouseWorldPos =
@@ -511,16 +511,16 @@ namespace Bess::UI {
             ImGui::Spacing();
 
             const bool canCut =
-                actionSys && v2State &&
+                actionSys && sceneState &&
                 actionSys->canExecute("scene.cut", sceneCtx);
             const bool canCopy =
-                actionSys && v2State &&
+                actionSys && sceneState &&
                 actionSys->canExecute("scene.copy", sceneCtx);
             const bool canPaste =
-                actionSys && v2State &&
+                actionSys && sceneState &&
                 actionSys->canExecute("scene.paste", sceneCtx);
             const bool canDup =
-                actionSys && v2State &&
+                actionSys && sceneState &&
                 actionSys->canExecute("scene.duplicate", sceneCtx);
 
             if (ImGui::MenuItem("Cut", "Ctrl+X", false, canCut)) {
@@ -541,19 +541,19 @@ namespace Bess::UI {
             ImGui::Spacing();
 
             const bool canGroupSel =
-                actionSys && v2State &&
+                actionSys && sceneState &&
                 actionSys->canExecute("scene.add_group", sceneCtx);
             const bool canUngroupSel =
-                actionSys && v2State &&
+                actionSys && sceneState &&
                 actionSys->canExecute("scene.ungroup", sceneCtx);
             const bool canGroupNets =
-                actionSys && v2State &&
+                actionSys && sceneState &&
                 actionSys->canExecute("scene.group_on_nets", sceneCtx);
             const bool canCreateMod =
-                actionSys && v2State &&
+                actionSys && sceneState &&
                 actionSys->canExecute("scene.create_module", sceneCtx);
             const bool canWrapMod =
-                actionSys && v2State &&
+                actionSys && sceneState &&
                 actionSys->canExecute("scene.create_module_from_selection",
                                       sceneCtx);
             if (ImGui::MenuItem(
@@ -1304,11 +1304,11 @@ namespace Bess::UI {
     }
 
     void UIMain::refreshSceneViewportAttachments() {
-        const auto driverV2 = currentSceneDriverV2();
-        const auto activeSceneV2 =
-            driverV2 ? driverV2->getActiveScene() : nullptr;
+        const auto driver = currentSceneDriver();
+        const auto activeScene =
+            driver ? driver->getActiveScene() : nullptr;
 
-        if (!activeSceneV2) {
+        if (!activeScene) {
             clearSceneViewportTargets();
             return;
         }
@@ -1333,9 +1333,9 @@ namespace Bess::UI {
                 preferredPanel = panel;
             }
 
-            if (!sceneBelongsToDriverV2(driverV2,
-                                        panel->getAttachedSceneV2())) {
-                panel->setAttachedSceneV2(activeSceneV2);
+            if (!sceneBelongsToDriver(driver,
+                                        panel->getAttachedScene())) {
+                panel->setAttachedScene(activeScene);
             }
         }
 

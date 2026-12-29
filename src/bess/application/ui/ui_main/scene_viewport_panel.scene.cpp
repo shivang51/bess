@@ -1,7 +1,7 @@
 #include "scene_viewport_panel.h"
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
-#include "bess_core/scene_v2/schematic_scene.h"
+#include "bess_core/scene/schematic_scene.h"
 #include "imgui_internal.h"
 #include "pages/main_page/main_page.h"
 #include "sub_systems/renderer_context.h"
@@ -174,7 +174,7 @@ namespace Bess::UI {
     }
 
     void SceneViewportPanel::applySceneCursor() {
-        if (!m_attachedSceneV2) {
+        if (!m_attachedScene) {
             resetSceneCursor();
             return;
         }
@@ -244,7 +244,7 @@ namespace Bess::UI {
                            ? appCtx.getSubSystem<Bess::ProjectSession>()
                            : nullptr;
 
-        if (!m_attachedSceneV2 || !m_sceneTexture || !m_pickingTexture ||
+        if (!m_attachedScene || !m_sceneTexture || !m_pickingTexture ||
             !hasRenderableViewport()) {
             return;
         }
@@ -272,17 +272,17 @@ namespace Bess::UI {
                         : nullptr,
         };
 
-        if (isSchematicMode() && m_schematicSceneV2) {
-            if (m_schematicSceneV2->getSceneState() !=
-                m_attachedSceneV2->getSceneState()) {
-                m_schematicSceneV2->setSceneState(
-                    m_attachedSceneV2->getSceneState());
-                m_schematicSceneV2->setSceneId(m_attachedSceneV2->getSceneId());
+        if (isSchematicMode() && m_schematicScene) {
+            if (m_schematicScene->getSceneState() !=
+                m_attachedScene->getSceneState()) {
+                m_schematicScene->setSceneState(
+                    m_attachedScene->getSceneState());
+                m_schematicScene->setSceneId(m_attachedScene->getSceneId());
             }
-            m_schematicSceneV2->draw(view);
+            m_schematicScene->draw(view);
             return;
         }
 
-        m_attachedSceneV2->draw(view);
+        m_attachedScene->draw(view);
     }
 } // namespace Bess::UI

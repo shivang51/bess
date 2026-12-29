@@ -1,9 +1,9 @@
 #include "bess_core/project_session/project_session.h"
 
 #include "bess_core/project_session/project_archive_service.h"
-#include "bess_core/project_session/project_transaction_v2.h"
-#include "bess_core/scene_v2/components_scene.h"
-#include "bess_core/scene_v2/scene_driver.h"
+#include "bess_core/project_session/project_transaction.h"
+#include "bess_core/scene/components_scene.h"
+#include "bess_core/scene/scene_driver.h"
 #include "simulation_engine.h"
 
 #include <exception>
@@ -14,13 +14,13 @@
 
 namespace Bess {
     namespace {
-        void resetScenesV2ToEmpty(Core::SceneDriverV2 &scenesV2) {
-            scenesV2.clearScenes();
+        void resetScenesToEmpty(Core::SceneDriver &scenes) {
+            scenes.clearScenes();
             auto scene = std::make_shared<Core::Canvas::ComponentsScene>();
             scene->init();
-            scenesV2.registerScene(scene);
-            scenesV2.setRootSceneId(scene->getSceneId());
-            scenesV2.setActiveSceneId(scene->getSceneId());
+            scenes.registerScene(scene);
+            scenes.setRootSceneId(scene->getSceneId());
+            scenes.setActiveSceneId(scene->getSceneId());
         }
     } // namespace
 
@@ -40,8 +40,8 @@ namespace Bess {
 
     ProjectSession::ProjectSession(SessOpts opts)
         : m(std::make_unique<Impl>(std::move(opts))) {
-        m_scenesV2 = addSubSystem<Core::SceneDriverV2>();
-        addSubSystem<ProjectTxV2>();
+        m_scenes = addSubSystem<Core::SceneDriver>();
+        addSubSystem<ProjectTx>();
         addSubSystem<Core::ProjectArchiveService>();
         m_sim = addSubSystem<SimEngine::SimulationEngine>();
     }
@@ -92,7 +92,7 @@ namespace Bess {
         m_doc.reset();
         ISubSysContainer::destroy();
         m_sim.reset();
-        m_scenesV2.reset();
+        m_scenes.reset();
     }
 
     Status ProjectSession::setName(std::string name) {
@@ -128,9 +128,9 @@ namespace Bess {
         if (docDirty) {
             return true;
         }
-        if (hasSubSystem<ProjectTxV2>()) {
-            const auto txnV2 = getSubSystem<ProjectTxV2>();
-            if (txnV2 && txnV2->isDirty()) {
+        if (hasSubSystem<ProjectTx>()) {
+            const auto txn = getSubSystem<ProjectTx>();
+            if (txn && txn->isDirty()) {
                 return true;
             }
         }
@@ -148,22 +148,22 @@ namespace Bess {
     }
 
     SessView ProjectSession::view() const {
-        bool v2Undo = false;
-        bool v2Redo = false;
-        bool v2Dirty = false;
-        if (hasSubSystem<ProjectTxV2>()) {
-            if (const auto txnV2 = getSubSystem<ProjectTxV2>()) {
-                v2Undo = txnV2->canUndo();
-                v2Redo = txnV2->canRedo();
-                v2Dirty = txnV2->isDirty();
+        bool txUndo = false;
+        bool txRedo = false;
+        bool txDirty = false;
+        if (hasSubSystem<ProjectTx>()) {
+            if (const auto txn = getSubSystem<ProjectTx>()) {
+                txUndo = txn->canUndo();
+                txRedo = txn->canRedo();
+                txDirty = txn->isDirty();
             }
         }
         std::lock_guard lock(m->mu);
         SessView view;
         view.state = m->state;
-        view.undo = !m->busy && !m->faulted && v2Undo;
-        view.redo = !m->busy && !m->faulted && v2Redo;
-        view.dirty = (!m->saved || *m->saved != m->state) || v2Dirty;
+        view.undo = !m->busy && !m->faulted && txUndo;
+        view.redo = !m->busy && !m->faulted && txRedo;
+        view.dirty = (!m->saved || *m->saved != m->state) || txDirty;
         view.busy = m->busy;
         view.faulted = m->faulted;
         return view;
@@ -176,9 +176,9 @@ namespace Bess {
                 return;
             }
         }
-        if (hasSubSystem<ProjectTxV2>()) {
-            if (auto txnV2 = getSubSystem<ProjectTxV2>()) {
-                txnV2->clear(false);
+        if (hasSubSystem<ProjectTx>()) {
+            if (auto txn = getSubSystem<ProjectTx>()) {
+                txn->clear(false);
             }
         }
     }
@@ -194,16 +194,16 @@ namespace Bess {
             m->saved.reset();
             m->state = ++m->next;
         }
-        if (hasSubSystem<ProjectTxV2>()) {
-            if (auto txnV2 = getSubSystem<ProjectTxV2>()) {
-                txnV2->clear(false);
+        if (hasSubSystem<ProjectTx>()) {
+            if (auto txn = getSubSystem<ProjectTx>()) {
+                txn->clear(false);
             }
         }
         return Status::ok();
     }
 
     Status ProjectSession::newProj(std::string name) {
-        if (!m_doc || !m_scenesV2 || !m_sim) {
+        if (!m_doc || !m_scenes || !m_sim) {
             return Status::fail(Err::invalid,
                                 "project session is not initialized");
         }
@@ -228,7 +228,7 @@ namespace Bess {
         try {
             if (archive) {
                 const auto snapStatus = archive->encodeProject(
-                    *m_doc, m_scenesV2.get(), *m_sim, oldSnap);
+                    *m_doc, m_scenes.get(), *m_sim, oldSnap);
                 if (!snapStatus) {
                     std::lock_guard lock(m->mu);
                     m->busy = false;
@@ -253,7 +253,7 @@ namespace Bess {
         Status status = Status::ok();
         try {
             m_sim->clear();
-            resetScenesV2ToEmpty(*m_scenesV2);
+            resetScenesToEmpty(*m_scenes);
             m_doc->setName(name.empty() ? "Unnamed" : std::move(name));
             m_doc->clearPath();
         } catch (const std::exception &ex) {
@@ -268,7 +268,7 @@ namespace Bess {
             Status roll = Status::ok();
             if (archive && oldSnap.size() > 0) {
                 roll = archive->decodeProject(
-                    oldSnap, *m_doc, m_scenesV2.get(), *m_sim);
+                    oldSnap, *m_doc, m_scenes.get(), *m_sim);
             }
             m_doc->m_info = oldInfo;
             if (!roll) {
@@ -281,9 +281,9 @@ namespace Bess {
             }
         }
 
-        if (status && hasSubSystem<ProjectTxV2>()) {
-            if (auto txnV2 = getSubSystem<ProjectTxV2>()) {
-                txnV2->clear(true);
+        if (status && hasSubSystem<ProjectTx>()) {
+            if (auto txn = getSubSystem<ProjectTx>()) {
+                txn->clear(true);
             }
         }
 
@@ -309,7 +309,7 @@ namespace Bess {
     }
 
     Status ProjectSession::saveAs(const std::filesystem::path &path) {
-        if (!m_doc || !m_scenesV2 || !m_sim) {
+        if (!m_doc || !m_scenes || !m_sim) {
             return Status::fail(Err::invalid,
                                 "project session is not initialized");
         }
@@ -340,7 +340,7 @@ namespace Bess {
         try {
             Core::Utils::Buffer encoded;
             status = archive->encodeProject(
-                *m_doc, m_scenesV2.get(), *m_sim, encoded);
+                *m_doc, m_scenes.get(), *m_sim, encoded);
             if (status) {
                 status = archive->writeFile(
                     path, encoded, m->opts.doc.maxBytes, m->opts.doc.mkDirs);
@@ -362,9 +362,9 @@ namespace Bess {
             status = Status::fail(Err::except, "could not save project");
         }
 
-        if (status && hasSubSystem<ProjectTxV2>()) {
-            if (auto txnV2 = getSubSystem<ProjectTxV2>()) {
-                txnV2->markSaved();
+        if (status && hasSubSystem<ProjectTx>()) {
+            if (auto txn = getSubSystem<ProjectTx>()) {
+                txn->markSaved();
             }
         }
 
@@ -378,7 +378,7 @@ namespace Bess {
     }
 
     Status ProjectSession::load(const std::filesystem::path &path) {
-        if (!m_doc || !m_scenesV2 || !m_sim) {
+        if (!m_doc || !m_scenes || !m_sim) {
             return Status::fail(Err::invalid,
                                 "project session is not initialized");
         }
@@ -424,7 +424,7 @@ namespace Bess {
         DocInfo oldInfo;
         try {
             status = archive->encodeProject(
-                *m_doc, m_scenesV2.get(), *m_sim, oldSnap);
+                *m_doc, m_scenes.get(), *m_sim, oldSnap);
             if (!status) {
                 std::lock_guard lock(m->mu);
                 m->busy = false;
@@ -447,13 +447,13 @@ namespace Bess {
 
         auto rollbackLoad = [&]() -> Status {
             const Status roll = archive->decodeProject(
-                oldSnap, *m_doc, m_scenesV2.get(), *m_sim);
+                oldSnap, *m_doc, m_scenes.get(), *m_sim);
             m_doc->m_info = oldInfo;
             return roll;
         };
 
         status = archive->decodeProject(
-            nextBin, *m_doc, m_scenesV2.get(), *m_sim);
+            nextBin, *m_doc, m_scenes.get(), *m_sim);
 
         if (!status) {
             const auto roll = rollbackLoad();
@@ -497,9 +497,9 @@ namespace Bess {
             return status;
         }
 
-        if (hasSubSystem<ProjectTxV2>()) {
-            if (auto txnV2 = getSubSystem<ProjectTxV2>()) {
-                txnV2->clear(true);
+        if (hasSubSystem<ProjectTx>()) {
+            if (auto txn = getSubSystem<ProjectTx>()) {
+                txn->clear(true);
             }
         }
 
@@ -538,17 +538,17 @@ namespace Bess {
         return *m_sim;
     }
 
-    Core::SceneDriverV2 &ProjectSession::scenesV2() {
-        if (!m_scenesV2) {
+    Core::SceneDriver &ProjectSession::scenes() {
+        if (!m_scenes) {
             throw std::logic_error("ProjectSession is not initialized");
         }
-        return *m_scenesV2;
+        return *m_scenes;
     }
 
-    const Core::SceneDriverV2 &ProjectSession::scenesV2() const {
-        if (!m_scenesV2) {
+    const Core::SceneDriver &ProjectSession::scenes() const {
+        if (!m_scenes) {
             throw std::logic_error("ProjectSession is not initialized");
         }
-        return *m_scenesV2;
+        return *m_scenes;
     }
 } // namespace Bess

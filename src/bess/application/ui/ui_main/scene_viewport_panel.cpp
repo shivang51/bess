@@ -3,9 +3,9 @@
 #include "bess_core/project_session/project_session.h"
 #include "bess_core/renderer/renderer_2d.h"
 #include "bess_core/scene/camera.h"
-#include "bess_core/scene_v2/components_scene.h"
-#include "bess_core/scene_v2/scene_driver.h"
-#include "bess_core/scene_v2/schematic_scene.h"
+#include "bess_core/scene/components_scene.h"
+#include "bess_core/scene/scene_driver.h"
+#include "bess_core/scene/schematic_scene.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "bess_wgpu/wgpu_texture.h"
@@ -54,25 +54,25 @@ namespace Bess::UI {
         m_client.init();
 
         auto ctx = GAppContext::getInstance().getSubSystem<ProjectSession>();
-        auto driver = ctx->getSubSystem<Core::SceneDriverV2>();
-        auto activeV2 = driver ? driver->getActiveScene() : nullptr;
-        if (!activeV2) {
-            activeV2 = std::make_shared<Core::Canvas::ComponentsScene>();
-            activeV2->init();
+        auto driver = ctx->getSubSystem<Core::SceneDriver>();
+        auto activeScene = driver ? driver->getActiveScene() : nullptr;
+        if (!activeScene) {
+            activeScene = std::make_shared<Core::Canvas::ComponentsScene>();
+            activeScene->init();
             if (driver) {
-                driver->registerScene(activeV2);
-                driver->setRootSceneId(activeV2->getSceneId());
-                driver->setActiveSceneId(activeV2->getSceneId());
+                driver->registerScene(activeScene);
+                driver->setRootSceneId(activeScene->getSceneId());
+                driver->setActiveSceneId(activeScene->getSceneId());
             }
         }
-        m_schematicSceneV2 = std::make_shared<Core::Canvas::SchematicScene>();
-        m_schematicSceneV2->setSceneState(activeV2->getSceneState());
-        m_schematicSceneV2->setSceneId(activeV2->getSceneId());
-        m_schematicSceneV2->init();
-        setAttachedSceneV2(activeV2);
+        m_schematicScene = std::make_shared<Core::Canvas::SchematicScene>();
+        m_schematicScene->setSceneState(activeScene->getSceneState());
+        m_schematicScene->setSceneId(activeScene->getSceneId());
+        m_schematicScene->init();
+        setAttachedScene(activeScene);
     }
 
-    void SceneViewportPanel::onSceneV2Attached() {
+    void SceneViewportPanel::onSceneAttached() {
         resetSceneCursor();
         m_viewportCtx->inputCtx.pickingId = PickingId::invalid();
         m_viewportCtx->connDrawCtx.reset();
@@ -80,16 +80,16 @@ namespace Bess::UI {
         m_viewportCtx->selBoxCtx.draw = false;
         m_viewportCtx->selBoxCtx.queueSelInNextFrame = false;
 
-        if (m_attachedSceneV2) {
-            m_client.attachScene(m_attachedSceneV2);
-            if (m_schematicSceneV2) {
-                m_schematicSceneV2->setSceneState(
-                    m_attachedSceneV2->getSceneState());
-                m_schematicSceneV2->setSceneId(m_attachedSceneV2->getSceneId());
+        if (m_attachedScene) {
+            m_client.attachScene(m_attachedScene);
+            if (m_schematicScene) {
+                m_schematicScene->setSceneState(
+                    m_attachedScene->getSceneState());
+                m_schematicScene->setSceneId(m_attachedScene->getSceneId());
             }
             BESS_DEBUG(
-                "[SceneViewportPanel] Scene V2 {} attached to viewport '{}'",
-                static_cast<uint64_t>(m_attachedSceneV2->getSceneId()),
+                "[SceneViewportPanel] Scene {} attached to viewport '{}'",
+                static_cast<uint64_t>(m_attachedScene->getSceneId()),
                 m_viewportName);
         }
     }
@@ -103,22 +103,22 @@ namespace Bess::UI {
         if (!session) {
             return;
         }
-        auto driverV2 = session->hasSubSystem<Core::SceneDriverV2>()
-                            ? session->getSubSystem<Core::SceneDriverV2>()
+        auto driver = session->hasSubSystem<Core::SceneDriver>()
+                            ? session->getSubSystem<Core::SceneDriver>()
                             : nullptr;
-        if (driverV2) {
+        if (driver) {
             if (m_viewportCtx->updateSceneId != UUID::null) {
-                if (auto targetScene = driverV2->getSceneWithId(
+                if (auto targetScene = driver->getSceneWithId(
                         m_viewportCtx->updateSceneId)) {
-                    driverV2->setActiveSceneId(targetScene->getSceneId());
-                    setAttachedSceneV2(targetScene);
+                    driver->setActiveSceneId(targetScene->getSceneId());
+                    setAttachedScene(targetScene);
                 }
                 m_viewportCtx->updateSceneId = UUID::null;
             }
 
-            const auto activeV2 = driverV2->getActiveScene();
-            if (activeV2 && m_attachedSceneV2 != activeV2) {
-                setAttachedSceneV2(activeV2);
+            const auto activeScene = driver->getActiveScene();
+            if (activeScene && m_attachedScene != activeScene) {
+                setAttachedScene(activeScene);
             }
         }
 
@@ -128,7 +128,7 @@ namespace Bess::UI {
                                          m_viewportCtx->transform.size.y);
         }
 
-        if (!m_attachedSceneV2) {
+        if (!m_attachedScene) {
             return;
         }
 
@@ -162,7 +162,7 @@ namespace Bess::UI {
                 m_pickingTexture ? m_pickingTexture->getHandle() : 0,
         };
 
-        const bool isPaused = driverV2 && driverV2->getIsPaused();
+        const bool isPaused = driver && driver->getIsPaused();
         if (!isPaused) {
             const auto &mousePos = m_viewportCtx->inputCtx.mousePos;
             const auto &viewportSize = m_viewportCtx->transform.size;
@@ -200,9 +200,9 @@ namespace Bess::UI {
             m_pickingTexture->destroy();
             m_pickingTexture = nullptr;
         }
-        if (m_schematicSceneV2 != nullptr) {
-            m_schematicSceneV2->destroy();
-            m_schematicSceneV2 = nullptr;
+        if (m_schematicScene != nullptr) {
+            m_schematicScene->destroy();
+            m_schematicScene = nullptr;
         }
 
         m_viewportCtx->reset();
@@ -213,11 +213,11 @@ namespace Bess::UI {
         auto session = appCtx.hasSubSystem<Bess::ProjectSession>()
                            ? appCtx.getSubSystem<Bess::ProjectSession>()
                            : nullptr;
-        auto driverV2 =
-            (session && session->hasSubSystem<Core::SceneDriverV2>())
-                ? session->getSubSystem<Core::SceneDriverV2>()
+        auto driver =
+            (session && session->hasSubSystem<Core::SceneDriver>())
+                ? session->getSubSystem<Core::SceneDriver>()
                 : nullptr;
-        const bool isPaused = driverV2 && driverV2->getIsPaused();
+        const bool isPaused = driver && driver->getIsPaused();
         if (!isPaused) {
             renderAttachedScene();
         }
@@ -276,24 +276,24 @@ namespace Bess::UI {
                 appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
                     ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
                     : nullptr;
-            auto *v2State =
-                m_attachedSceneV2 ? m_attachedSceneV2->getSceneState().get()
+            auto *sceneState =
+                m_attachedScene ? m_attachedScene->getSceneState().get()
                                   : nullptr;
-            const UUID v2SceneId =
-                m_attachedSceneV2 ? m_attachedSceneV2->getSceneId()
+            const UUID sceneId =
+                m_attachedScene ? m_attachedScene->getSceneId()
                                   : UUID::null;
 
             size_t selItems = 0;
-            if (v2State) {
+            if (sceneState) {
                 selItems =
-                    v2State->getRegistry()
+                    sceneState->getRegistry()
                         .view<Core::Canvas::ECS::Comps::Selected>()
                         .size();
             }
 
             auto makeCtx = [&]() {
                 auto execCtx = Core::ActionSystem::ActionExecCtx::forScene(
-                    session, v2State, v2SceneId);
+                    session, sceneState, sceneId);
                 execCtx.sceneCtx.mouseWorldPos = m_contextPopupWorldPos;
                 return execCtx;
             };
@@ -311,7 +311,7 @@ namespace Bess::UI {
             }
 
             const bool canGroupOnNets =
-                actionSys && v2State &&
+                actionSys && sceneState &&
                 actionSys->canExecute("scene.group_on_nets", makeCtx());
             if (ImGui::MenuItem("Group by Nets", "", false, canGroupOnNets)) {
                 actionSys->executeAction("scene.group_on_nets", makeCtx());
@@ -321,7 +321,7 @@ namespace Bess::UI {
                                   Icons::FontAwesomeIcons::FA_OBJECT_GROUP,
                                   "Ctrl-G",
                                   false,
-                                  selItems != 0 && actionSys && v2State)) {
+                                  selItems != 0 && actionSys && sceneState)) {
                 actionSys->executeAction(
                     "scene.add_group",
                     makeCtx(),
@@ -335,7 +335,7 @@ namespace Bess::UI {
             }
 
             const bool canUngroup =
-                actionSys && v2State &&
+                actionSys && sceneState &&
                 actionSys->canExecute("scene.ungroup", makeCtx());
             if (ImGui::MenuItemEx("Ungroup",
                                   Icons::FontAwesomeIcons::FA_OBJECT_UNGROUP,
@@ -346,7 +346,7 @@ namespace Bess::UI {
             }
 
             const bool canCreateModule =
-                actionSys && v2State &&
+                actionSys && sceneState &&
                 actionSys->canExecute("scene.create_module_from_selection",
                                       makeCtx());
             if (ImGui::MenuItemEx("Convert to Module",
@@ -364,7 +364,7 @@ namespace Bess::UI {
                                   Icons::FontAwesomeIcons::FA_COPY,
                                   "Ctrl-C",
                                   false,
-                                  selItems != 0 && actionSys && v2State)) {
+                                  selItems != 0 && actionSys && sceneState)) {
                 actionSys->executeAction("scene.copy", makeCtx());
             }
 
@@ -372,12 +372,12 @@ namespace Bess::UI {
                                   Icons::FontAwesomeIcons::FA_SCISSORS,
                                   "Ctrl-X",
                                   false,
-                                  selItems != 0 && actionSys && v2State)) {
+                                  selItems != 0 && actionSys && sceneState)) {
                 actionSys->executeAction("scene.cut", makeCtx());
             }
 
             const bool canPaste =
-                actionSys && v2State &&
+                actionSys && sceneState &&
                 actionSys->canExecute("scene.paste", makeCtx());
             if (ImGui::MenuItemEx("Paste",
                                   Icons::FontAwesomeIcons::FA_PASTE,
@@ -396,7 +396,7 @@ namespace Bess::UI {
                                   Icons::FontAwesomeIcons::FA_CLONE,
                                   "Ctrl-D",
                                   false,
-                                  selItems != 0 && actionSys && v2State)) {
+                                  selItems != 0 && actionSys && sceneState)) {
                 actionSys->executeAction("scene.duplicate", makeCtx());
             }
 
@@ -518,32 +518,32 @@ namespace Bess::UI {
             appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
                 ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
                 : nullptr;
-        auto driverV2 =
-            (session && session->hasSubSystem<Core::SceneDriverV2>())
-                ? session->getSubSystem<Core::SceneDriverV2>()
+        auto driver =
+            (session && session->hasSubSystem<Core::SceneDriver>())
+                ? session->getSubSystem<Core::SceneDriver>()
                 : nullptr;
 
-        const std::vector<UUID> v2Path =
-            (driverV2 && m_attachedSceneV2)
-                ? driverV2->getScenePathToRoot(m_attachedSceneV2->getSceneId())
+        const std::vector<UUID> scenePath =
+            (driver && m_attachedScene)
+                ? driver->getScenePathToRoot(m_attachedScene->getSceneId())
                 : std::vector<UUID>{};
 
-        if (v2Path.size() <= 1) {
+        if (scenePath.size() <= 1) {
             ImGui::AlignTextToFramePadding();
             ImGui::TextDisabled("%s", rootIcon.data());
         } else {
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
 
-            for (size_t i = 0; i < v2Path.size(); ++i) {
-                const UUID crumbSceneId = v2Path[i];
+            for (size_t i = 0; i < scenePath.size(); ++i) {
+                const UUID crumbSceneId = scenePath[i];
                 if (i == 0) {
                     if (ImGui::Button(rootIcon.data()) && actionSys) {
                         actionSys->executeAction(
                             "scene.open_scene",
                             Core::ActionSystem::ActionExecCtx::forScene(
                                 session,
-                                m_attachedSceneV2->getSceneState().get(),
-                                m_attachedSceneV2->getSceneId()),
+                                m_attachedScene->getSceneState().get(),
+                                m_attachedScene->getSceneId()),
                             Core::ActionSystem::Actions::OpenScenePayload{
                                 .sceneId = crumbSceneId,
                             });
@@ -551,8 +551,8 @@ namespace Bess::UI {
                     continue;
                 }
 
-                const auto crumbScene = driverV2->getSceneWithId(crumbSceneId);
-                const auto parentScene = driverV2->getSceneWithId(v2Path[i - 1]);
+                const auto crumbScene = driver->getSceneWithId(crumbSceneId);
+                const auto parentScene = driver->getSceneWithId(scenePath[i - 1]);
                 std::string crumbName = "Module";
                 if (crumbScene && parentScene &&
                     parentScene->getSceneState()) {
@@ -575,7 +575,7 @@ namespace Bess::UI {
                 ImGui::TextDisabled(Icons::FontAwesomeIcons::FA_CHEVRON_RIGHT);
                 ImGui::SameLine();
 
-                if (i + 1 == v2Path.size()) {
+                if (i + 1 == scenePath.size()) {
                     ImGui::AlignTextToFramePadding();
                     ImGui::TextDisabled(" %s", crumbName.c_str());
                 } else {
@@ -585,8 +585,8 @@ namespace Bess::UI {
                             "scene.open_scene",
                             Core::ActionSystem::ActionExecCtx::forScene(
                                 session,
-                                m_attachedSceneV2->getSceneState().get(),
-                                m_attachedSceneV2->getSceneId()),
+                                m_attachedScene->getSceneState().get(),
+                                m_attachedScene->getSceneId()),
                             Core::ActionSystem::Actions::OpenScenePayload{
                                 .sceneId = crumbSceneId,
                             });
@@ -748,7 +748,7 @@ namespace Bess::UI {
     void SceneViewportPanel::deleteSelected() {
         auto &appCtx = GAppContext::getInstance();
         auto sess = appCtx.getSubSystem<ProjectSession>();
-        if (!m_attachedSceneV2 || !m_attachedSceneV2->getSceneState()) {
+        if (!m_attachedScene || !m_attachedScene->getSceneState()) {
             return;
         }
         if (auto actionSys =
@@ -759,14 +759,14 @@ namespace Bess::UI {
                 "scene.del_sel",
                 Core::ActionSystem::ActionExecCtx::forScene(
                     sess,
-                    m_attachedSceneV2->getSceneState().get(),
-                    m_attachedSceneV2->getSceneId()));
+                    m_attachedScene->getSceneState().get(),
+                    m_attachedScene->getSceneId()));
         }
     }
 
     void SceneViewportPanel::selectNets() {
         auto &appCtx = GAppContext::getInstance();
-        if (!m_attachedSceneV2 || !m_attachedSceneV2->getSceneState()) {
+        if (!m_attachedScene || !m_attachedScene->getSceneState()) {
             return;
         }
         if (auto actionSys =
@@ -777,8 +777,8 @@ namespace Bess::UI {
                 "scene.select_net",
                 Core::ActionSystem::ActionExecCtx::forScene(
                     appCtx.getSubSystem<ProjectSession>(),
-                    m_attachedSceneV2->getSceneState().get(),
-                    m_attachedSceneV2->getSceneId()));
+                    m_attachedScene->getSceneState().get(),
+                    m_attachedScene->getSceneId()));
         }
     }
 
@@ -795,17 +795,17 @@ namespace Bess::UI {
 
     bool SceneViewportPanel::isAttachedToScene(
         const std::shared_ptr<Core::Canvas::ISceneBase> &scene) const {
-        return scene && m_attachedSceneV2 &&
-               scene->getSceneId() == m_attachedSceneV2->getSceneId();
+        return scene && m_attachedScene &&
+               scene->getSceneId() == m_attachedScene->getSceneId();
     }
 
     void SceneViewportPanel::focusCameraOnSelected() {
-        if (!m_camera || !m_attachedSceneV2 ||
-            !m_attachedSceneV2->getSceneState()) {
+        if (!m_camera || !m_attachedScene ||
+            !m_attachedScene->getSceneState()) {
             return;
         }
 
-        auto &reg = m_attachedSceneV2->getSceneState()->getRegistry();
+        auto &reg = m_attachedScene->getSceneState()->getRegistry();
         glm::vec2 minPt{std::numeric_limits<float>::max()};
         glm::vec2 maxPt{std::numeric_limits<float>::lowest()};
         bool hasBounds = false;

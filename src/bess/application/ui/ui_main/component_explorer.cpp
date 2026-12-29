@@ -1,7 +1,7 @@
 #include "ui/ui_main/component_explorer.h"
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
-#include "bess_core/scene_v2/component_extension_registry.h"
+#include "bess_core/scene/component_extension_registry.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
@@ -144,18 +144,18 @@ namespace Bess::UI {
                         appCtx.getSubSystem<
                             Bess::Core::ActionSystem::ActionSubSystem>();
                     if (actionSubSystem && targetPanel &&
-                        targetPanel->getAttachedSceneV2() &&
-                        targetPanel->getAttachedSceneV2()->getSceneState()) {
+                        targetPanel->getAttachedScene() &&
+                        targetPanel->getAttachedScene()->getSceneState()) {
                         const auto cam = targetPanel->getCamera();
                         const glm::vec2 pos = cam ? cam->getPos() : glm::vec2{};
                         actionSubSystem->executeAction(
                             "scene.create_module",
                             Core::ActionSystem::ActionExecCtx::forScene(
                                 appCtx.getSubSystem<ProjectSession>(),
-                                targetPanel->getAttachedSceneV2()
+                                targetPanel->getAttachedScene()
                                     ->getSceneState()
                                     .get(),
-                                targetPanel->getAttachedSceneV2()
+                                targetPanel->getAttachedScene()
                                     ->getSceneId()),
                             Core::ActionSystem::Actions::CreateModulePayload{
                                 .pos = glm::vec3(pos.x, pos.y, 0.f),
@@ -177,16 +177,16 @@ namespace Bess::UI {
                     appCtx.getSubSystem<
                         Bess::Core::ActionSystem::ActionSubSystem>();
                 if (!actionSubSystem || !targetPanel ||
-                    !targetPanel->getAttachedSceneV2() ||
-                    !targetPanel->getAttachedSceneV2()->getSceneState()) {
+                    !targetPanel->getAttachedScene() ||
+                    !targetPanel->getAttachedScene()->getSceneState()) {
                     return;
                 }
                 const auto cam = targetPanel->getCamera();
                 const glm::vec2 pos = cam ? cam->getPos() : glm::vec2{};
                 auto execCtx = Core::ActionSystem::ActionExecCtx::forScene(
                     appCtx.getSubSystem<ProjectSession>(),
-                    targetPanel->getAttachedSceneV2()->getSceneState().get(),
-                    targetPanel->getAttachedSceneV2()->getSceneId());
+                    targetPanel->getAttachedScene()->getSceneState().get(),
+                    targetPanel->getAttachedScene()->getSceneId());
                 fn(*actionSubSystem, std::move(execCtx), pos);
             };
 
@@ -296,17 +296,17 @@ namespace Bess::UI {
         }
 
         auto targetPanel = UI::UIMain::getTargetSceneViewportPanel();
-        if (!targetPanel || !targetPanel->getAttachedSceneV2() ||
-            !targetPanel->getAttachedSceneV2()->getSceneState()) {
-            BESS_ERROR("Target Scene V2 viewport panel is not ready");
+        if (!targetPanel || !targetPanel->getAttachedScene() ||
+            !targetPanel->getAttachedScene()->getSceneState()) {
+            BESS_ERROR("Target Scene viewport panel is not ready");
             return UUID::null;
         }
 
         Core::ActionSystem::ActionExecCtx ctx;
         ctx.projCtx.projSession = appCtx.getSubSystem<ProjectSession>();
         ctx.sceneCtx.state =
-            targetPanel->getAttachedSceneV2()->getSceneState().get();
-        ctx.sceneCtx.sceneId = targetPanel->getAttachedSceneV2()->getSceneId();
+            targetPanel->getAttachedScene()->getSceneState().get();
+        ctx.sceneCtx.sceneId = targetPanel->getAttachedScene()->getSceneId();
 
         Core::ActionSystem::Actions::AddCompAction::UserData data{};
         data.compDef = def->clone();

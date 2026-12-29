@@ -15,7 +15,7 @@ FetchContent_MakeAvailable(googletest)
 add_executable(BessTests
     main_test.cpp
     project_session_test.cpp
-    scene_v2_sim_sync_test.cpp
+    scene_sim_sync_test.cpp
     math_sim_driver_test.cpp
     net_maintenance_test.cpp
     wgpu_renderer_test.cpp

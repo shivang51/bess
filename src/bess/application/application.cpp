@@ -3,7 +3,7 @@
 #include "bess_core/asset_manager/asset_manager.h"
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
-#include "bess_core/project_session/project_transaction_v2.h"
+#include "bess_core/project_session/project_transaction.h"
 #include "bess_core/project_session/status.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/input_sub_system.h"
@@ -229,7 +229,7 @@ namespace Bess {
 
             desc = {};
             desc.name = "proj.undo";
-            desc.description = "Undoes the last V2 project transaction";
+            desc.description = "Undoes the last project transaction";
             desc.scope = ActionScope::project;
             desc.defaultTriggers = {
                 ActionTrigger::newTrigger()
@@ -242,7 +242,7 @@ namespace Bess {
                 if (!sess) {
                     return false;
                 }
-                auto txn = sess->getSubSystem<ProjectTxV2>();
+                auto txn = sess->getSubSystem<ProjectTx>();
                 return txn && !txn->inTransaction() && txn->canUndo();
             };
             desc.executeCB = [](ActionExecCtx ctx) -> ActionResult {
@@ -250,7 +250,7 @@ namespace Bess {
                 if (!sess) {
                     return ActionResult::failure("No active project session");
                 }
-                if (auto txn = sess->getSubSystem<ProjectTxV2>();
+                if (auto txn = sess->getSubSystem<ProjectTx>();
                     txn && !txn->inTransaction() && txn->canUndo()) {
                     txn->undo();
                     return ActionResult::success();
@@ -261,7 +261,7 @@ namespace Bess {
 
             desc = {};
             desc.name = "proj.redo";
-            desc.description = "Redoes the last undone V2 project transaction";
+            desc.description = "Redoes the last undone project transaction";
             desc.scope = ActionScope::project;
             desc.defaultTriggers = {
                 ActionTrigger::newTrigger()
@@ -278,7 +278,7 @@ namespace Bess {
                 if (!sess) {
                     return false;
                 }
-                auto txn = sess->getSubSystem<ProjectTxV2>();
+                auto txn = sess->getSubSystem<ProjectTx>();
                 return txn && !txn->inTransaction() && txn->canRedo();
             };
             desc.executeCB = [](ActionExecCtx ctx) -> ActionResult {
@@ -286,7 +286,7 @@ namespace Bess {
                 if (!sess) {
                     return ActionResult::failure("No active project session");
                 }
-                if (auto txn = sess->getSubSystem<ProjectTxV2>();
+                if (auto txn = sess->getSubSystem<ProjectTx>();
                     txn && !txn->inTransaction() && txn->canRedo()) {
                     txn->redo();
                     return ActionResult::success();

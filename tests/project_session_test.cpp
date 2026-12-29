@@ -1,9 +1,9 @@
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_archive_service.h"
 #include "bess_core/project_session/project_session.h"
-#include "bess_core/project_session/project_transaction_v2.h"
-#include "bess_core/scene_v2/components_scene.h"
-#include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/project_session/project_transaction.h"
+#include "bess_core/scene/components_scene.h"
+#include "bess_core/scene/entt_components.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "component_catalog.h"
@@ -38,7 +38,7 @@ namespace {
       public:
         TmpDir() {
             path = std::filesystem::temp_directory_path() /
-                   ("bess_session_v2_test_" +
+                   ("bess_session_test_" +
                     std::to_string(static_cast<std::uint64_t>(UUID{})));
             std::filesystem::create_directories(path);
         }
@@ -87,11 +87,11 @@ class ProjectSessionTest : public testing::Test {
 
         auto rootScene = std::make_shared<Bess::Core::Canvas::ComponentsScene>();
         rootScene->init();
-        session->scenesV2().registerScene(rootScene);
-        session->scenesV2().setRootSceneId(rootScene->getSceneId());
-        session->scenesV2().setActiveSceneId(rootScene->getSceneId());
+        session->scenes().registerScene(rootScene);
+        session->scenes().setRootSceneId(rootScene->getSceneId());
+        session->scenes().setActiveSceneId(rootScene->getSceneId());
 
-        txn = session->getSubSystem<Bess::ProjectTxV2>();
+        txn = session->getSubSystem<Bess::ProjectTx>();
         ASSERT_NE(txn, nullptr);
     }
 
@@ -113,7 +113,7 @@ class ProjectSessionTest : public testing::Test {
     }
 
     UUID addGateToActiveScene(const std::string &name, const glm::vec3 &pos) {
-        auto active = session->scenesV2().getActiveScene();
+        auto active = session->scenes().getActiveScene();
         EXPECT_NE(active, nullptr);
         if (!active || !active->getSceneState()) {
             return UUID::null;
@@ -139,7 +139,7 @@ class ProjectSessionTest : public testing::Test {
     }
 
     std::shared_ptr<Bess::ProjectSession> session;
-    std::shared_ptr<Bess::ProjectTxV2> txn;
+    std::shared_ptr<Bess::ProjectTx> txn;
     std::shared_ptr<Bess::Core::ActionSystem::ActionSubSystem> actionSys;
 };
 
@@ -169,7 +169,7 @@ TEST_F(ProjectSessionTest, SetNameUpdatesDocumentAndDirtyState) {
     EXPECT_TRUE(session->dirty());
 }
 
-TEST_F(ProjectSessionTest, SaveAsSaveAndLoadRoundTripSceneV2AndSimulation) {
+TEST_F(ProjectSessionTest, SaveAsSaveAndLoadRoundTripSceneAndSimulation) {
     TmpDir dir;
     const auto file = dir.path / "circuit.bess";
 
@@ -179,7 +179,7 @@ TEST_F(ProjectSessionTest, SaveAsSaveAndLoadRoundTripSceneV2AndSimulation) {
 
     UUID simId = UUID::null;
     {
-        const auto active = session->scenesV2().getActiveScene();
+        const auto active = session->scenes().getActiveScene();
         ASSERT_NE(active, nullptr);
         const auto &state = *active->getSceneState();
         const entt::entity ent = state.findEntity(gateId);
@@ -210,7 +210,7 @@ TEST_F(ProjectSessionTest, SaveAsSaveAndLoadRoundTripSceneV2AndSimulation) {
     EXPECT_TRUE(session->dirty());
     EXPECT_EQ(session->sim().getComponentDefinition(simId), nullptr);
     {
-        const auto active = session->scenesV2().getActiveScene();
+        const auto active = session->scenes().getActiveScene();
         ASSERT_NE(active, nullptr);
         EXPECT_TRUE(active->getSceneState()->findEntity(gateId) == entt::null);
     }
@@ -223,7 +223,7 @@ TEST_F(ProjectSessionTest, SaveAsSaveAndLoadRoundTripSceneV2AndSimulation) {
     EXPECT_FALSE(txn->canUndo());
     EXPECT_FALSE(txn->canRedo());
 
-    const auto restoredScene = session->scenesV2().getActiveScene();
+    const auto restoredScene = session->scenes().getActiveScene();
     ASSERT_NE(restoredScene, nullptr);
     const auto &restoredState = *restoredScene->getSceneState();
     const entt::entity restoredEnt = restoredState.findEntity(gateId);
@@ -246,7 +246,7 @@ TEST_F(ProjectSessionTest, SaveAsSaveAndLoadRoundTripSceneV2AndSimulation) {
     EXPECT_NE(session->sim().getComponentDefinition(simId), nullptr);
 }
 
-TEST_F(ProjectSessionTest, DirtyTracksProjectTxV2UndoRedoAndSave) {
+TEST_F(ProjectSessionTest, DirtyTracksProjectTxUndoRedoAndSave) {
     TmpDir dir;
     const auto file = dir.path / "dirty_tracking.bess";
 
@@ -255,7 +255,7 @@ TEST_F(ProjectSessionTest, DirtyTracksProjectTxV2UndoRedoAndSave) {
     ASSERT_TRUE(session->saveAs(file));
     EXPECT_FALSE(session->dirty());
 
-    auto active = session->scenesV2().getActiveScene();
+    auto active = session->scenes().getActiveScene();
     ASSERT_NE(active, nullptr);
     auto &state = *active->getSceneState();
     auto &reg = state.getRegistry();
@@ -328,9 +328,9 @@ TEST_F(ProjectSessionTest, NewProjClearsScenesSimulationAndHistory) {
     EXPECT_TRUE(session->dirty());
     EXPECT_FALSE(txn->canUndo());
     EXPECT_FALSE(txn->canRedo());
-    EXPECT_EQ(session->scenesV2().getSceneCount(), 1U);
+    EXPECT_EQ(session->scenes().getSceneCount(), 1U);
 
-    const auto active = session->scenesV2().getActiveScene();
+    const auto active = session->scenes().getActiveScene();
     ASSERT_NE(active, nullptr);
     EXPECT_TRUE(active->getSceneState()->findEntity(gateId) == entt::null);
 
@@ -352,7 +352,7 @@ TEST_F(ProjectSessionTest, LoadFailuresKeepCurrentProjectIntact) {
         EXPECT_FALSE(session->busy());
         EXPECT_EQ(session->doc().name(), "OriginalProject");
         EXPECT_EQ(session->doc().path(), normalizePath(originalFile));
-        const auto active = session->scenesV2().getActiveScene();
+        const auto active = session->scenes().getActiveScene();
         ASSERT_NE(active, nullptr);
         EXPECT_TRUE(active->getSceneState()->findEntity(gateId) != entt::null);
     };

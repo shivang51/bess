@@ -2,11 +2,11 @@
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_document.h"
 #include "bess_core/project_session/project_session.h"
-#include "bess_core/project_session/project_transaction_v2.h"
+#include "bess_core/project_session/project_transaction.h"
 #include "bess_core/scene/scene_state/components/styles/comp_style.h"
 #include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
-#include "bess_core/scene_v2/entt_components.h"
-#include "bess_core/scene_v2/slot_ops.h"
+#include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/slot_ops.h"
 #include "common/bess_uuid.h"
 #include "common/logger.h"
 #include "ext/vector_float2.hpp"
@@ -75,9 +75,9 @@ namespace Bess::Core::ActionSystem::Actions {
                 return UUID::null;
             }
 
-            auto txn = sess->getSubSystem<::Bess::ProjectTxV2>();
+            auto txn = sess->getSubSystem<::Bess::ProjectTx>();
             if (!txn) {
-                BESS_WARN("ProjectTxV2 subsystem unavailable");
+                BESS_WARN("ProjectTx subsystem unavailable");
                 return UUID::null;
             }
 
@@ -126,10 +126,10 @@ namespace Bess::Core::ActionSystem::Actions {
             const auto &outSlots = effectiveDef->getOutputPortDescriptor();
 
             const size_t maxVisualRows = std::max(
-                Canvas::SlotsV2::countVisualRows(inpSlots),
-                Canvas::SlotsV2::countVisualRows(outSlots));
+                Canvas::Slots::countVisualRows(inpSlots),
+                Canvas::Slots::countVisualRows(outSlots));
             compTransform.scale.y =
-                Canvas::SlotsV2::computeNodeHeightForRows(maxVisualRows);
+                Canvas::Slots::computeNodeHeightForRows(maxVisualRows);
 
             const std::string displayName =
                 !nameOverride.empty() ? nameOverride : effectiveDef->getName();
@@ -331,7 +331,7 @@ namespace Bess::Core::ActionSystem::Actions {
                 children.insert(idEnt.id);
             }
 
-            Canvas::SlotsV2::relayoutNodePorts(
+            Canvas::Slots::relayoutNodePorts(
                 sceneState, reg, parentEnt, nullptr, 0.f, false);
             submitChanges(changes, reg, txnCtx);
             txnScope.commit();

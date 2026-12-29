@@ -1,11 +1,11 @@
 #include "ui/ui_main/properties_panel.h"
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
-#include "bess_core/scene_v2/component_extension_registry.h"
-#include "bess_core/scene_v2/entt_components.h"
-#include "bess_core/scene_v2/monitor_ops.h"
-#include "bess_core/scene_v2/scene_driver.h"
-#include "bess_core/scene_v2/slot_ops.h"
+#include "bess_core/scene/component_extension_registry.h"
+#include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/monitor_ops.h"
+#include "bess_core/scene/scene_driver.h"
+#include "bess_core/scene/slot_ops.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/helpers.h"
@@ -196,10 +196,10 @@ namespace Bess::UI {
             appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
                 ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
                 : nullptr;
-        auto driverV2 = session->hasSubSystem<Core::SceneDriverV2>()
-                            ? session->getSubSystem<Core::SceneDriverV2>()
+        auto driver = session->hasSubSystem<Core::SceneDriver>()
+                            ? session->getSubSystem<Core::SceneDriver>()
                             : nullptr;
-        auto activeScene = driverV2 ? driverV2->getActiveScene() : nullptr;
+        auto activeScene = driver ? driver->getActiveScene() : nullptr;
         auto sceneState = activeScene ? activeScene->getSceneState() : nullptr;
 
         if (!activeScene || !sceneState) {
@@ -339,7 +339,7 @@ namespace Bess::UI {
             ImGui::Separator();
             ImGui::TextDisabled("Module");
             if (const auto innerScene =
-                    driverV2->getSceneWithId(mod->innerSceneId);
+                    driver->getSceneWithId(mod->innerSceneId);
                 innerScene && innerScene->getSceneState()) {
                 const auto &innerReg =
                     innerScene->getSceneState()->getRegistry();
@@ -401,10 +401,10 @@ namespace Bess::UI {
                     ImGui::SameLine();
 
                     const bool canShrink = count > 1 &&
-                                           Core::Canvas::SlotsV2::canShrinkSide(
+                                           Core::Canvas::Slots::canShrinkSide(
                                                *sceneState, reg, ent, dir, true, 1);
                     const bool canGrow =
-                        Core::Canvas::SlotsV2::canGrowSide(*effectiveDef, dir);
+                        Core::Canvas::Slots::canGrowSide(*effectiveDef, dir);
 
                     ImGui::BeginDisabled(!canShrink);
                     if (ImGui::SmallButton("-")) {
@@ -452,9 +452,9 @@ namespace Bess::UI {
 
             // Collect port entities after Pin Counts so shrinking or growing a
             // side never leaves stale destroyed handles in these lists.
-            const auto inputPorts = Core::Canvas::SlotsV2::collectOrderedPorts(
+            const auto inputPorts = Core::Canvas::Slots::collectOrderedPorts(
                 *sceneState, reg, ent, SimEngine::PortDirection::input);
-            const auto outputPorts = Core::Canvas::SlotsV2::collectOrderedPorts(
+            const auto outputPorts = Core::Canvas::Slots::collectOrderedPorts(
                 *sceneState, reg, ent, SimEngine::PortDirection::output);
 
             if (effectiveDef->getBehaviorType() ==
@@ -681,7 +681,7 @@ namespace Bess::UI {
                 ImGui::Separator();
                 ImGui::TextDisabled("Ports");
                 if (ImGui::BeginTable(
-                        "V2PortTable",
+                        "PortTable",
                         3,
                         ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                             ImGuiTableFlags_SizingStretchProp)) {

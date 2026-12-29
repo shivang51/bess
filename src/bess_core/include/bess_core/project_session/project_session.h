@@ -2,7 +2,7 @@
 
 #include "bess_core/project_session/project_document.h"
 #include "bess_core/project_session/status.h"
-#include "bess_core/scene_v2/scene_driver.h"
+#include "bess_core/scene/scene_driver.h"
 #include "common/sub_sys_container.h"
 #include "common/sub_system.h"
 
@@ -67,13 +67,13 @@ namespace Bess {
         [[nodiscard]] SimEngine::SimulationEngine &sim();
         [[nodiscard]] const SimEngine::SimulationEngine &sim() const;
 
-        [[nodiscard]] Core::SceneDriverV2 &scenesV2();
-        [[nodiscard]] const Core::SceneDriverV2 &scenesV2() const;
+        [[nodiscard]] Core::SceneDriver &scenes();
+        [[nodiscard]] const Core::SceneDriver &scenes() const;
 
       private:
         class Impl;
 
-        std::shared_ptr<Core::SceneDriverV2> m_scenesV2;
+        std::shared_ptr<Core::SceneDriver> m_scenes;
         std::shared_ptr<SimEngine::SimulationEngine> m_sim;
         std::unique_ptr<ProjectDoc> m_doc;
         std::unique_ptr<Impl> m;

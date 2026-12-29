@@ -1,11 +1,11 @@
 #include "debug_panel.h"
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
-#include "bess_core/project_session/project_transaction_v2.h"
-#include "bess_core/scene_v2/components_scene.h"
-#include "bess_core/scene_v2/entt_components.h"
-#include "bess_core/scene_v2/scene_driver.h"
-#include "bess_core/scene_v2/slot_ops.h"
+#include "bess_core/project_session/project_transaction.h"
+#include "bess_core/scene/components_scene.h"
+#include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/scene_driver.h"
+#include "bess_core/scene/slot_ops.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/bess_uuid.h"
@@ -183,14 +183,14 @@ namespace Bess::UI {
             return;
         }
 
-        auto driverV2 = session->hasSubSystem<Core::SceneDriverV2>()
-                            ? session->getSubSystem<Core::SceneDriverV2>()
+        auto driver = session->hasSubSystem<Core::SceneDriver>()
+                            ? session->getSubSystem<Core::SceneDriver>()
                             : nullptr;
-        auto activeScene = driverV2 ? driverV2->getActiveScene() : nullptr;
+        auto activeScene = driver ? driver->getActiveScene() : nullptr;
         auto sceneState =
             activeScene ? activeScene->getSceneState() : nullptr;
 
-        if (!driverV2 || !driverV2->getIsPaused()) {
+        if (!driver || !driver->getIsPaused()) {
             const auto hoverVp = UI::UIMain::getHoveredSceneViewportPanel();
             const auto pickingId =
                 hoverVp ? hoverVp->getPickingId() : PickingId::invalid();
@@ -203,13 +203,13 @@ namespace Bess::UI {
             return;
         }
 
-        if (ImGui::BeginTabItem("Scene V2")) {
-            if (!driverV2) {
-                ImGui::TextDisabled("SceneDriverV2 subsystem unavailable.");
+        if (ImGui::BeginTabItem("Scene")) {
+            if (!driver) {
+                ImGui::TextDisabled("SceneDriver subsystem unavailable.");
             } else {
-                const auto scenes = driverV2->getScenes();
-                const UUID activeId = driverV2->getActiveSceneId();
-                const UUID rootId = driverV2->getRootSceneId();
+                const auto scenes = driver->getScenes();
+                const UUID activeId = driver->getActiveSceneId();
+                const UUID rootId = driver->getRootSceneId();
 
                 size_t activeIdx = 0;
                 for (size_t i = 0; i < scenes.size(); ++i) {
@@ -242,7 +242,7 @@ namespace Bess::UI {
                                 .sceneId = targetId,
                             });
                     } else {
-                        driverV2->setActiveSceneId(targetId);
+                        driver->setActiveSceneId(targetId);
                     }
                 };
 
@@ -287,7 +287,7 @@ namespace Bess::UI {
                         reg.view<ECS::Comps::GroupNode>().size(),
                         reg.view<ECS::Comps::ImageNode>().size());
                 } else {
-                    ImGui::TextDisabled("No active V2 scene state.");
+                    ImGui::TextDisabled("No active scene state.");
                 }
 
                 if (actionSys) {
@@ -309,8 +309,8 @@ namespace Bess::UI {
                         actionSys->executeAction("proj.redo", projCtx);
                     }
                     ImGui::EndDisabled();
-                } else if (session->hasSubSystem<ProjectTxV2>()) {
-                    auto txn = session->getSubSystem<ProjectTxV2>();
+                } else if (session->hasSubSystem<ProjectTx>()) {
+                    auto txn = session->getSubSystem<ProjectTx>();
                     ImGui::Separator();
                     ImGui::BeginDisabled(txn->inTransaction() ||
                                          !txn->canUndo());
@@ -332,7 +332,7 @@ namespace Bess::UI {
 
         if (ImGui::BeginTabItem("Selected Entities")) {
             if (!sceneState) {
-                ImGui::TextDisabled("No active V2 scene.");
+                ImGui::TextDisabled("No active scene.");
             } else {
                 const auto &reg = sceneState->getRegistry();
                 const auto *compScene =
@@ -492,10 +492,10 @@ namespace Bess::UI {
                 docInfo.hasPath() ? docInfo.path.string() : "(unsaved)";
             ImGui::Text("Name: %s", docInfo.name.c_str());
             ImGui::Text("Path: %s", pathStr.c_str());
-            ImGui::Text("Schema: %u | Bytes: %llu | Scenes V2: %zu",
+            ImGui::Text("Schema: %u | Bytes: %llu | Scenes: %zu",
                         docInfo.schema,
                         static_cast<unsigned long long>(docInfo.bytes),
-                        session->scenesV2().getSceneCount());
+                        session->scenes().getSceneCount());
             ImGui::Text("Dirty: %s | Undo: %s | Redo: %s | Faulted: %s",
                         sessView.dirty ? "yes" : "no",
                         sessView.undo ? "yes" : "no",

@@ -1,6 +1,6 @@
 #include "pages/main_page/verilog_scene_import.h"
 
-#include "bess_core/scene_v2/connection_ops.h"
+#include "bess_core/scene/connection_ops.h"
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/logger.h"
@@ -669,7 +669,7 @@ namespace Bess::Pages {
                         const auto connRes = actionSys.executeAction(
                             "scene.connect_ports",
                             Act::ActionExecCtx::forSceneId(session, sceneId),
-                            Core::Canvas::ConnectionsV2::ConnectPortsUserData{
+                            Core::Canvas::Connections::ConnectPortsUserData{
                                 .portAId = startPortId,
                                 .portBId = endPortId,
                                 .adoptExistingSimEdge = true,
@@ -731,12 +731,12 @@ namespace Bess::Pages {
                 Act::ActionExecCtx::forProject(session));
             if (!rootRes.ok) {
                 throw std::runtime_error(
-                    "Could not resolve root Scene V2 ID: " + rootRes.message);
+                    "Could not resolve root Scene ID: " + rootRes.message);
             }
             rootSceneId = rootRes.valueOr(UUID::null);
         }
         if (rootSceneId == UUID::null) {
-            throw std::runtime_error("Root Scene V2 ID is null");
+            throw std::runtime_error("Root Scene ID is null");
         }
 
         // Pause and quiesce the simulation loop before mutating graph topology.

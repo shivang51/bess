@@ -1,7 +1,7 @@
 #pragma once
 
 #include "bess_core/project_session/project_session.h"
-#include "bess_core/scene_v2/scene_base.h"
+#include "bess_core/scene/scene_base.h"
 #include "bess_core/sub_systems/input_sub_system_types.h"
 #include "common/bess_api.h"
 #include "common/bess_uuid.h"

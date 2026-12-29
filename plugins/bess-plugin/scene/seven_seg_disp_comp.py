@@ -1,4 +1,4 @@
-from bessplug.api import scene_v2
+from bessplug.api import scene
 from bessplug.api.asset_manager import AssetManager, TextureAssetID
 from bessplug.api.common import vec2, vec3, vec4
 from bessplug.api.scene.renderer import SubTexture
@@ -56,7 +56,7 @@ def _cleanup_subtextures() -> None:
     _load_failed = False
 
 
-def _draw_seven_seg(ctx: scene_v2.NodeDrawCtx) -> None:
+def _draw_seven_seg(ctx: scene.NodeDrawCtx) -> None:
     renderer = ctx.renderer
     if renderer is None or not _ensure_subtextures():
         return
@@ -88,7 +88,7 @@ def _draw_seven_seg(ctx: scene_v2.NodeDrawCtx) -> None:
 
 
 def register_seven_seg_display(owner_plugin: str) -> None:
-    scene_v2.register_component_extension(
+    scene.register_component_extension(
         "Seven Segment Display",
         min_body_size=vec2(72, 124),
         draw_body=_draw_seven_seg,

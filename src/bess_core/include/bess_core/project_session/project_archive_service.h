@@ -18,7 +18,7 @@ namespace Bess {
     }
 
     namespace Core {
-        class SceneDriverV2;
+        class SceneDriver;
 
         // Handles reading and writing BESS's chunked binary project archive
         // ("BESS" header + CRC32 + FourCC chunks). Unknown chunks are skipped
@@ -32,7 +32,7 @@ namespace Bess {
             static constexpr std::array<char, 4> kChunkMeta = {'M', 'E', 'T', 'A'};
             static constexpr std::array<char, 4> kChunkSimEngine = {
                 'S', 'I', 'M', 'E'};
-            static constexpr std::array<char, 4> kChunkSceneV2 = {
+            static constexpr std::array<char, 4> kChunkScene = {
                 'S', 'C', 'N', 'V'};
 
             ProjectArchiveService() = default;
@@ -55,11 +55,11 @@ namespace Bess {
             [[nodiscard]] bool
             isBinaryArchiveFile(const std::filesystem::path &path) const;
 
-            // Packs project metadata, SimulationEngine state, and Scene V2
+            // Packs project metadata, SimulationEngine state, and Scene
             // registries into a single archive buffer.
             [[nodiscard]] Status
             encodeProject(const ProjectDoc &doc,
-                          const SceneDriverV2 *v2Scenes,
+                          const SceneDriver *scenes,
                           const ::Bess::SimEngine::SimulationEngine &sim,
                           Utils::Buffer &out) const;
 
@@ -68,7 +68,7 @@ namespace Bess {
             [[nodiscard]] Status
             decodeProject(const Utils::Buffer &in,
                           ProjectDoc &doc,
-                          SceneDriverV2 *v2Scenes,
+                          SceneDriver *scenes,
                           ::Bess::SimEngine::SimulationEngine &sim) const;
 
             // Writes the archive atomically via a temp sibling file and backup

@@ -1,5 +1,5 @@
 #include "plugin_service.h"
-#include "bess_core/scene_v2/component_extension_registry.h"
+#include "bess_core/scene/component_extension_registry.h"
 #include "common/logger.h"
 #include "plugin_manager.h"
 
@@ -12,8 +12,8 @@ namespace Bess::Svc {
     void PluginService::onPreInit() {
         auto &pluginManager = Plugins::PluginManager::getInstance();
         pluginManager.addUnloadHook(
-            "scene_v2_registries", [](const std::string &pluginName) {
-                Core::Canvas::clearPluginSceneV2Registries(pluginName);
+            "scene_registries", [](const std::string &pluginName) {
+                Core::Canvas::clearPluginSceneRegistries(pluginName);
             });
         pluginManager.loadPluginsFromDirectory("plugins");
     }

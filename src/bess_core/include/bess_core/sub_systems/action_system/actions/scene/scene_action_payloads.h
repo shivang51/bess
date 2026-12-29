@@ -1,7 +1,7 @@
 #pragma once
 
-#include "bess_core/scene_v2/entt_components.h"
-#include "bess_core/scene_v2/layout_ops.h"
+#include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/layout_ops.h"
 #include "common/bess_api.h"
 #include "common/bess_uuid.h"
 #include "common/types.h"
@@ -149,7 +149,7 @@ namespace Bess::Core::ActionSystem::Actions {
     };
 
     struct BESS_API AutoLayoutPayload {
-        Canvas::LayoutV2::HierarchicalLayoutOptions options{};
+        Canvas::Layout::HierarchicalLayoutOptions options{};
     };
 
     struct BESS_API UpdateCompDefPayload {

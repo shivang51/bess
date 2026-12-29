@@ -2,10 +2,10 @@
 
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
-#include "bess_core/scene_v2/connection_ops.h"
-#include "bess_core/scene_v2/entt_components.h"
-#include "bess_core/scene_v2/scene_driver.h"
-#include "bess_core/scene_v2/slot_ops.h"
+#include "bess_core/scene/connection_ops.h"
+#include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/scene_driver.h"
+#include "bess_core/scene/slot_ops.h"
 #include "common/bess_uuid.h"
 #include "common/helpers.h"
 #include "imgui.h"
@@ -31,7 +31,7 @@ namespace Bess::UI {
             bool inActiveScene = false;
         };
 
-        std::string resolveScenePrefix(const Core::SceneDriverV2 &driver,
+        std::string resolveScenePrefix(const Core::SceneDriver &driver,
                                        const UUID &sceneId) {
             const auto path = driver.getScenePathToRoot(sceneId);
             if (path.size() <= 1) {
@@ -64,7 +64,7 @@ namespace Bess::UI {
         }
 
         std::vector<DiscoveredProbe>
-        discoverProbes(const Core::SceneDriverV2 &driver) {
+        discoverProbes(const Core::SceneDriver &driver) {
             std::vector<DiscoveredProbe> probes;
             const UUID activeSceneId = driver.getActiveSceneId();
 
@@ -150,7 +150,7 @@ namespace Bess::UI {
             }
 
             const auto freshState = session.sim().getPortState(
-                Core::Canvas::ConnectionsV2::makePortRef(*port));
+                Core::Canvas::Connections::makePortRef(*port));
             auto &portCache =
                 reg.get_or_emplace<ECS::Comps::PortStateCache>(portEnt);
             portCache.state = freshState;
@@ -175,7 +175,7 @@ namespace Bess::UI {
 
         LabeledSignal fetchSignal(ProjectSession &session,
                                   const DiscoveredProbe &entry) {
-            auto scene = session.scenesV2().getSceneWithId(entry.sceneId);
+            auto scene = session.scenes().getSceneWithId(entry.sceneId);
             if (!scene || !scene->getSceneState()) {
                 return LabeledSignal{
                     .name = entry.displayName,
@@ -272,8 +272,8 @@ namespace Bess::UI {
             return;
         }
 
-        auto &driverV2 = session->scenesV2();
-        const auto probes = discoverProbes(driverV2);
+        auto &driver = session->scenes();
+        const auto probes = discoverProbes(driver);
 
         std::unordered_map<UUID, size_t> probeIndexById;
         probeIndexById.reserve(probes.size());
@@ -311,7 +311,7 @@ namespace Bess::UI {
                     continue;
                 }
                 const auto &entry = probes[it->second];
-                if (auto scn = driverV2.getSceneWithId(entry.sceneId);
+                if (auto scn = driver.getSceneWithId(entry.sceneId);
                     scn && scn->getSceneState()) {
                     auto &st = *scn->getSceneState();
                     auto &reg = st.getRegistry();

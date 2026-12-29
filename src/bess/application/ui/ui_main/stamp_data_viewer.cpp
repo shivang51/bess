@@ -1,8 +1,8 @@
 #include "stamp_data_viewer.h"
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
-#include "bess_core/scene_v2/entt_components.h"
-#include "bess_core/scene_v2/scene_driver.h"
+#include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/scene_driver.h"
 #include "common/helpers.h"
 #include "common/logger.h"
 #include "common/types.h"
@@ -89,7 +89,7 @@ namespace Bess::UI {
             }
             const auto session = appCtx.getSubSystem<ProjectSession>();
             const auto activeScene =
-                session ? session->scenesV2().getActiveScene() : nullptr;
+                session ? session->scenes().getActiveScene() : nullptr;
             if (!activeScene || !activeScene->getSceneState()) {
                 return result;
             }

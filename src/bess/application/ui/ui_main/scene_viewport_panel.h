@@ -2,7 +2,7 @@
 
 #include "bess_core/renderer/texture.h"
 #include "bess_core/scene/camera.h"
-#include "bess_core/scene_v2/scene_base.h"
+#include "bess_core/scene/scene_base.h"
 #include "bess_core/viewport.h"
 #include "bess_core/viewport_client/viewport_client.h"
 #include "common/bess_api.h"
@@ -47,9 +47,9 @@ namespace Bess::UI {
         glm::vec2 getSceneMousePos() const;
 
         MAKE_GETTER_SETTER_WC(std::shared_ptr<Core::Canvas::ISceneBase>,
-                              AttachedSceneV2,
-                              m_attachedSceneV2,
-                              onSceneV2Attached);
+                              AttachedScene,
+                              m_attachedScene,
+                              onSceneAttached);
 
         MAKE_GETTER(size_t, ViewportId, m_viewportCtx->viewportId)
         MAKE_GETTER(PickingId, PickingId, m_viewportCtx->inputCtx.pickingId)
@@ -79,7 +79,7 @@ namespace Bess::UI {
         void selectNets();
 
       private:
-        void onSceneV2Attached();
+        void onSceneAttached();
 
         void updatePointer();
         void setEdgePanCursorHidden(bool hidden);
@@ -97,8 +97,8 @@ namespace Bess::UI {
         std::string m_viewportName;
         bool m_isResized = false;
         glm::vec2 m_contextPopupWorldPos{0.f};
-        std::shared_ptr<Core::Canvas::ISceneBase> m_attachedSceneV2;
-        std::shared_ptr<Core::Canvas::SchematicScene> m_schematicSceneV2;
+        std::shared_ptr<Core::Canvas::ISceneBase> m_attachedScene;
+        std::shared_ptr<Core::Canvas::SchematicScene> m_schematicScene;
         std::shared_ptr<Core::Renderer::ITexture> m_sceneTexture = nullptr;
         std::shared_ptr<Core::Renderer::ITexture> m_pickingTexture = nullptr;
         std::shared_ptr<Camera> m_camera = nullptr;

@@ -1,9 +1,9 @@
 #include "bess_core/project_session/project_archive_service.h"
 #include "bess_core/project_session/project_document.h"
-#include "bess_core/scene_v2/components_scene.h"
-#include "bess_core/scene_v2/module_ops.h"
-#include "bess_core/scene_v2/scene_binary_serializer.h"
-#include "bess_core/scene_v2/scene_driver.h"
+#include "bess_core/scene/components_scene.h"
+#include "bess_core/scene/module_ops.h"
+#include "bess_core/scene/scene_binary_serializer.h"
+#include "bess_core/scene/scene_driver.h"
 #include "common/bess_uuid.h"
 #include "common/logger.h"
 #include "json/reader.h"
@@ -27,7 +27,7 @@ namespace Bess::Core {
     namespace {
         constexpr uint16_t kChunkVerMeta = 1;
         constexpr uint16_t kChunkVerSimEngine = 1;
-        constexpr uint16_t kChunkVerSceneV2 = 1;
+        constexpr uint16_t kChunkVerScene = 1;
 
         std::filesystem::path normPath(const std::filesystem::path &path) {
             std::error_code ec;
@@ -86,13 +86,13 @@ namespace Bess::Core {
             return true;
         }
 
-        void resetV2ToEmptyScene(SceneDriverV2 &v2Scenes) {
-            v2Scenes.clearScenes();
+        void resetScenesToEmpty(SceneDriver &scenes) {
+            scenes.clearScenes();
             auto scene = std::make_shared<Canvas::ComponentsScene>();
             scene->init();
-            v2Scenes.registerScene(scene);
-            v2Scenes.setRootSceneId(scene->getSceneId());
-            v2Scenes.setActiveSceneId(scene->getSceneId());
+            scenes.registerScene(scene);
+            scenes.setRootSceneId(scene->getSceneId());
+            scenes.setActiveSceneId(scene->getSceneId());
         }
 
         struct DecodedChunk {
@@ -150,7 +150,7 @@ namespace Bess::Core {
 
     Status ProjectArchiveService::encodeProject(
         const ProjectDoc &doc,
-        const SceneDriverV2 *v2Scenes,
+        const SceneDriver *scenes,
         const ::Bess::SimEngine::SimulationEngine &sim,
         Utils::Buffer &out) const {
         try {
@@ -187,17 +187,17 @@ namespace Bess::Core {
                 ++chunkCount;
             }
 
-            // Scene V2 binary registries and hierarchy.
-            if (v2Scenes && v2Scenes->getSceneCount() > 0) {
-                Utils::Buffer scnV2Buf;
+            // Scene binary registries and hierarchy.
+            if (scenes && scenes->getSceneCount() > 0) {
+                Utils::Buffer sceneBuf;
                 Canvas::SceneBinarySerializer::encodeSceneCollection(
-                    *v2Scenes, scnV2Buf);
+                    *scenes, sceneBuf);
                 if (!appendChunk(chunksBuf,
-                                 kChunkSceneV2,
-                                 kChunkVerSceneV2,
-                                 scnV2Buf)) {
+                                 kChunkScene,
+                                 kChunkVerScene,
+                                 sceneBuf)) {
                     return Status::fail(Err::tooLarge,
-                                        "Scene V2 chunk exceeds 4 GiB limit");
+                                        "Scene chunk exceeds 4 GiB limit");
                 }
                 ++chunkCount;
             }
@@ -234,7 +234,7 @@ namespace Bess::Core {
     Status ProjectArchiveService::decodeProject(
         const Utils::Buffer &in,
         ProjectDoc &doc,
-        SceneDriverV2 *v2Scenes,
+        SceneDriver *scenes,
         ::Bess::SimEngine::SimulationEngine &sim) const {
         if (in.size() < kHeaderSize || !isBinaryBuffer(in)) {
             return Status::fail(
@@ -309,15 +309,15 @@ namespace Bess::Core {
 
             const DecodedChunk *metaChunk = nullptr;
             const DecodedChunk *simChunk = nullptr;
-            const DecodedChunk *scnV2Chunk = nullptr;
+            const DecodedChunk *sceneChunk = nullptr;
 
             for (const auto &chunk : chunks) {
                 if (chunk.tag == kChunkMeta) {
                     metaChunk = &chunk;
                 } else if (chunk.tag == kChunkSimEngine) {
                     simChunk = &chunk;
-                } else if (chunk.tag == kChunkSceneV2) {
-                    scnV2Chunk = &chunk;
+                } else if (chunk.tag == kChunkScene) {
+                    sceneChunk = &chunk;
                 } else {
                     BESS_WARN("ProjectArchiveService: skipping unknown chunk "
                               "'{}{}{}{}' (v{}, {} bytes)",
@@ -370,20 +370,20 @@ namespace Bess::Core {
                     ::Bess::SimEngine::SimulationState::paused);
                 sim.loadJson(simData);
 
-                if (v2Scenes) {
-                    if (scnV2Chunk) {
-                        Utils::Buffer v2Buf;
-                        v2Buf.assign(scnV2Chunk->payload.bytes(),
-                                     scnV2Chunk->payload.size());
-                        const auto v2Status =
+                if (scenes) {
+                    if (sceneChunk) {
+                        Utils::Buffer sceneBuf;
+                        sceneBuf.assign(sceneChunk->payload.bytes(),
+                                     sceneChunk->payload.size());
+                        const auto sceneStatus =
                             Canvas::SceneBinarySerializer::decodeSceneCollection(
-                                v2Buf, *v2Scenes, &sim);
-                        if (!v2Status) {
-                            return v2Status;
+                                sceneBuf, *scenes, &sim);
+                        if (!sceneStatus) {
+                            return sceneStatus;
                         }
-                        Canvas::ModulesV2::rebindAllModules(*v2Scenes, sim);
+                        Canvas::Modules::rebindAllModules(*scenes, sim);
                     } else {
-                        resetV2ToEmptyScene(*v2Scenes);
+                        resetScenesToEmpty(*scenes);
                     }
                 }
 

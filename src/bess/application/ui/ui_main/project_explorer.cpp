@@ -1,9 +1,9 @@
 #include "ui/ui_main/project_explorer.h"
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
-#include "bess_core/scene_v2/entt_components.h"
-#include "bess_core/scene_v2/scene_driver.h"
-#include "bess_core/scene_v2/slot_ops.h"
+#include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/scene_driver.h"
+#include "bess_core/scene/slot_ops.h"
 #include "bess_core/settings/viewport_theme.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
@@ -229,10 +229,10 @@ namespace Bess::UI {
             appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
                 ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
                 : nullptr;
-        auto driverV2 = session->hasSubSystem<Core::SceneDriverV2>()
-                            ? session->getSubSystem<Core::SceneDriverV2>()
+        auto driver = session->hasSubSystem<Core::SceneDriver>()
+                            ? session->getSubSystem<Core::SceneDriver>()
                             : nullptr;
-        auto activeScene = driverV2 ? driverV2->getActiveScene() : nullptr;
+        auto activeScene = driver ? driver->getActiveScene() : nullptr;
         auto sceneState = activeScene ? activeScene->getSceneState() : nullptr;
 
         if (!activeScene || !sceneState) {
@@ -1053,11 +1053,11 @@ namespace Bess::UI {
                 appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
                     ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
                     : nullptr;
-            auto driverV2 =
-                (session && session->hasSubSystem<Core::SceneDriverV2>())
-                    ? session->getSubSystem<Core::SceneDriverV2>()
+            auto driver =
+                (session && session->hasSubSystem<Core::SceneDriver>())
+                    ? session->getSubSystem<Core::SceneDriver>()
                     : nullptr;
-            auto activeScene = driverV2 ? driverV2->getActiveScene() : nullptr;
+            auto activeScene = driver ? driver->getActiveScene() : nullptr;
             auto sceneState =
                 activeScene ? activeScene->getSceneState() : nullptr;
 
@@ -1218,11 +1218,11 @@ namespace Bess::UI {
             appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
                 ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
                 : nullptr;
-        auto driverV2 =
-            (session && session->hasSubSystem<Core::SceneDriverV2>())
-                ? session->getSubSystem<Core::SceneDriverV2>()
+        auto driver =
+            (session && session->hasSubSystem<Core::SceneDriver>())
+                ? session->getSubSystem<Core::SceneDriver>()
                 : nullptr;
-        auto activeScene = driverV2 ? driverV2->getActiveScene() : nullptr;
+        auto activeScene = driver ? driver->getActiveScene() : nullptr;
         if (!actionSys || !activeScene || !activeScene->getSceneState()) {
             return;
         }
@@ -1243,11 +1243,11 @@ namespace Bess::UI {
             appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
                 ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
                 : nullptr;
-        auto driverV2 =
-            (session && session->hasSubSystem<Core::SceneDriverV2>())
-                ? session->getSubSystem<Core::SceneDriverV2>()
+        auto driver =
+            (session && session->hasSubSystem<Core::SceneDriver>())
+                ? session->getSubSystem<Core::SceneDriver>()
                 : nullptr;
-        auto activeScene = driverV2 ? driverV2->getActiveScene() : nullptr;
+        auto activeScene = driver ? driver->getActiveScene() : nullptr;
         if (!actionSys || !activeScene || !activeScene->getSceneState()) {
             return;
         }

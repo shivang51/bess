@@ -9,7 +9,7 @@
 #include <memory>
 
 namespace Bess::Pages {
-    // Populates Scene V2 (root scene + nested module scenes, boundary bridges,
+    // Populates Scene (root scene + nested module scenes, boundary bridges,
     // visual wires, and hierarchical layouts) strictly through ActionSubSystem.
     BESS_API void populateSceneFromVerilogImportResult(
         const Verilog::SimEngineImportResult &result,

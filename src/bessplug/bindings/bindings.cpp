@@ -21,7 +21,7 @@ void bind_bess_ui(py::module_ &m);
 void bind_plugin(py::module_ &m);
 void bind_cmds(py::module_ &m);
 void bind_sim_engine_core(py::module_ &m);
-void bind_scene_v2(py::module_ &m);
+void bind_scene_extensions(py::module_ &m);
 void bind_icons(py::module_ &m);
 void bind_api(py::module_ &m);
 
@@ -44,7 +44,6 @@ void bind_api(py::module_ &m) {
     auto simFn = simEngine.def_submodule(
         "sim_functions", "Simulation engine prebuilt simulation functions");
     auto scene = mApi.def_submodule("scene", "Scene bindings");
-    auto sceneV2 = mApi.def_submodule("scene_v2", "Scene V2 plugin bindings");
     auto renderer = scene.def_submodule("renderer", "Scene Renderer bindings");
     auto assetMgr =
         mApi.def_submodule("asset_manager", "Asset Manager bindings");
@@ -74,7 +73,7 @@ void bind_api(py::module_ &m) {
     bind_scene_component(scene);
     bind_scene_ui(scene);
     bind_scene_schematic_diagram(scene);
-    bind_scene_v2(sceneV2);
+    bind_scene_extensions(scene);
 
     // Asset Manager
     bind_asset_manager(assetMgr);

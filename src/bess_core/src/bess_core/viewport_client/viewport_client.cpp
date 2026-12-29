@@ -1,10 +1,10 @@
 #include "bess_core/viewport_client/viewport_client.h"
 #include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
-#include "bess_core/scene_v2/connection_ops.h"
-#include "bess_core/scene_v2/entt_components.h"
-#include "bess_core/scene_v2/monitor_ops.h"
-#include "bess_core/scene_v2/scene_ui_system.h"
-#include "bess_core/scene_v2/schematic_scene.h"
+#include "bess_core/scene/connection_ops.h"
+#include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/monitor_ops.h"
+#include "bess_core/scene/scene_ui_system.h"
+#include "bess_core/scene/schematic_scene.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
@@ -95,7 +95,7 @@ namespace Bess::Core {
                 }
                 return best;
             }
-            return Canvas::ConnectionsV2::findPortAtWorldPos(
+            return Canvas::Connections::findPortAtWorldPos(
                 sceneState,
                 reg,
                 mouseWorld,
@@ -124,7 +124,7 @@ namespace Bess::Core {
                     }
                 }
             }
-            return Canvas::ConnectionsV2::findJointAtWorldPos(
+            return Canvas::Connections::findJointAtWorldPos(
                 sceneState, reg, mouseWorld, excludeJointId, hitRadius);
         }
 
@@ -213,7 +213,7 @@ namespace Bess::Core {
                     const float t = static_cast<float>(i) /
                                     static_cast<float>(kSamples);
                     const glm::vec2 cur =
-                        Canvas::ConnectionsV2::evalRoutePoint(points, mode, 0, t);
+                        Canvas::Connections::evalRoutePoint(points, mode, 0, t);
                     if (segmentHitsBox(prev, cur, boxMin, boxMax)) {
                         return true;
                     }
@@ -257,7 +257,7 @@ namespace Bess::Core {
                                 TxnChange &outChange) {
             if (auto sess =
                     GAppContext::getInstance().getSubSystem<ProjectSession>()) {
-                if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
+                if (auto txn = sess->getSubSystem<ProjectTx>()) {
                     outCtx = txn->begin(sceneId);
                     outChange =
                         outCtx.initChange<TComp>(entityId, ChangeType::update);
@@ -275,7 +275,7 @@ namespace Bess::Core {
             }
             if (auto sess =
                     GAppContext::getInstance().getSubSystem<ProjectSession>()) {
-                if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
+                if (auto txn = sess->getSubSystem<ProjectTx>()) {
                     if (auto *comp = reg.try_get<TComp>(ent)) {
                         txnChange.valPtr = comp;
                         txnCtx.submitChange(txnChange);
@@ -354,7 +354,7 @@ namespace Bess::Core {
             bool hit = false;
             if (const auto *conn =
                     reg.try_get<Canvas::ECS::Comps::Connection>(ent)) {
-                if (Canvas::ConnectionsV2::ensureConnectionRoute(
+                if (Canvas::Connections::ensureConnectionRoute(
                         sceneState, reg, ent)) {
                     const auto &cache =
                         reg.get<Canvas::ECS::Comps::ConnectionRouteCache>(ent);
@@ -363,7 +363,7 @@ namespace Bess::Core {
                 }
             } else if (reg.all_of<Canvas::ECS::Comps::ConnectionJoint>(ent)) {
                 const glm::vec3 jPos =
-                    Canvas::ConnectionsV2::getJointWorldPos(sceneState, reg, ent);
+                    Canvas::Connections::getJointWorldPos(sceneState, reg, ent);
                 const glm::vec2 p{jPos.x, jPos.y};
                 constexpr float kJointHitRadius = 5.f;
                 hit = boxesOverlap(p - glm::vec2(kJointHitRadius),
@@ -464,7 +464,7 @@ namespace Bess::Core {
                 reg.valid(wd->connEnt)) {
                 if (auto sess = GAppContext::getInstance()
                                     .getSubSystem<ProjectSession>()) {
-                    if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
+                    if (auto txn = sess->getSubSystem<ProjectTx>()) {
                         if (auto *conn =
                                 reg.try_get<Canvas::ECS::Comps::Connection>(
                                     wd->connEnt)) {
@@ -491,7 +491,7 @@ namespace Bess::Core {
                 !drag->txnChanges.empty()) {
                 if (auto sess = GAppContext::getInstance()
                                     .getSubSystem<ProjectSession>()) {
-                    if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
+                    if (auto txn = sess->getSubSystem<ProjectTx>()) {
                         for (auto &[ent, change] : drag->txnChanges) {
                             if (reg.valid(ent)) {
                                 if (auto *tf = reg.try_get<
@@ -698,7 +698,7 @@ namespace Bess::Core {
                         newEntity);
                 bool isVertical = false;
                 if (cache &&
-                    Canvas::ConnectionsV2::getWireSegmentOrientation(
+                    Canvas::Connections::getWireSegmentOrientation(
                         cache->points,
                         conn->routeMode,
                         pickingId.info,
@@ -1013,7 +1013,7 @@ namespace Bess::Core {
                     jd->isSliding = true;
                     if (auto sess = GAppContext::getInstance()
                                         .getSubSystem<ProjectSession>()) {
-                        if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
+                        if (auto txn = sess->getSubSystem<ProjectTx>()) {
                             jd->txnCtx =
                                 txn->begin(m_attachedScene->getSceneId());
                             jd->txnChange =
@@ -1032,7 +1032,7 @@ namespace Bess::Core {
                     const entt::entity hostEnt =
                         sceneState->findEntity(joint->hostConnectionId);
                     if (hostEnt != entt::null && reg.valid(hostEnt) &&
-                        Canvas::ConnectionsV2::ensureConnectionRoute(
+                        Canvas::Connections::ensureConnectionRoute(
                             *sceneState, reg, hostEnt)) {
                         const auto &hostConn =
                             reg.get<Canvas::ECS::Comps::Connection>(hostEnt);
@@ -1044,7 +1044,7 @@ namespace Bess::Core {
                         uint32_t newSegIdx = joint->segIdx;
                         float newT = joint->t;
                         glm::vec2 snappedPt{0.f};
-                        if (Canvas::ConnectionsV2::projectPointOntoRoute(
+                        if (Canvas::Connections::projectPointOntoRoute(
                                 hostCache.points,
                                 hostConn.routeMode,
                                 mouseWorld,
@@ -1080,7 +1080,7 @@ namespace Bess::Core {
                 }
 
                 if (!reg.valid(wd->connEnt) ||
-                    !Canvas::ConnectionsV2::ensureConnectionRoute(
+                    !Canvas::Connections::ensureConnectionRoute(
                         *sceneState, reg, wd->connEnt)) {
                     m_interaction = IdleInteraction{};
                     return;
@@ -1114,7 +1114,7 @@ namespace Bess::Core {
                                     jEnt);
                             joint && joint->segIdx == wd->pendingSegIdx) {
                             const glm::vec3 p =
-                                Canvas::ConnectionsV2::getJointWorldPos(
+                                Canvas::Connections::getJointWorldPos(
                                     *sceneState, reg, jEnt);
                             splitJointPositions.emplace_back(
                                 jointId, glm::vec2(p.x, p.y));
@@ -1131,7 +1131,7 @@ namespace Bess::Core {
 
                 if (auto sess = GAppContext::getInstance()
                                     .getSubSystem<ProjectSession>()) {
-                    if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
+                    if (auto txn = sess->getSubSystem<ProjectTx>()) {
                         wd->txnCtx = txn->begin(m_attachedScene->getSceneId());
                         wd->txnChange =
                             wd->txnCtx.initChange<Canvas::ECS::Comps::Connection>(
@@ -1151,7 +1151,7 @@ namespace Bess::Core {
                 }
 
                 const auto prep =
-                    Canvas::ConnectionsV2::prepareWireSegmentDrag(
+                    Canvas::Connections::prepareWireSegmentDrag(
                         conn, cachePts, wd->pendingSegIdx, startIsJoint);
                 if (!prep.valid) {
                     m_interaction = IdleInteraction{};
@@ -1176,7 +1176,7 @@ namespace Bess::Core {
                 }
 
                 if (!splitJointPositions.empty()) {
-                    Canvas::ConnectionsV2::reprojectConnectionJoints(
+                    Canvas::Connections::reprojectConnectionJoints(
                         *sceneState,
                         reg,
                         wd->connEnt,
@@ -1208,7 +1208,7 @@ namespace Bess::Core {
                     const glm::vec2 delta = mouseWorld - wd->startMouseWorld;
                     const float axisDelta =
                         wd->isVerticalSeg ? delta.x : delta.y;
-                    Canvas::ConnectionsV2::applyWireSegmentDragDelta(
+                    Canvas::Connections::applyWireSegmentDragDelta(
                         *conn,
                         wd->activeSegIdx,
                         axisDelta,
@@ -1273,7 +1273,7 @@ namespace Bess::Core {
 
             auto sess =
                 GAppContext::getInstance().getSubSystem<ProjectSession>();
-            auto txn = sess ? sess->getSubSystem<ProjectTxV2>() : nullptr;
+            auto txn = sess ? sess->getSubSystem<ProjectTx>() : nullptr;
             if (txn) {
                 drag.txnCtx = txn->begin(m_attachedScene->getSceneId());
             }
@@ -1526,7 +1526,7 @@ namespace Bess::Core {
                                       snapRadius,
                                       preferredDir);
                 if (targetPortEnt != entt::null) {
-                    Canvas::ConnectionsV2::ConnectPortsUserData userData;
+                    Canvas::Connections::ConnectPortsUserData userData;
                     userData.portAId = startPortId;
                     userData.portBId =
                         reg.get<Canvas::ECS::Comps::Id>(targetPortEnt).id;
@@ -1543,7 +1543,7 @@ namespace Bess::Core {
                         startPortId,
                         snapRadius);
                     if (targetJointEnt != entt::null) {
-                        Canvas::ConnectionsV2::ConnectPortsUserData userData;
+                        Canvas::Connections::ConnectPortsUserData userData;
                         userData.portAId = startPortId;
                         userData.portBId =
                             reg.get<Canvas::ECS::Comps::Id>(targetJointEnt).id;
@@ -1554,7 +1554,7 @@ namespace Bess::Core {
                     if (isEntValid &&
                         reg.all_of<Canvas::ECS::Comps::Connection,
                                    Canvas::ECS::Comps::Id>(entity) &&
-                        Canvas::ConnectionsV2::ensureConnectionRoute(
+                        Canvas::Connections::ensureConnectionRoute(
                             *sceneState, reg, entity)) {
                         const auto &hostConn =
                             reg.get<Canvas::ECS::Comps::Connection>(entity);
@@ -1564,14 +1564,14 @@ namespace Bess::Core {
                         uint32_t projSeg = 0;
                         float projT = 0.5f;
                         glm::vec2 closestPt{0.f};
-                        if (Canvas::ConnectionsV2::projectPointOntoRoute(
+                        if (Canvas::Connections::projectPointOntoRoute(
                                 hostCache.points,
                                 hostConn.routeMode,
                                 mouseWorld,
                                 projSeg,
                                 projT,
                                 closestPt)) {
-                            Canvas::ConnectionsV2::CreateJointUserData userData;
+                            Canvas::Connections::CreateJointUserData userData;
                             userData.hostConnId =
                                 reg.get<Canvas::ECS::Comps::Id>(entity).id;
                             userData.segIdx = projSeg;
@@ -1811,7 +1811,7 @@ namespace Bess::Core {
             if (inputSubSystem->isAltPressed() && isEntValid &&
                 reg.all_of<Canvas::ECS::Comps::Connection,
                            Canvas::ECS::Comps::Id>(entity) &&
-                Canvas::ConnectionsV2::ensureConnectionRoute(
+                Canvas::Connections::ensureConnectionRoute(
                     *sceneState, reg, entity)) {
                 const auto &hostConn =
                     reg.get<Canvas::ECS::Comps::Connection>(entity);
@@ -1820,14 +1820,14 @@ namespace Bess::Core {
                 uint32_t projSeg = 0;
                 float projT = 0.5f;
                 glm::vec2 closestPt{0.f};
-                if (Canvas::ConnectionsV2::projectPointOntoRoute(
+                if (Canvas::Connections::projectPointOntoRoute(
                         hostCache.points,
                         hostConn.routeMode,
                         mouseWorld,
                         projSeg,
                         projT,
                         closestPt)) {
-                    Canvas::ConnectionsV2::CreateJointUserData userData;
+                    Canvas::Connections::CreateJointUserData userData;
                     userData.hostConnId =
                         reg.get<Canvas::ECS::Comps::Id>(entity).id;
                     userData.segIdx = projSeg;
@@ -1945,9 +1945,9 @@ namespace Bess::Core {
                     bool isVertical = false;
                     if (conn.routeMode ==
                             Canvas::ECS::Comps::WireRouteMode::orthogonal &&
-                        Canvas::ConnectionsV2::ensureConnectionRoute(
+                        Canvas::Connections::ensureConnectionRoute(
                             *sceneState, reg, entity) &&
-                        Canvas::ConnectionsV2::getWireSegmentOrientation(
+                        Canvas::Connections::getWireSegmentOrientation(
                             reg.get<Canvas::ECS::Comps::ConnectionRouteCache>(
                                    entity)
                                 .points,
@@ -2172,7 +2172,7 @@ namespace Bess::Core {
                         !Canvas::SchematicScene::getPortSchematicPos(
                             *sceneState, reg, hoverPortEnt, targetPos)) {
                         const glm::vec3 targetWorld3 =
-                            Canvas::ConnectionsV2::getEntityWorldPos(
+                            Canvas::Connections::getEntityWorldPos(
                                 *sceneState, reg, hoverPortEnt);
                         targetPos = {targetWorld3.x, targetWorld3.y};
                     }
@@ -2226,11 +2226,11 @@ namespace Bess::Core {
                 &connCtx.startParentSize)) {
         } else {
             const glm::vec3 startWorld3 =
-                Canvas::ConnectionsV2::getEndpointWorldPos(
+                Canvas::Connections::getEndpointWorldPos(
                     *sceneState, reg, startEnt);
             connCtx.startWorldPos = {startWorld3.x, startWorld3.y};
             if (startIsPort) {
-                Canvas::ConnectionsV2::getPortParentBounds(
+                Canvas::Connections::getPortParentBounds(
                     *sceneState,
                     reg,
                     startEnt,
@@ -2273,10 +2273,10 @@ namespace Bess::Core {
                     &connCtx.endParentPos,
                     &connCtx.endParentSize)) {
                 const glm::vec3 targetWorld3 =
-                    Canvas::ConnectionsV2::getEntityWorldPos(
+                    Canvas::Connections::getEntityWorldPos(
                         *sceneState, reg, hoverPortEnt);
                 connCtx.endWorldPos = {targetWorld3.x, targetWorld3.y};
-                Canvas::ConnectionsV2::getPortParentBounds(
+                Canvas::Connections::getPortParentBounds(
                     *sceneState,
                     reg,
                     hoverPortEnt,
@@ -2290,7 +2290,7 @@ namespace Bess::Core {
             if (auto sess = GAppContext::getInstance()
                                 .getSubSystem<ProjectSession>()) {
                 const auto [ok, _] =
-                    Canvas::ConnectionsV2::canConnectEndpoints(
+                    Canvas::Connections::canConnectEndpoints(
                         *sceneState,
                         sess->sim(),
                         connDrag->startPortId,
@@ -2312,7 +2312,7 @@ namespace Bess::Core {
                 const UUID targetId =
                     reg.get<Canvas::ECS::Comps::Id>(hoverJointEnt).id;
                 const glm::vec3 targetWorld3 =
-                    Canvas::ConnectionsV2::getJointWorldPos(
+                    Canvas::Connections::getJointWorldPos(
                         *sceneState, reg, hoverJointEnt);
                 connCtx.endWorldPos = {targetWorld3.x, targetWorld3.y};
                 connCtx.hasHoverTarget = true;
@@ -2322,7 +2322,7 @@ namespace Bess::Core {
                 if (auto sess = GAppContext::getInstance()
                                     .getSubSystem<ProjectSession>()) {
                     const auto [ok, _] =
-                        Canvas::ConnectionsV2::canConnectEndpoints(
+                        Canvas::Connections::canConnectEndpoints(
                             *sceneState,
                             sess->sim(),
                             connDrag->startPortId,
@@ -2338,7 +2338,7 @@ namespace Bess::Core {
                 if (reg.valid(hoverConnEnt) &&
                     reg.all_of<Canvas::ECS::Comps::Connection,
                                Canvas::ECS::Comps::Id>(hoverConnEnt) &&
-                    Canvas::ConnectionsV2::ensureConnectionRoute(
+                    Canvas::Connections::ensureConnectionRoute(
                         *sceneState, reg, hoverConnEnt)) {
                     const auto &hostConn =
                         reg.get<Canvas::ECS::Comps::Connection>(hoverConnEnt);
@@ -2348,7 +2348,7 @@ namespace Bess::Core {
                     uint32_t projSeg = 0;
                     float projT = 0.5f;
                     glm::vec2 closestPt{0.f};
-                    if (Canvas::ConnectionsV2::projectPointOntoRoute(
+                    if (Canvas::Connections::projectPointOntoRoute(
                             hostCache.points,
                             hostConn.routeMode,
                             mouseWorld,
@@ -2357,7 +2357,7 @@ namespace Bess::Core {
                             closestPt)) {
                         const float clampedT = std::clamp(projT, 0.06f, 0.94f);
                         const glm::vec2 snappedPt =
-                            Canvas::ConnectionsV2::evalRoutePoint(
+                            Canvas::Connections::evalRoutePoint(
                                 hostCache.points,
                                 hostConn.routeMode,
                                 projSeg,
@@ -2373,7 +2373,7 @@ namespace Bess::Core {
                         if (auto sess = GAppContext::getInstance()
                                             .getSubSystem<ProjectSession>()) {
                             const auto [ok, _] =
-                                Canvas::ConnectionsV2::
+                                Canvas::Connections::
                                     canConnectPortToConnection(
                                         *sceneState,
                                         sess->sim(),
