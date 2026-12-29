@@ -53,10 +53,10 @@ namespace Bess::UI {
         }
 
         if (save) {
-            const auto result = session.setName(session.doc().nameRef());
-            if (!result) {
+            const auto status = session.setName(session.doc().nameRef());
+            if (!status) {
                 UIMain::getState()._internalData.statusMessage =
-                    "Could not rename project: " + result.status.msg();
+                    "Could not rename project: " + status.msg();
                 return;
             }
             state.actionFlags.saveProject = true;

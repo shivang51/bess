@@ -1,11 +1,10 @@
 #include "ui/project_api.h"
 
 #include "bess_core/g_app_context.h"
-#include "pages/main_page/main_page.h"
 #include "bess_core/project_session/project_session.h"
+#include "pages/main_page/main_page.h"
 
 #include <stdexcept>
-#include <utility>
 
 namespace Bess::UI::Proj {
     namespace {
@@ -23,21 +22,12 @@ namespace Bess::UI::Proj {
         }
     } // namespace
 
-    SceneDriver &scenes() {
-        return sess().scenes();
-    }
-
     SimEngine::SimulationEngine &sim() {
         return sess().sim();
     }
 
     Res newProj() {
         return result(sess().newProj());
-    }
-
-    Res addConn(std::shared_ptr<Canvas::SceneComponent> conn, UUID scene) {
-        const auto res = sess().addConn(std::move(conn), scene);
-        return result(res.status);
     }
 
     LayoutRes layout() {

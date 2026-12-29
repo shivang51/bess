@@ -4,11 +4,6 @@
 #include "common/bess_uuid.h"
 #include "common/types.h"
 #include "ext/vector_float2.hpp"
-#include <memory>
-
-namespace Bess::Canvas::SceneWidgets {
-    struct ViewportSceneWidgetsState;
-} // namespace Bess::Canvas::SceneWidgets
 
 namespace Bess::Core::Viewport {
     struct BESS_API ViewportTransform {
@@ -76,9 +71,6 @@ namespace Bess::Core::Viewport {
         PickingId pickingId = PickingId::invalid();
         glm::vec2 mousePos{0.f};
         glm::vec2 dMousePos{0.f};
-        bool isLeftMousePressed = false;
-        bool isMiddleMousePressed = false;
-        bool isDragging = false;
         bool isCtrlPressed = false;
         bool isShiftPressed = false;
         bool isAltPressed = false;
@@ -103,9 +95,6 @@ namespace Bess::Core::Viewport {
         void reset() {
             mousePos = {0.f, 0.f};
             dMousePos = {0.f, 0.f};
-            isLeftMousePressed = false;
-            isMiddleMousePressed = false;
-            isDragging = false;
             isCtrlPressed = false;
             isShiftPressed = false;
             isAltPressed = false;
@@ -163,8 +152,6 @@ namespace Bess::Core::Viewport {
         ViewportInputContext inputCtx;
         PickingReadbackRequest pickingReadbackRequest;
         SelBoxContext selBoxCtx;
-        std::unique_ptr<Bess::Canvas::SceneWidgets::ViewportSceneWidgetsState>
-            sceneWidgetsState;
         UUID updateSceneId = UUID::null;
         size_t viewportId = 0;
         bool isFocused = false;
@@ -179,8 +166,8 @@ namespace Bess::Core::Viewport {
                                      : ViewportMode::schematic;
         }
 
-        // Does not reset transform or viewportId. Clears transient input,
-        // selection, and scene-widget state owned by this viewport.
+        // Does not reset transform or viewportId. Clears transient input and
+        // selection state owned by this viewport.
         void reset();
     };
 

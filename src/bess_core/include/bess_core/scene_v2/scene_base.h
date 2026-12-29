@@ -1,14 +1,69 @@
 #pragma once
 
-#include "bess_core/scene/scene.h"
 #include "common/bess_api.h"
 
+#include "bess_core/renderer/renderer_2d.h"
+#include "bess_core/scene/camera.h"
 #include "bess_core/scene/scene_state/components/scene_component_types.h"
+#include "bess_core/viewport.h"
+#include "common/bess_assert.h"
 #include "common/bess_uuid.h"
 #include "common/class_helpers.h"
 #include "common/types.h"
 #include "entt/entt.hpp"
+#include <algorithm>
 #include <memory>
+
+namespace Bess::SimEngine {
+    class SimulationEngine;
+} // namespace Bess::SimEngine
+
+namespace Bess::Canvas {
+
+    struct BESS_API View2D {
+        std::shared_ptr<Camera> camera;
+        std::shared_ptr<Core::Renderer::IRenderer2D> renderer;
+        Core::Renderer::TextureHandle drawRenderTarget;
+        Core::Renderer::TextureHandle pickingRenderTarget;
+        std::shared_ptr<Core::Viewport::ViewportContext> viewportCtx;
+        std::shared_ptr<SimEngine::SimulationEngine> simEngine;
+
+        void beginFrame(Core::Renderer::Color clearColor) const {
+            BESS_ASSERT(camera, "Camera is required to draw the scene");
+            BESS_ASSERT(renderer, "Renderer is required to draw the scene");
+            BESS_ASSERT(drawRenderTarget,
+                        "Draw render target is required to draw the scene");
+            BESS_ASSERT(pickingRenderTarget,
+                        "Picking render target is required to draw the scene");
+
+            const glm::vec2 extent =
+                viewportCtx ? viewportCtx->transform.size : camera->getSize();
+            renderer->beginFrame({
+                .extent = {static_cast<uint32_t>(std::max(1.f, extent.x)),
+                           static_cast<uint32_t>(std::max(1.f, extent.y))},
+                .clearColor = clearColor,
+                .shouldClear = true,
+                .targetTexture = drawRenderTarget,
+                .pickingTexture = pickingRenderTarget,
+                .cameraTransform = glm::value_ptr(camera->getTransform()),
+            });
+        }
+
+        void endFrame() const {
+            BESS_ASSERT(renderer, "Renderer is required to draw the scene");
+            renderer->endFrame();
+        }
+    };
+
+    struct BESS_API ViewportUpdateContext {
+        bool isFocused;
+        std::shared_ptr<Camera> camera;
+        std::shared_ptr<Core::Viewport::ViewportContext> viewportCtx;
+        std::shared_ptr<Core::Renderer::IRenderer2D> renderer;
+        Core::Renderer::TextureHandle pickingTexture = 0;
+    };
+
+} // namespace Bess::Canvas
 
 namespace Bess::Core::Canvas {
     using Transform = ::Bess::Canvas::Transform;

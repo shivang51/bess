@@ -1,20 +1,22 @@
 #include "bess_core/g_app_context.h"
-#include "bess_core/scene/scene.h"
-#include "bess_core/scene/scene_state/components/scene_component.h"
-#include "bess_core/scene/scene_ui/controls/container_comp.h"
-#include "bess_core/scene/scene_ui/controls/label_comp.h"
-#include "bess_core/scene_driver.h"
-#include "event_dispatcher.h"
-#include "pages/main_page/scene_components/image_scene_component.h"
+#include "bess_core/project_session/project_archive_service.h"
 #include "bess_core/project_session/project_session.h"
+#include "bess_core/project_session/project_transaction_v2.h"
+#include "bess_core/scene_v2/components_scene.h"
+#include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/sub_systems/action_system/action_sub_system.h"
+#include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
+#include "component_catalog.h"
+#include "event_dispatcher.h"
 #include "simulation_engine.h"
 
 #include <gtest/gtest.h>
-#include <json/writer.h>
 
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <string>
 #include <type_traits>
 #include <vector>
 
@@ -22,74 +24,22 @@ static_assert(!std::is_copy_constructible_v<Bess::ProjectSession>);
 static_assert(!std::is_copy_assignable_v<Bess::ProjectSession>);
 static_assert(!std::is_move_constructible_v<Bess::ProjectSession>);
 static_assert(!std::is_move_assignable_v<Bess::ProjectSession>);
-static_assert(!std::is_copy_constructible_v<Bess::ProjectTx>);
-static_assert(!std::is_copy_assignable_v<Bess::ProjectTx>);
+static_assert(!std::is_copy_constructible_v<Bess::ProjectDoc>);
+static_assert(!std::is_copy_assignable_v<Bess::ProjectDoc>);
+static_assert(!std::is_move_constructible_v<Bess::ProjectDoc>);
+static_assert(!std::is_move_assignable_v<Bess::ProjectDoc>);
 
 namespace {
-    class OrderedDepsComp final : public Bess::Canvas::SceneComponent {
-      public:
-        std::vector<Bess::UUID>
-        getDependants(const Bess::Canvas::SceneState &state) const override {
-            std::vector<Bess::UUID> deps;
-            for (const auto childId : getChildComponents()) {
-                const auto child = state.getComponentByUuid(childId);
-                if (!child) {
-                    continue;
-                }
-                const auto childDeps = child->getDependants(state);
-                deps.insert(deps.end(), childDeps.begin(), childDeps.end());
-                deps.push_back(childId);
-            }
-            return deps;
-        }
-    };
-
-    class MoveAwareComp final : public Bess::Canvas::SceneComponent {
-      public:
-        const glm::vec3 &seenPos() const {
-            return m_seenPos;
-        }
-
-      protected:
-        void onTransformChanged() override {
-            m_seenPos = getTransform().position;
-        }
-
-      private:
-        glm::vec3 m_seenPos{};
-    };
-
-    class HistorySizedComp final : public Bess::Canvas::SceneComponent {
-      public:
-        explicit HistorySizedComp(std::size_t estimatedBytes)
-            : m_estimatedBytes(estimatedBytes) {
-        }
-
-        Json::Value toJson() const override {
-            ++m_serializationCount;
-            return SceneComponent::toJson();
-        }
-
-        [[nodiscard]] std::size_t
-        estimatedMemoryUsage() const noexcept override {
-            return m_estimatedBytes;
-        }
-
-        [[nodiscard]] std::size_t serializationCount() const noexcept {
-            return m_serializationCount;
-        }
-
-      private:
-        std::size_t m_estimatedBytes = 0;
-        mutable std::size_t m_serializationCount = 0;
-    };
+    using Bess::Err;
+    using Bess::UUID;
+    namespace ECS = Bess::Core::Canvas::ECS;
 
     class TmpDir {
       public:
         TmpDir() {
             path = std::filesystem::temp_directory_path() /
-                   ("bess_session_test_" +
-                    std::to_string(static_cast<std::uint64_t>(Bess::UUID{})));
+                   ("bess_session_v2_test_" +
+                    std::to_string(static_cast<std::uint64_t>(UUID{})));
             std::filesystem::create_directories(path);
         }
 
@@ -100,11 +50,21 @@ namespace {
 
         std::filesystem::path path;
     };
+
+    std::filesystem::path normalizePath(const std::filesystem::path &path) {
+        std::error_code ec;
+        auto abs = std::filesystem::absolute(path, ec);
+        return (ec ? path : abs).lexically_normal();
+    }
 } // namespace
 
 class ProjectSessionTest : public testing::Test {
   protected:
     void SetUp() override {
+        resetSession({});
+    }
+
+    void resetSession(Bess::SessOpts opts) {
         auto &app = Bess::GAppContext::getInstance();
         if (!app.hasSubSystem<Bess::EventSystem::EventDispatcher>()) {
             app.addSubSystem<Bess::EventSystem::EventDispatcher>()->onInit();
@@ -113,23 +73,35 @@ class ProjectSessionTest : public testing::Test {
             app.getSubSystem<Bess::ProjectSession>()->onDestroy();
             app.removeSubSystem<Bess::ProjectSession>();
         }
+        if (!app.hasSubSystem<Bess::Core::ActionSystem::ActionSubSystem>()) {
+            actionSys =
+                app.addSubSystem<Bess::Core::ActionSystem::ActionSubSystem>();
+            actionSys->onInit();
+        } else {
+            actionSys =
+                app.getSubSystem<Bess::Core::ActionSystem::ActionSubSystem>();
+        }
 
-        session = app.addSubSystem<Bess::ProjectSession>();
+        session = app.addSubSystem<Bess::ProjectSession>(std::move(opts));
         session->onInit();
-        scene = std::make_shared<Bess::Canvas::Scene>(false);
-        scene->getState().setIsRootScene(true);
-        session->scenes().addScene(scene);
-        session->scenes().setRootSceneId(scene->getSceneId());
-        session->scenes().setActiveScene(scene->getSceneId());
-        session->clearHist();
+
+        auto rootScene = std::make_shared<Bess::Core::Canvas::ComponentsScene>();
+        rootScene->init();
+        session->scenesV2().registerScene(rootScene);
+        session->scenesV2().setRootSceneId(rootScene->getSceneId());
+        session->scenesV2().setActiveSceneId(rootScene->getSceneId());
+
+        txn = session->getSubSystem<Bess::ProjectTxV2>();
+        ASSERT_NE(txn, nullptr);
     }
 
     void TearDown() override {
+        txn.reset();
         if (session) {
             session->onDestroy();
             session.reset();
         }
-        scene.reset();
+        actionSys.reset();
 
         auto &app = Bess::GAppContext::getInstance();
         if (app.hasSubSystem<Bess::ProjectSession>()) {
@@ -140,430 +112,363 @@ class ProjectSessionTest : public testing::Test {
         }
     }
 
+    UUID addGateToActiveScene(const std::string &name, const glm::vec3 &pos) {
+        auto active = session->scenesV2().getActiveScene();
+        EXPECT_NE(active, nullptr);
+        if (!active || !active->getSceneState()) {
+            return UUID::null;
+        }
+        const auto def =
+            Bess::SimEngine::ComponentCatalog::instance().findDefByName(
+                "Digital Input");
+        EXPECT_NE(def, nullptr);
+        if (!def) {
+            return UUID::null;
+        }
+        const auto res = actionSys->executeAction(
+            Bess::Core::ActionSystem::Actions::AddCompAction::Name,
+            Bess::Core::ActionSystem::ActionExecCtx::forScene(
+                session, active->getSceneState().get(), active->getSceneId()),
+            Bess::Core::ActionSystem::Actions::AddCompAction::UserData{
+                .pos = pos,
+                .compDef = def,
+                .nameOverride = name,
+            });
+        EXPECT_TRUE(res.ok) << res.message;
+        return res.valueOr(UUID::null);
+    }
+
     std::shared_ptr<Bess::ProjectSession> session;
-    std::shared_ptr<Bess::Canvas::Scene> scene;
+    std::shared_ptr<Bess::ProjectTxV2> txn;
+    std::shared_ptr<Bess::Core::ActionSystem::ActionSubSystem> actionSys;
 };
 
-TEST_F(ProjectSessionTest, AddUndoRedoRestoresComponentTree) {
-    auto root = std::make_shared<Bess::Canvas::SceneComponent>();
-    root->setName("root");
-    auto child = std::make_shared<Bess::Canvas::SceneComponent>();
-    child->setName("child");
+TEST_F(ProjectSessionTest, SetNameUpdatesDocumentAndDirtyState) {
+    TmpDir dir;
+    const auto file = dir.path / "rename.bess";
 
-    const auto add = session->addComp(root, {child}, scene->getSceneId());
-    ASSERT_TRUE(add) << add.status.msg();
-    EXPECT_TRUE(session->canUndo());
-    EXPECT_NE(scene->getState().getComponentByUuid(root->getUuid()), nullptr);
-    EXPECT_NE(scene->getState().getComponentByUuid(child->getUuid()), nullptr);
-    EXPECT_EQ(child->getParentComponent(), root->getUuid());
-    EXPECT_TRUE(root->getChildComponents().contains(child->getUuid()));
+    EXPECT_TRUE(session->dirty());
+    ASSERT_TRUE(session->saveAs(file));
+    EXPECT_FALSE(session->dirty());
 
-    const auto undo = session->undo();
-    ASSERT_TRUE(undo) << undo.status.msg();
-    EXPECT_TRUE(scene->getState().getAllComponents().empty());
-    EXPECT_TRUE(session->canRedo());
-
-    const auto redo = session->redo();
-    ASSERT_TRUE(redo) << redo.status.msg();
-    EXPECT_NE(scene->getState().getComponentByUuid(root->getUuid()), nullptr);
-    EXPECT_NE(scene->getState().getComponentByUuid(child->getUuid()), nullptr);
-    EXPECT_EQ(child->getParentComponent(), root->getUuid());
-    EXPECT_TRUE(root->getChildComponents().contains(child->getUuid()));
-}
-
-TEST_F(ProjectSessionTest, HistorySizingDoesNotSerializeComponents) {
-    constexpr std::size_t largerThanDefaultHistoryBudget =
-        std::size_t{65} * 1024U * 1024U;
-    auto comp =
-        std::make_shared<HistorySizedComp>(largerThanDefaultHistoryBudget);
-
-    const auto add = session->addComp(comp, {}, scene->getSceneId());
-
-    ASSERT_TRUE(add) << add.status.msg();
-    EXPECT_EQ(comp->serializationCount(), 0U);
-    EXPECT_FALSE(session->canUndo());
-    EXPECT_NE(scene->getState().getComponentByUuid(comp->getUuid()), nullptr);
-
-    const auto remove =
-        session->rmComp(comp->getUuid(), scene->getSceneId());
-
-    ASSERT_TRUE(remove) << remove.status.msg();
-    EXPECT_EQ(comp->serializationCount(), 0U);
-    EXPECT_FALSE(session->canUndo());
-    EXPECT_EQ(scene->getState().getComponentByUuid(comp->getUuid()), nullptr);
-}
-
-TEST_F(ProjectSessionTest, ImageEditSnapshotsExcludePixelsAndRemainUndoable) {
-    auto image = std::make_shared<Bess::Canvas::ImageSceneComponent>();
-    image->setImageWidth(2U);
-    image->setImageHeight(2U);
-    const std::vector<std::uint8_t> pixels{
-        1U,  2U,  3U,  4U,  5U,  6U,  7U,  8U,
-        9U,  10U, 11U, 12U, 13U, 14U, 15U, 16U,
-    };
-    image->setData(pixels);
-    image->setScale({100.f, 100.f});
-
-    ASSERT_TRUE(session->addComp(image, {}, scene->getSceneId()));
-    session->clearHist();
-
-    const auto before = image->toEditJson();
-    EXPECT_FALSE(before.isMember("imageData"));
-    EXPECT_FALSE(before.isMember("imageWidth"));
-    EXPECT_FALSE(before.isMember("imageHeight"));
-    EXPECT_EQ(before["typeName"].asString(), "ImageSceneComponent");
-
-    image->setScale({240.f, 120.f});
-    ASSERT_TRUE(scene->getState().trackComp(*image, before, "properties"));
-    ASSERT_TRUE(session->canUndo());
-
-    ASSERT_TRUE(session->undo());
-    EXPECT_EQ(image->getTransform().scale, glm::vec2(100.f, 100.f));
-    EXPECT_EQ(image->getData(), pixels);
-    EXPECT_EQ(image->getImageWidth(), 2U);
-    EXPECT_EQ(image->getImageHeight(), 2U);
-
-    ASSERT_TRUE(session->redo());
-    EXPECT_EQ(image->getTransform().scale, glm::vec2(240.f, 120.f));
-    EXPECT_EQ(image->getData(), pixels);
-}
-
-TEST_F(ProjectSessionTest, RemoveUndoRedoRestoresDependantsAndOrder) {
-    auto root = std::make_shared<OrderedDepsComp>();
-    auto first = std::make_shared<Bess::Canvas::SceneComponent>();
-    auto second = std::make_shared<Bess::Canvas::SceneComponent>();
-
-    auto &state = scene->getState();
-    state.addComponent(root, false, false);
-    state.addComponent(first, false, false);
-    state.addComponent(second, false, false);
-    state.attachChild(root->getUuid(), first->getUuid(), false);
-    state.attachChild(root->getUuid(), second->getUuid(), false);
-
-    const auto rm = session->rmComp(root->getUuid(), scene->getSceneId());
-    ASSERT_TRUE(rm) << rm.status.msg();
-    EXPECT_TRUE(state.getAllComponents().empty());
-
-    const auto undo = session->undo();
-    ASSERT_TRUE(undo) << undo.status.msg();
-    const auto restored = state.getComponentByUuid(root->getUuid());
-    ASSERT_NE(restored, nullptr);
-    const std::vector<Bess::UUID> children{
-        restored->getChildComponents().begin(),
-        restored->getChildComponents().end(),
-    };
-    ASSERT_EQ(children.size(), 2u);
-    EXPECT_EQ(children[0], first->getUuid());
-    EXPECT_EQ(children[1], second->getUuid());
-
-    const auto redo = session->redo();
-    ASSERT_TRUE(redo) << redo.status.msg();
-    EXPECT_TRUE(state.getAllComponents().empty());
-}
-
-TEST_F(ProjectSessionTest, MoveEditsMergeIntoOneUndoEntry) {
-    auto comp = std::make_shared<Bess::Canvas::SceneComponent>();
-    ASSERT_TRUE(session->addComp(comp, {}, scene->getSceneId()));
-    const auto start = comp->getTransform().position;
-    session->clearHist();
-
-    const auto first = session->moveComp(
-        comp->getUuid(), {10.f, 2.f, 0.f}, scene->getSceneId());
-    ASSERT_TRUE(first) << first.status.msg();
-    const auto second = session->moveComp(
-        comp->getUuid(), {20.f, 4.f, 0.f}, scene->getSceneId());
-    ASSERT_TRUE(second) << second.status.msg();
-    EXPECT_EQ(session->view().undoCount, 1u);
-
-    ASSERT_TRUE(session->undo());
-    EXPECT_EQ(comp->getTransform().position, start);
-    ASSERT_TRUE(session->redo());
-    EXPECT_EQ(comp->getTransform().position, glm::vec3(20.f, 4.f, 0.f));
-}
-
-TEST_F(ProjectSessionTest, MoveUndoUsesComponentTransformHooks) {
-    auto comp = std::make_shared<MoveAwareComp>();
-    const glm::vec3 start{2.f, 4.f, 0.f};
-    comp->setPosition(start);
-    ASSERT_TRUE(session->addComp(comp, {}, scene->getSceneId()));
-    const auto addedPos = comp->getTransform().position;
-    session->clearHist();
-
-    const glm::vec3 moved{20.f, 40.f, 0.f};
-    ASSERT_TRUE(session->moveComp(comp->getUuid(), moved, scene->getSceneId()));
-    EXPECT_EQ(comp->seenPos(), moved);
-
-    ASSERT_TRUE(session->undo());
-    EXPECT_EQ(comp->getTransform().position, addedPos);
-    EXPECT_EQ(comp->seenPos(), addedPos);
-
-    ASSERT_TRUE(session->redo());
-    EXPECT_EQ(comp->seenPos(), moved);
-}
-
-TEST_F(ProjectSessionTest, TransactionCanParentIntoNewComponentAtomically) {
-    auto oldParent = std::make_shared<Bess::Canvas::SceneComponent>();
-    auto child = std::make_shared<Bess::Canvas::SceneComponent>();
-    ASSERT_TRUE(session->addComp(oldParent, {child}, scene->getSceneId()));
-    session->clearHist();
-
-    auto newParent = std::make_shared<Bess::Canvas::SceneComponent>();
-    auto tx = session->tx("Regroup");
-    ASSERT_TRUE(tx.addComp(newParent, {}, scene->getSceneId()));
-    ASSERT_TRUE(tx.parentComp(
-        child->getUuid(), newParent->getUuid(), scene->getSceneId()));
-    ASSERT_TRUE(tx.commit());
-
-    EXPECT_EQ(child->getParentComponent(), newParent->getUuid());
-    EXPECT_TRUE(newParent->getChildComponents().contains(child->getUuid()));
-    EXPECT_FALSE(oldParent->getChildComponents().contains(child->getUuid()));
-
-    ASSERT_TRUE(session->undo());
-    EXPECT_EQ(scene->getState().getComponentByUuid(newParent->getUuid()),
-              nullptr);
-    EXPECT_EQ(child->getParentComponent(), oldParent->getUuid());
-    EXPECT_TRUE(oldParent->getChildComponents().contains(child->getUuid()));
-
-    ASSERT_TRUE(session->redo());
-    EXPECT_NE(scene->getState().getComponentByUuid(newParent->getUuid()),
-              nullptr);
-    EXPECT_EQ(child->getParentComponent(), newParent->getUuid());
-}
-
-TEST_F(ProjectSessionTest, ComponentRenameIsUndoable) {
-    auto comp = std::make_shared<Bess::Canvas::SceneComponent>();
-    comp->setName("Before");
-    ASSERT_TRUE(session->addComp(comp, {}, scene->getSceneId()));
-    session->clearHist();
-
-    ASSERT_TRUE(
-        session->nameComp(comp->getUuid(), "After", scene->getSceneId()));
-    EXPECT_EQ(comp->getName(), "After");
-
-    ASSERT_TRUE(session->undo());
-    EXPECT_EQ(comp->getName(), "Before");
-
-    ASSERT_TRUE(session->redo());
-    EXPECT_EQ(comp->getName(), "After");
-}
-
-TEST_F(ProjectSessionTest, SerializedComponentEditIsUndoable) {
-    auto comp = std::make_shared<Bess::Canvas::SceneComponent>();
-    ASSERT_TRUE(session->addComp(comp, {}, scene->getSceneId()));
-    session->clearHist();
-
-    const auto before = comp->toJson();
-    auto style = comp->getStyle();
-    style.schematicStyle.showName = false;
-    comp->setStyle(style);
-    const auto after = comp->toJson();
-
-    ASSERT_TRUE(session->trackComp(comp->getUuid(),
-                                   before,
-                                   after,
-                                   scene->getSceneId(),
-                                   "properties"));
-    EXPECT_FALSE(comp->getStyle().schematicStyle.showName);
+    const auto rename = session->setName("Adder");
+    ASSERT_TRUE(rename) << rename.msg();
+    EXPECT_EQ(session->doc().name(), "Adder");
     EXPECT_TRUE(session->dirty());
 
-    ASSERT_TRUE(session->undo());
-    EXPECT_EQ(comp->toJson(), before);
+    ASSERT_TRUE(session->save());
+    EXPECT_FALSE(session->dirty());
 
-    ASSERT_TRUE(session->redo());
-    EXPECT_EQ(comp->toJson(), after);
-}
+    // Setting the same name again should be a clean no-op.
+    ASSERT_TRUE(session->setName("Adder"));
+    EXPECT_FALSE(session->dirty());
 
-TEST_F(ProjectSessionTest, SerializedEditsWithSameKeyMerge) {
-    auto comp = std::make_shared<Bess::Canvas::SceneComponent>();
-    ASSERT_TRUE(session->addComp(comp, {}, scene->getSceneId()));
-    session->clearHist();
-
-    auto before = comp->toJson();
-    const auto start = comp->getTransform().scale;
-    comp->setScale({2.f, 2.f});
-    auto after = comp->toJson();
-    ASSERT_TRUE(session->trackComp(comp->getUuid(),
-                                   before,
-                                   after,
-                                   scene->getSceneId(),
-                                   "properties"));
-
-    before = comp->toJson();
-    comp->setScale({3.f, 4.f});
-    after = comp->toJson();
-    ASSERT_TRUE(session->trackComp(comp->getUuid(),
-                                   before,
-                                   after,
-                                   scene->getSceneId(),
-                                   "properties"));
-    EXPECT_EQ(session->view().undoCount, 1u);
-
-    ASSERT_TRUE(session->undo());
-    EXPECT_EQ(comp->getTransform().scale, start);
-    ASSERT_TRUE(session->redo());
-    EXPECT_EQ(comp->getTransform().scale, glm::vec2(3.f, 4.f));
-}
-
-TEST_F(ProjectSessionTest, ReparentRejectsHierarchyCycles) {
-    auto parent = std::make_shared<Bess::Canvas::SceneComponent>();
-    auto child = std::make_shared<Bess::Canvas::SceneComponent>();
-    ASSERT_TRUE(session->addComp(parent, {child}, scene->getSceneId()));
-    session->clearHist();
-
-    const auto result = session->parentComp(
-        parent->getUuid(), child->getUuid(), scene->getSceneId());
-    EXPECT_FALSE(result);
-    EXPECT_EQ(result.status.err(), Bess::Err::invalid);
-    EXPECT_EQ(parent->getParentComponent(), Bess::UUID::null);
-    EXPECT_EQ(child->getParentComponent(), parent->getUuid());
-    EXPECT_FALSE(session->canUndo());
-}
-
-TEST_F(ProjectSessionTest, EditMergeDoesNotCrossSavePoint) {
-    TmpDir tmp;
-    auto comp = std::make_shared<Bess::Canvas::SceneComponent>();
-    ASSERT_TRUE(session->addComp(comp, {}, scene->getSceneId()));
-    session->clearHist();
-
-    ASSERT_TRUE(session->moveComp(
-        comp->getUuid(), {10.f, 0.f, 0.f}, scene->getSceneId()));
-    ASSERT_TRUE(session->saveAs(tmp.path / "saved.bproj"));
-    ASSERT_FALSE(session->dirty());
-
-    ASSERT_TRUE(session->moveComp(
-        comp->getUuid(), {20.f, 0.f, 0.f}, scene->getSceneId()));
-    EXPECT_EQ(session->view().undoCount, 2u);
+    // Empty name normalizes to "Unnamed".
+    ASSERT_TRUE(session->setName(""));
+    EXPECT_EQ(session->doc().name(), "Unnamed");
     EXPECT_TRUE(session->dirty());
-
-    ASSERT_TRUE(session->undo());
-    EXPECT_EQ(comp->getTransform().position, glm::vec3(10.f, 0.f, 0.f));
-    EXPECT_FALSE(session->dirty());
 }
 
-TEST_F(ProjectSessionTest, FailedMultiStepEditRollsBackAtomically) {
-    auto comp = std::make_shared<Bess::Canvas::SceneComponent>();
-    auto tx = session->tx("Atomic edit");
-    ASSERT_TRUE(tx.addComp(comp, {}, scene->getSceneId()));
-    ASSERT_TRUE(tx.step(
-        "Fail",
-        [](Bess::ProjectSession &) {
-            return Bess::Status::fail(Bess::Err::apply, "expected failure");
-        },
-        [](Bess::ProjectSession &) { return Bess::Status::ok(); }));
+TEST_F(ProjectSessionTest, SaveAsSaveAndLoadRoundTripSceneV2AndSimulation) {
+    TmpDir dir;
+    const auto file = dir.path / "circuit.bess";
 
-    const auto result = tx.commit();
-    EXPECT_FALSE(result);
-    EXPECT_EQ(result.status.err(), Bess::Err::apply);
-    EXPECT_TRUE(scene->getState().getAllComponents().empty());
-    EXPECT_FALSE(session->canUndo());
-    EXPECT_FALSE(session->faulted());
-}
+    const UUID gateId = addGateToActiveScene("AND_1", {120.f, -45.f, 0.f});
+    ASSERT_NE(gateId, UUID::null);
+    ASSERT_TRUE(session->setName("BinaryRoundTrip"));
 
-TEST_F(ProjectSessionTest, StagingErrorPreventsPartialCommit) {
-    auto comp = std::make_shared<Bess::Canvas::SceneComponent>();
-    auto tx = session->tx("Invalid edit");
-    EXPECT_FALSE(tx.addComp(nullptr, {}, scene->getSceneId()));
-    EXPECT_TRUE(tx.addComp(comp, {}, scene->getSceneId()));
-
-    const auto result = tx.commit();
-    EXPECT_FALSE(result);
-    EXPECT_EQ(result.status.err(), Bess::Err::badArg);
-    EXPECT_FALSE(scene->getState().isComponentValid(comp->getUuid()));
-    EXPECT_FALSE(session->canUndo());
-}
-
-TEST_F(ProjectSessionTest, SaveLoadRestoresDocAndSavePoint) {
-    TmpDir tmp;
-    const auto path = tmp.path / "project.bproj";
-
-    ASSERT_TRUE(session->newProj("Alpha"));
-    ASSERT_TRUE(session->saveAs(path));
-    EXPECT_FALSE(session->dirty());
-    EXPECT_EQ(session->doc().path(), std::filesystem::absolute(path));
-
-    ASSERT_TRUE(session->setName("Beta"));
-    EXPECT_TRUE(session->dirty());
-    EXPECT_EQ(session->doc().name(), "Beta");
-
-    ASSERT_TRUE(session->load(path));
-    EXPECT_EQ(session->doc().name(), "Alpha");
-    EXPECT_EQ(session->sim().getSimulationState(),
-              Bess::SimEngine::SimulationState::stopped);
-    EXPECT_FALSE(session->dirty());
-    EXPECT_FALSE(session->canUndo());
-    EXPECT_FALSE(session->canRedo());
-}
-
-TEST_F(ProjectSessionTest, BadLoadLeavesCurrentProjectUntouched) {
-    TmpDir tmp;
-    const auto saved = tmp.path / "saved.bproj";
-    const auto bad = tmp.path / "bad.bproj";
-
-    ASSERT_TRUE(session->newProj("Stable"));
-    ASSERT_TRUE(session->saveAs(saved));
-    const auto root = session->scenes().getRootSceneId();
-    const auto count = session->scenes().getSceneCount();
-
+    UUID simId = UUID::null;
     {
-        std::ofstream out(bad, std::ios::binary | std::ios::trunc);
-        ASSERT_TRUE(out);
-        out << "{ definitely not json";
+        const auto active = session->scenesV2().getActiveScene();
+        ASSERT_NE(active, nullptr);
+        const auto &state = *active->getSceneState();
+        const entt::entity ent = state.findEntity(gateId);
+        ASSERT_TRUE(ent != entt::null);
+        const auto *handle =
+            state.getRegistry().try_get<ECS::Comps::SimEngineHandle>(ent);
+        ASSERT_NE(handle, nullptr);
+        simId = handle->simId;
+        ASSERT_NE(simId, UUID::null);
     }
 
-    const auto result = session->load(bad);
-    EXPECT_FALSE(result);
-    EXPECT_EQ(result.err(), Bess::Err::parse);
-    EXPECT_EQ(session->doc().name(), "Stable");
-    EXPECT_EQ(session->doc().path(), std::filesystem::absolute(saved));
-    EXPECT_EQ(session->scenes().getRootSceneId(), root);
-    EXPECT_EQ(session->scenes().getSceneCount(), count);
+    const auto saved = session->saveAs(file);
+    ASSERT_TRUE(saved) << saved.msg();
     EXPECT_FALSE(session->dirty());
-}
+    EXPECT_TRUE(session->doc().hasPath());
+    EXPECT_EQ(session->doc().path(), normalizePath(file));
+    EXPECT_GT(session->doc().info().bytes, 0U);
 
-TEST_F(ProjectSessionTest, UnknownSimDefRollsBackLoad) {
-    TmpDir tmp;
-    const auto saved = tmp.path / "saved.bproj";
-    const auto bad = tmp.path / "unknown-def.bproj";
+    const auto archive =
+        session->getSubSystem<Bess::Core::ProjectArchiveService>();
+    ASSERT_NE(archive, nullptr);
+    EXPECT_TRUE(archive->isBinaryArchiveFile(file));
 
-    ASSERT_TRUE(session->newProj("Stable"));
-    ASSERT_TRUE(session->saveAs(saved));
-    const auto root = session->scenes().getRootSceneId();
-    const auto count = session->scenes().getSceneCount();
-
-    auto data = session->doc().json();
-    Json::Value comp{Json::objectValue};
-    comp["def"]["name"] = "missing";
-    comp["def"]["typeName"] = "missing";
-    data["sim_engine_data"]["drivers"]["digitalsimdriver"]["components"].append(
-        std::move(comp));
-
+    // Reset to an empty project before loading back from disk.
+    ASSERT_TRUE(session->newProj("Scratch"));
+    EXPECT_EQ(session->doc().name(), "Scratch");
+    EXPECT_FALSE(session->doc().hasPath());
+    EXPECT_TRUE(session->dirty());
+    EXPECT_EQ(session->sim().getComponentDefinition(simId), nullptr);
     {
-        std::ofstream out(bad, std::ios::binary | std::ios::trunc);
-        ASSERT_TRUE(out);
-        out << data;
+        const auto active = session->scenesV2().getActiveScene();
+        ASSERT_NE(active, nullptr);
+        EXPECT_TRUE(active->getSceneState()->findEntity(gateId) == entt::null);
     }
 
-    const auto result = session->load(bad);
-    EXPECT_FALSE(result);
-    EXPECT_EQ(result.err(), Bess::Err::apply);
-    EXPECT_EQ(session->doc().name(), "Stable");
-    EXPECT_EQ(session->doc().path(), std::filesystem::absolute(saved));
-    EXPECT_EQ(session->scenes().getRootSceneId(), root);
-    EXPECT_EQ(session->scenes().getSceneCount(), count);
+    const auto loaded = session->load(file);
+    ASSERT_TRUE(loaded) << loaded.msg();
+    EXPECT_EQ(session->doc().name(), "BinaryRoundTrip");
+    EXPECT_EQ(session->doc().path(), normalizePath(file));
     EXPECT_FALSE(session->dirty());
-    EXPECT_FALSE(session->faulted());
+    EXPECT_FALSE(txn->canUndo());
+    EXPECT_FALSE(txn->canRedo());
+
+    const auto restoredScene = session->scenesV2().getActiveScene();
+    ASSERT_NE(restoredScene, nullptr);
+    const auto &restoredState = *restoredScene->getSceneState();
+    const entt::entity restoredEnt = restoredState.findEntity(gateId);
+    ASSERT_TRUE(restoredEnt != entt::null);
+
+    const auto *label =
+        restoredState.getRegistry().try_get<ECS::Comps::Label>(restoredEnt);
+    const auto *transform =
+        restoredState.getRegistry().try_get<ECS::Comps::Transform>(restoredEnt);
+    const auto *handle =
+        restoredState.getRegistry().try_get<ECS::Comps::SimEngineHandle>(
+            restoredEnt);
+    ASSERT_NE(label, nullptr);
+    ASSERT_NE(transform, nullptr);
+    ASSERT_NE(handle, nullptr);
+    EXPECT_EQ(label->text, "AND_1");
+    EXPECT_FLOAT_EQ(transform->position.x, 120.f);
+    EXPECT_FLOAT_EQ(transform->position.y, -45.f);
+    EXPECT_EQ(handle->simId, simId);
+    EXPECT_NE(session->sim().getComponentDefinition(simId), nullptr);
 }
 
-TEST_F(ProjectSessionTest, UiRemovalStillRecursesThroughUiChildren) {
-    auto parent = Bess::Canvas::UI::ContainerComp::create();
-    auto child = Bess::Canvas::UI::LabelComp::create("child");
+TEST_F(ProjectSessionTest, DirtyTracksProjectTxV2UndoRedoAndSave) {
+    TmpDir dir;
+    const auto file = dir.path / "dirty_tracking.bess";
 
-    auto &state = scene->getState();
-    state.addComponent(parent, false, false);
-    state.addComponent(child, false, false);
-    state.attachChild(parent->getUuid(), child->getUuid(), false);
-    state.removeComponent(parent->getUuid());
+    const UUID gateId = addGateToActiveScene("OR_1", {10.f, 20.f, 0.f});
+    ASSERT_NE(gateId, UUID::null);
+    ASSERT_TRUE(session->saveAs(file));
+    EXPECT_FALSE(session->dirty());
 
-    EXPECT_FALSE(state.isComponentValid(parent->getUuid()));
-    EXPECT_FALSE(state.isComponentValid(child->getUuid()));
+    auto active = session->scenesV2().getActiveScene();
+    ASSERT_NE(active, nullptr);
+    auto &state = *active->getSceneState();
+    auto &reg = state.getRegistry();
+    const entt::entity ent = state.findEntity(gateId);
+    ASSERT_TRUE(ent != entt::null);
+
+    {
+        auto scope = txn->beginScope(active->getSceneId());
+        auto change =
+            scope->initChange<ECS::Comps::Transform>(gateId, Bess::ChangeType::update);
+        auto &tf = reg.get<ECS::Comps::Transform>(ent);
+        tf.position = {300.f, 400.f, 0.f};
+        change.valPtr = &tf;
+        scope->submitChange(change);
+        scope.commit();
+    }
+
+    EXPECT_TRUE(session->dirty());
+    EXPECT_TRUE(session->view().dirty);
+    EXPECT_TRUE(session->view().undo);
+    EXPECT_FALSE(session->view().redo);
+
+    txn->undo();
+    EXPECT_FALSE(session->dirty());
+    EXPECT_FALSE(session->view().dirty);
+    EXPECT_TRUE(session->view().redo);
+    EXPECT_FLOAT_EQ(reg.get<ECS::Comps::Transform>(ent).position.x, 10.f);
+
+    txn->redo();
+    EXPECT_TRUE(session->dirty());
+    EXPECT_FLOAT_EQ(reg.get<ECS::Comps::Transform>(ent).position.x, 300.f);
+
+    ASSERT_TRUE(session->save());
+    EXPECT_FALSE(session->dirty());
+
+    txn->undo();
+    EXPECT_TRUE(session->dirty());
+}
+
+TEST_F(ProjectSessionTest, ClearHistDropsUndoRedoAndPreservesDirtyState) {
+    TmpDir dir;
+    const auto file = dir.path / "clear_hist.bess";
+    ASSERT_TRUE(session->saveAs(file));
+    EXPECT_FALSE(session->dirty());
+
+    ASSERT_NE(addGateToActiveScene("XOR_1", {0.f, 0.f, 0.f}), UUID::null);
+    EXPECT_TRUE(txn->canUndo());
+    EXPECT_TRUE(session->dirty());
+
+    session->clearHist();
+    EXPECT_FALSE(txn->canUndo());
+    EXPECT_FALSE(txn->canRedo());
+    EXPECT_TRUE(session->dirty());
+}
+
+TEST_F(ProjectSessionTest, NewProjClearsScenesSimulationAndHistory) {
+    TmpDir dir;
+    const auto file = dir.path / "existing.bess";
+
+    const UUID gateId = addGateToActiveScene("NAND_1", {50.f, 60.f, 0.f});
+    ASSERT_NE(gateId, UUID::null);
+    ASSERT_TRUE(session->setName("OldProject"));
+    ASSERT_TRUE(session->saveAs(file));
+    EXPECT_FALSE(session->dirty());
+
+    const auto status = session->newProj("FreshProject");
+    ASSERT_TRUE(status) << status.msg();
+    EXPECT_EQ(session->doc().name(), "FreshProject");
+    EXPECT_FALSE(session->doc().hasPath());
+    EXPECT_TRUE(session->dirty());
+    EXPECT_FALSE(txn->canUndo());
+    EXPECT_FALSE(txn->canRedo());
+    EXPECT_EQ(session->scenesV2().getSceneCount(), 1U);
+
+    const auto active = session->scenesV2().getActiveScene();
+    ASSERT_NE(active, nullptr);
+    EXPECT_TRUE(active->getSceneState()->findEntity(gateId) == entt::null);
+
+    ASSERT_TRUE(session->newProj(""));
+    EXPECT_EQ(session->doc().name(), "Unnamed");
+}
+
+TEST_F(ProjectSessionTest, LoadFailuresKeepCurrentProjectIntact) {
+    TmpDir dir;
+    const auto originalFile = dir.path / "original.bess";
+
+    const UUID gateId = addGateToActiveScene("KEEP_ME", {75.f, 85.f, 0.f});
+    ASSERT_NE(gateId, UUID::null);
+    ASSERT_TRUE(session->setName("OriginalProject"));
+    ASSERT_TRUE(session->saveAs(originalFile));
+
+    auto expectOriginalIntact = [&]() {
+        EXPECT_FALSE(session->faulted());
+        EXPECT_FALSE(session->busy());
+        EXPECT_EQ(session->doc().name(), "OriginalProject");
+        EXPECT_EQ(session->doc().path(), normalizePath(originalFile));
+        const auto active = session->scenesV2().getActiveScene();
+        ASSERT_NE(active, nullptr);
+        EXPECT_TRUE(active->getSceneState()->findEntity(gateId) != entt::null);
+    };
+
+    // Empty path
+    {
+        const auto status = session->load({});
+        EXPECT_FALSE(status);
+        EXPECT_EQ(status.err(), Err::noPath);
+        expectOriginalIntact();
+    }
+
+    // Missing file
+    {
+        const auto status = session->load(dir.path / "does_not_exist.bess");
+        EXPECT_FALSE(status);
+        EXPECT_EQ(status.err(), Err::notFound);
+        expectOriginalIntact();
+    }
+
+    // Directory path
+    {
+        const auto status = session->load(dir.path);
+        EXPECT_FALSE(status);
+        EXPECT_EQ(status.err(), Err::notFile);
+        expectOriginalIntact();
+    }
+
+    // Non-binary / plain JSON file is rejected cleanly
+    {
+        const auto jsonFile = dir.path / "legacy.json";
+        std::ofstream out(jsonFile, std::ios::binary);
+        out << R"({"name":"Legacy","scene_data":{"scenes":[]}})";
+        out.close();
+
+        const auto status = session->load(jsonFile);
+        EXPECT_FALSE(status);
+        EXPECT_EQ(status.err(), Err::parse);
+        expectOriginalIntact();
+    }
+
+    // Corrupted checksum in binary archive
+    {
+        const auto corruptFile = dir.path / "corrupt.bess";
+        std::ifstream in(originalFile, std::ios::binary);
+        std::vector<char> bytes((std::istreambuf_iterator<char>(in)),
+                                std::istreambuf_iterator<char>());
+        ASSERT_GT(bytes.size(), 24U);
+        bytes.back() ^= 0x5A;
+
+        std::ofstream out(corruptFile, std::ios::binary);
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        out.close();
+
+        const auto status = session->load(corruptFile);
+        EXPECT_FALSE(status);
+        EXPECT_EQ(status.err(), Err::parse);
+        expectOriginalIntact();
+    }
+}
+
+TEST_F(ProjectSessionTest, SaveErrorsAndSizeLimitsAreEnforced) {
+    TmpDir dir;
+
+    // Unsaved project cannot save without a path
+    {
+        const auto status = session->save();
+        EXPECT_FALSE(status);
+        EXPECT_EQ(status.err(), Err::noPath);
+    }
+
+    // Empty path rejected
+    {
+        const auto status = session->saveAs({});
+        EXPECT_FALSE(status);
+        EXPECT_EQ(status.err(), Err::noPath);
+    }
+
+    // Missing parent directory fails when mkDirs is false
+    {
+        const auto status =
+            session->saveAs(dir.path / "missing_dir" / "proj.bess");
+        EXPECT_FALSE(status);
+        EXPECT_EQ(status.err(), Err::notFound);
+    }
+
+    // Target path that is a directory fails
+    {
+        const auto status = session->saveAs(dir.path);
+        EXPECT_FALSE(status);
+        EXPECT_EQ(status.err(), Err::notFile);
+    }
+
+    // Save a valid file first so we can test maxBytes on load as well
+    const auto validFile = dir.path / "valid.bess";
+    ASSERT_TRUE(session->saveAs(validFile));
+
+    // Tiny size limit blocks both saveAs and load
+    resetSession(Bess::SessOpts{.doc = {.maxBytes = 8U, .mkDirs = false}});
+    {
+        const auto saveStatus = session->saveAs(dir.path / "too_big.bess");
+        EXPECT_FALSE(saveStatus);
+        EXPECT_EQ(saveStatus.err(), Err::tooLarge);
+
+        const auto loadStatus = session->load(validFile);
+        EXPECT_FALSE(loadStatus);
+        EXPECT_EQ(loadStatus.err(), Err::tooLarge);
+    }
+
+    // mkDirs = true creates nested directories on saveAs
+    resetSession(Bess::SessOpts{.doc = {.mkDirs = true}});
+    {
+        const auto nestedFile = dir.path / "nested" / "sub" / "proj.bess";
+        const auto status = session->saveAs(nestedFile);
+        ASSERT_TRUE(status) << status.msg();
+        EXPECT_TRUE(std::filesystem::exists(nestedFile));
+        EXPECT_FALSE(session->dirty());
+    }
 }

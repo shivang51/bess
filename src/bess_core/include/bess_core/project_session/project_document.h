@@ -11,8 +11,6 @@
 
 namespace Bess {
     class ProjectSession;
-    class ProjectSessionStep;
-    class SceneDriver;
 
     namespace SimEngine {
         class SimulationEngine;
@@ -40,9 +38,8 @@ namespace Bess {
 
     class ProjectDoc {
       public:
-        ProjectDoc(std::shared_ptr<SceneDriver> scenes,
-                   std::shared_ptr<SimEngine::SimulationEngine> sim,
-                   DocOpts opts = {});
+        explicit ProjectDoc(std::shared_ptr<SimEngine::SimulationEngine> sim,
+                            DocOpts opts = {});
         ~ProjectDoc();
 
         ProjectDoc(const ProjectDoc &) = delete;
@@ -55,32 +52,21 @@ namespace Bess {
         [[nodiscard]] const std::filesystem::path &path() const noexcept;
         [[nodiscard]] bool hasPath() const noexcept;
         [[nodiscard]] DocInfo info() const;
-        [[nodiscard]] Json::Value json() const;
 
       private:
         friend class ProjectSession;
-        friend class ProjectSessionStep;
         friend class Core::ProjectArchiveService;
 
         void setName(std::string name);
         void setPath(std::filesystem::path path);
         void clearPath();
 
-        [[nodiscard]] Status read(const std::filesystem::path &path,
-                                  Json::Value &json) const;
-        [[nodiscard]] Status write(const std::filesystem::path &path,
-                                   const Json::Value &json) const;
-        [[nodiscard]] Status check(const Json::Value &json) const;
-
-        // Checks if all involved involved drivers are present
+        // Checks if all involved simulation drivers are registered.
         [[nodiscard]] Status validateDrivers(const Json::Value &json) const;
 
-        // Checks if all involved involved plugins are present
+        // Checks if all involved plugins are available.
         [[nodiscard]] Status validatePlugins(const Json::Value &json) const;
 
-        [[nodiscard]] Status apply(const Json::Value &json);
-
-        std::shared_ptr<SceneDriver> m_scenes;
         std::shared_ptr<SimEngine::SimulationEngine> m_sim;
         DocOpts m_opts;
         DocInfo m_info;

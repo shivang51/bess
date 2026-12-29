@@ -1,7 +1,6 @@
 #pragma once
 
 #include "bess_core/project_session/project_transaction_v2.h"
-#include "bess_core/scene/scene.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/entt_systems.h"
 #include "bess_core/scene_v2/scene_base.h"

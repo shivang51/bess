@@ -1,15 +1,11 @@
 #pragma once
 
-#include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <string>
 #include <utility>
 
 namespace Bess {
     using StateId = std::uint64_t;
-
-    inline constexpr std::size_t NoOp = std::numeric_limits<std::size_t>::max();
 
     enum class Err : std::uint8_t {
         none = 0,
@@ -69,29 +65,5 @@ namespace Bess {
 
         Err m_err = Err::none;
         std::string m_msg;
-    };
-
-    struct TxResult {
-        Status status;
-        StateId before = 0;
-        StateId after = 0;
-        std::size_t op = NoOp;
-
-        [[nodiscard]] explicit operator bool() const noexcept {
-            return status.isOk();
-        }
-
-        [[nodiscard]] bool changed() const noexcept {
-            return status.isOk() && before != after;
-        }
-    };
-
-    template <typename T> struct ValResult {
-        Status status;
-        T val{};
-
-        [[nodiscard]] explicit operator bool() const noexcept {
-            return status.isOk();
-        }
     };
 } // namespace Bess

@@ -2,7 +2,6 @@
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_document.h"
 #include "bess_core/project_session/project_session.h"
-#include "bess_core/project_session/project_transaction.h"
 #include "bess_core/project_session/project_transaction_v2.h"
 #include "bess_core/scene/scene_state/components/styles/comp_style.h"
 #include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
@@ -11,6 +10,7 @@
 #include "common/bess_uuid.h"
 #include "common/logger.h"
 #include "ext/vector_float2.hpp"
+#include "simulation_engine.h"
 
 namespace Bess::Core::ActionSystem::Actions {
     namespace {

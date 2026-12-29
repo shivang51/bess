@@ -1,7 +1,6 @@
 #include "bess_core/scene/scene_state/scene_state.h"
 #include "bess_core/g_app_context.h"
 #include "bess_core/scene/scene_component_types.h"
-#include "bess_core/scene/scene_ser_reg.h"
 #include "bess_core/scene/scene_state/components/scene_component.h"
 #include "common/bess_uuid.h"
 #include "common/logger.h"
@@ -9,73 +8,9 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
-#include <stdexcept>
 #include <vector>
 
 namespace Bess::Canvas {
-    void SceneState::setRuntime(SceneRuntimeCtx runtime) {
-        const bool wasReady = m_runtime.scenes && m_runtime.sim;
-        m_runtime = runtime;
-        if (!wasReady && m_runtime.scenes && m_runtime.sim) {
-            for (const auto &[id, comp] : m_componentsMap) {
-                (void)id;
-                if (comp) {
-                    comp->onRuntimeReady(*this);
-                }
-            }
-        }
-    }
-
-    const SceneRuntimeCtx &SceneState::runtime() const {
-        return m_runtime;
-    }
-
-    SceneRuntimeCtx &SceneState::runtime() {
-        return m_runtime;
-    }
-
-    bool SceneState::trackComp(SceneComponent &comp,
-                               Json::Value before,
-                               std::string key) {
-        const auto after = comp.toEditJson();
-        if (before == after) {
-            return true;
-        }
-        if (comp.sceneState() != this || !m_runtime.compEdit ||
-            !m_runtime.compEdit(
-                m_sceneId, comp.getUuid(), before, after, std::move(key))) {
-            comp.applyJson(before);
-            return false;
-        }
-        return true;
-    }
-
-    bool SceneState::addTx(std::shared_ptr<SceneComponent> comp,
-                           std::vector<std::shared_ptr<SceneComponent>> kids) {
-        return m_runtime.add &&
-               m_runtime.add(m_sceneId, std::move(comp), std::move(kids));
-    }
-
-    bool SceneState::addConnTx(std::shared_ptr<SceneComponent> conn) {
-        return m_runtime.addConn &&
-               m_runtime.addConn(m_sceneId, std::move(conn));
-    }
-
-    bool SceneState::nameTx(UUID comp, std::string name) {
-        return m_runtime.name &&
-               m_runtime.name(m_sceneId, comp, std::move(name));
-    }
-
-    std::vector<UUID> SceneState::connDeps(UUID conn) const {
-        return m_runtime.connDeps ? m_runtime.connDeps(m_sceneId, conn)
-                                  : std::vector<UUID>{};
-    }
-
-    bool SceneState::addBatchTx(std::vector<SceneAddOp> ops, bool hist) {
-        return m_runtime.addBatch &&
-               m_runtime.addBatch(m_sceneId, std::move(ops), hist);
-    }
-
     void SceneState::clear() {
         std::lock_guard lock(m_componentsMutex);
         for (const auto &[id, comp] : m_componentsMap) {
@@ -502,79 +437,3 @@ namespace Bess::Canvas {
     }
 
 } // namespace Bess::Canvas
-
-namespace Bess::JsonConvert {
-    void toJsonValue(const Bess::Canvas::SceneState &state, Json::Value &j) {
-        j["components"] = Json::Value(Json::arrayValue);
-
-        for (const auto &[uuid, component] : state.getAllComponents()) {
-            // UI components are runtime presentation helpers owned by their
-            // scene component. Persisting them creates stale UI trees which
-            // are rebuilt again when the owning component is restored.
-            if (!component ||
-                component->getType() == Bess::Canvas::SceneComponentType::ui) {
-                continue;
-            }
-            component->beforeSerialize(state);
-            j["components"].append(component->toJson());
-        }
-
-        JsonConvert::toJsonValue(state.getSceneId(), j["sceneId"]);
-        JsonConvert::toJsonValue(state.getModuleId(), j["moduleId"]);
-        JsonConvert::toJsonValue(state.getParentSceneId(), j["parentSceneId"]);
-        j["isRootScene"] = state.getIsRootScene();
-    }
-
-    void fromJsonValue(const Json::Value &j, Bess::Canvas::SceneState &state) {
-        fromJsonValue(j, state, {});
-    }
-
-    void fromJsonValue(const Json::Value &j,
-                       Bess::Canvas::SceneState &state,
-                       const Bess::Canvas::SceneLoadCtx &ctx) {
-        state.clear();
-
-        if (!j.isMember("components") || !j["components"].isArray()) {
-            return;
-        }
-
-        JsonConvert::fromJsonValue(j["sceneId"], state.getSceneId());
-        JsonConvert::fromJsonValue(j["moduleId"], state.getModuleId());
-        JsonConvert::fromJsonValue(j["parentSceneId"],
-                                   state.getParentSceneId());
-        state.setIsRootScene(j["isRootScene"].asBool());
-
-        std::vector<std::shared_ptr<Canvas::SceneComponent>>
-            deserializedComponents;
-        deserializedComponents.reserve(j["components"].size());
-
-        for (const auto &compJson : j["components"]) {
-            if (!compJson.isMember("typeName")) {
-                BESS_WARN("Component JSON is missing typeName field. Skipping "
-                          "component.");
-                continue;
-            }
-
-            std::shared_ptr<Canvas::SceneComponent> comp = nullptr;
-
-            const auto typeName = compJson["typeName"].asString();
-
-            comp = Canvas::SceneSerReg::createComponentFromJson(compJson);
-            if (!comp) {
-                BESS_WARN("No deserializer found for {}. Skipping component.",
-                          typeName);
-                continue;
-            }
-
-            comp->onLoaded(ctx);
-
-            state.addComponent(comp, false, false);
-            deserializedComponents.push_back(comp);
-        }
-
-        for (const auto &comp : deserializedComponents) {
-            comp->onAttach(state);
-        }
-    }
-
-} // namespace Bess::JsonConvert

@@ -1,7 +1,6 @@
 #pragma once
 
 #include "bess_core/scene/layers/ui_components_layer.h"
-#include "bess_core/scene/scene.h"
 #include "bess_core/scene/scene_state/scene_state.h"
 #include "bess_core/scene/scene_ui/ui_scene_component.h"
 #include "bess_core/scene_v2/node_ui_registry.h"

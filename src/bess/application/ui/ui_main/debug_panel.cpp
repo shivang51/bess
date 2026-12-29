@@ -486,8 +486,24 @@ namespace Bess::UI {
         }
 
         if (ImGui::BeginTabItem("Project Doc")) {
-            Widgets::SelectableText("Project-Doc",
-                                    session->doc().json().toStyledString());
+            const auto docInfo = session->doc().info();
+            const auto sessView = session->view();
+            const std::string pathStr =
+                docInfo.hasPath() ? docInfo.path.string() : "(unsaved)";
+            ImGui::Text("Name: %s", docInfo.name.c_str());
+            ImGui::Text("Path: %s", pathStr.c_str());
+            ImGui::Text("Schema: %u | Bytes: %llu | Scenes V2: %zu",
+                        docInfo.schema,
+                        static_cast<unsigned long long>(docInfo.bytes),
+                        session->scenesV2().getSceneCount());
+            ImGui::Text("Dirty: %s | Undo: %s | Redo: %s | Faulted: %s",
+                        sessView.dirty ? "yes" : "no",
+                        sessView.undo ? "yes" : "no",
+                        sessView.redo ? "yes" : "no",
+                        sessView.faulted ? "yes" : "no");
+            ImGui::Separator();
+            Widgets::SelectableText("Sim-Engine-Json",
+                                    session->sim().toJson().toStyledString());
             ImGui::EndTabItem();
         }
 

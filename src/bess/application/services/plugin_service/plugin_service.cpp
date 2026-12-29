@@ -6,7 +6,7 @@
 namespace Bess::Svc {
     void PluginService::onInit() {
         m_initialized = true;
-        BESS_DEBUG("Plugin Service Intialized");
+        BESS_DEBUG("Plugin Service Initialized");
     }
 
     void PluginService::onPreInit() {
@@ -22,81 +22,16 @@ namespace Bess::Svc {
         if (!m_initialized) {
             return;
         }
-        auto &pluginMangaer = Plugins::PluginManager::getInstance();
-        pluginMangaer.destroy();
+        auto &pluginManager = Plugins::PluginManager::getInstance();
+        pluginManager.destroy();
         m_initialized = false;
         BESS_DEBUG("Plugin Service Destroyed");
-    }
-
-    std::shared_ptr<Canvas::SimulationSceneComponent>
-    PluginService::getSimSceneComp(
-        const std::shared_ptr<SimEngine::Drivers::CompDef> &def) const {
-        const auto &pluginMangaer = Plugins::PluginManager::getInstance();
-
-        for (const auto &plugin : pluginMangaer.getLoadedPlugins()) {
-            auto comp = plugin.second->getSimSceneComponent(def);
-            if (comp) {
-                return comp;
-            }
-        }
-
-        return nullptr;
     }
 
     const std::unordered_map<std::string,
                              std::shared_ptr<Plugins::PluginHandle>> &
     PluginService::getPlugins() {
-        const auto &pluginMangaer = Plugins::PluginManager::getInstance();
-        return pluginMangaer.getLoadedPluginsRef();
-    }
-
-    bool PluginService::hasSimSceneComp(const std::string &defName) const {
-        const auto &pluginMangaer = Plugins::PluginManager::getInstance();
-
-        for (const auto &plugin : pluginMangaer.getLoadedPlugins()) {
-            if (plugin.second->hasSimSceneComponent(defName)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    bool PluginService::hasSceneComp(const std::string &typeName) const {
-        const auto &pluginMangaer = Plugins::PluginManager::getInstance();
-
-        for (const auto &plugin : pluginMangaer.getLoadedPlugins()) {
-            if (plugin.second->hasSceneComp(typeName)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    bool PluginService::canDerserialize(const std::string &typeName) const {
-        const auto &pluginMangaer = Plugins::PluginManager::getInstance();
-
-        for (const auto &plugin : pluginMangaer.getLoadedPlugins()) {
-            if (plugin.second->canDerserialize(typeName)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    std::shared_ptr<Canvas::SceneComponent>
-    PluginService::derserialize(const std::string &typeName,
-                                const Json::Value &json) const {
-        const auto &pluginMangaer = Plugins::PluginManager::getInstance();
-
-        for (const auto &plugin : pluginMangaer.getLoadedPlugins()) {
-            if (plugin.second->canDerserialize(typeName)) {
-                return plugin.second->derserialize(typeName, json);
-            }
-        }
-
-        return nullptr;
+        const auto &pluginManager = Plugins::PluginManager::getInstance();
+        return pluginManager.getLoadedPluginsRef();
     }
 } // namespace Bess::Svc

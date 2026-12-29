@@ -1,6 +1,5 @@
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
-#include "bess_core/scene_driver.h"
 #include "bess_core/scene_v2/connection_ops.h"
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/slot_ops.h"
@@ -530,15 +529,12 @@ void bind_cmds(py::module &m) {
             if (session) {
                 session->scenesV2().setIsPaused(true);
             }
-            auto &driver = Bess::UI::Proj::scenes();
-            driver.setIsPaused(true);
             {
                 py::gil_scoped_acquire lock{};
                 status->error = execScriptFn(script).error;
                 status->log = scriptLogger->popLogs();
             }
             status->isRunning.store(false);
-            driver.setIsPaused(false);
             if (session) {
                 session->scenesV2().setIsPaused(false);
             }

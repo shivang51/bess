@@ -59,18 +59,6 @@ namespace Bess::Canvas {
         return getAbsolutePosition(state, isSchematicMode);
     }
 
-    void SceneComponent::beforeSerialize(const SceneState &state) {
-        (void)state;
-    }
-
-    void SceneComponent::onLoaded(const SceneLoadCtx &ctx) {
-        (void)ctx;
-    }
-
-    void SceneComponent::onRuntimeReady(SceneState &state) {
-        (void)state;
-    }
-
     void SceneComponent::setIsDraggable(bool draggable) {
         m_isDraggable = draggable;
     }

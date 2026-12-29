@@ -20,10 +20,6 @@ namespace Bess {
 
     namespace Canvas {
         class SceneState;
-
-        namespace SceneWidgets {
-            struct SceneWidgetsState;
-        } // namespace SceneWidgets
     } // namespace Canvas
 
     struct BESS_API SimDrawCache {
@@ -90,7 +86,6 @@ namespace Bess {
             Core::Renderer::RenderTransformMode::Camera;
         size_t viewportId = 0;
         bool isSchematicMode = false;
-        Canvas::SceneWidgets::SceneWidgetsState *sceneWidgetsState = nullptr;
         SimDrawCache *simDrawCache = nullptr;
         std::shared_ptr<Core::Viewport::ViewportContext> viewportCtx = nullptr;
     };

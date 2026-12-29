@@ -1,28 +1,24 @@
 #pragma once
 
-#include "common/bess_api.h"
-
-#include "bess_core/scene/scene_events.h"
-#include "bess_core/scene_driver.h"
-#include "common/events.h"
-#include "events/sim_engine_events.h"
-#include "pages/main_page/services/hierarchical_scene_layout.h"
 #include "bess_core/project_session/status.h"
-#include <vector>
+#include "common/bess_api.h"
+#include "common/events.h"
 
-namespace Bess {
-    namespace Canvas {
-        class Scene;
-    }
-    namespace SimEngine {
-        class SimulationEngine;
-    }
-} // namespace Bess
+#include <cstddef>
+#include <memory>
+#include <string>
+#include <vector>
 
 namespace Bess::Pages {
     struct BESS_API PageActionFlags {
         bool openProject = false;
         bool saveProject = false;
+    };
+
+    struct BESS_API HierarchicalSceneLayoutResult {
+        size_t laidOutNodes = 0;
+        size_t uniqueEdges = 0;
+        bool applied = false;
     };
 
     struct BESS_API VerilogImportStatus {
@@ -58,25 +54,11 @@ namespace Bess::Pages {
 
         PageActionFlags actionFlags = {};
 
-        bool m_simulationPaused = false;
-        void updateNets(const std::shared_ptr<Canvas::Scene> &scene);
-
-        // contains the state of keyboard keys pressed
-
       private:
         [[nodiscard]] Status resetProj();
         void onWindowDropped(const Events::WindowDropEvent &event);
-        void onEntityMoved(const Canvas::Events::EntityMovedEvent &e);
-
-        void onCompDefOutputsResized(
-            const SimEngine::Events::CompDefOutputsResizedEvent &e);
-        void onCompDefInputsResized(
-            const SimEngine::Events::CompDefInputsResizedEvent &e);
 
       private:
-        std::unordered_map<int, bool> m_releasedKeysFrame;
-        std::unordered_map<int, bool> m_pressedKeysFrame;
-        std::unordered_map<int, bool> m_downKeys;
         struct VerilogImportSession;
         std::unique_ptr<VerilogImportSession> m_verilogImportSession;
     };

@@ -69,14 +69,15 @@ namespace {
     }
 
     bool isLivePatchablePluginClass(const py::object &klass) {
-        py::object issubclass =
-            py::module_::import("builtins").attr("issubclass");
-        py::object simSceneComponentClass =
-            py::module_::import("bessplug.api.scene")
-                .attr("SimulationSceneComponent");
-
         try {
-            return issubclass(klass, simSceneComponentClass).cast<bool>();
+            py::object issubclass =
+                py::module_::import("builtins").attr("issubclass");
+            py::module_ sceneMod = py::module_::import("bessplug.api.scene");
+            if (!py::hasattr(sceneMod, "SceneComponent")) {
+                return false;
+            }
+            return issubclass(klass, sceneMod.attr("SceneComponent"))
+                .cast<bool>();
         } catch (const py::error_already_set &) {
             return false;
         }

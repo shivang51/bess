@@ -10,6 +10,7 @@
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/helpers.h"
 #include "common/logger.h"
+#include "simulation_engine.h"
 #include "stb_image.h"
 #include "ui/icons/CodIcons_Remapped.h"
 #include "ui/ui_main/dialogs.h"
