@@ -1,5 +1,6 @@
 #include "bess_core/scene/component_extension_registry.h"
 #include "bess_core/scene/node_ui_registry.h"
+#include "bess_core/scene/scene_clipboard.h"
 #include "bess_core/scene/schematic_symbol_registry.h"
 #include "common/logger.h"
 
@@ -35,6 +36,9 @@ namespace Bess::Core::Canvas {
     }
 
     void clearPluginSceneRegistries(const std::string &ownerPlugin) {
+        if (SceneClipboard::isAlive()) {
+            SceneClipboard::instance().clear();
+        }
         if (ownerPlugin.empty()) {
             if (NodeUIRegistry::isAlive()) {
                 NodeUIRegistry::instance().clearPluginProviders();

@@ -19,7 +19,7 @@ namespace Bess::Plugins {
     class BESS_API PluginManager {
       public:
         static PluginManager &getInstance();
-        static bool isIntialized;
+        static bool isInitialized;
 
         PluginManager(const PluginManager &) = delete;
         PluginManager &operator=(const PluginManager &) = delete;
@@ -38,6 +38,7 @@ namespace Bess::Plugins {
 #endif
         bool unloadPlugin(const std::string &pluginName);
         void unloadAllPlugins();
+        void stopWatchers();
         bool
         loadPluginsFromDirectory(const std::string &pluginsDir = "plugins");
 
@@ -58,13 +59,20 @@ namespace Bess::Plugins {
 
         using PluginUnloadHook =
             std::function<void(const std::string &pluginName)>;
+        using PluginReloadHook =
+            std::function<void(const std::string &pluginName,
+                               const std::shared_ptr<PluginHandle> &plugin)>;
         void addUnloadHook(const std::string &hookId, PluginUnloadHook hook);
         void removeUnloadHook(const std::string &hookId);
+        void addReloadHook(const std::string &hookId, PluginReloadHook hook);
+        void removeReloadHook(const std::string &hookId);
 
       private:
         PluginManager() = default;
 
         void notifyUnloadHooks(const std::string &pluginName);
+        void notifyReloadHooks(const std::string &pluginName,
+                               const std::shared_ptr<PluginHandle> &plugin);
 
         bool loadPluginHandle(const std::filesystem::path &pluginPath,
                               bool reload,
@@ -74,6 +82,7 @@ namespace Bess::Plugins {
         std::unordered_map<std::string, std::shared_ptr<PluginHandle>>
             m_plugins;
         std::unordered_map<std::string, PluginUnloadHook> m_unloadHooks;
+        std::unordered_map<std::string, PluginReloadHook> m_reloadHooks;
 
 #ifdef DEBUG
         std::vector<std::unique_ptr<Bess::Common::FileWatcher>>

@@ -21,7 +21,11 @@ namespace Bess::Core::Canvas {
     // recursive inner-scene snapshots for Module entities.
     class BESS_API SceneClipboard {
       public:
+        SceneClipboard() = default;
+        ~SceneClipboard();
+
         static SceneClipboard &instance();
+        static bool isAlive() noexcept;
 
         void clear();
         [[nodiscard]] bool empty() const noexcept;
@@ -91,9 +95,12 @@ namespace Bess::Core::Canvas {
             bool operator==(const CopiedSimEdge &other) const = default;
         };
 
+        explicit SceneClipboard(bool isSingleton);
+
         std::vector<CopiedEntity> m_entities;
         std::vector<CopiedSimEdge> m_simEdges;
         glm::vec2 m_anchorCenter{0.f, 0.f};
         uint32_t m_pasteCount = 0;
+        bool m_isSingleton = false;
     };
 } // namespace Bess::Core::Canvas

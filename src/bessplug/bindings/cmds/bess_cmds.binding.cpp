@@ -1,23 +1,31 @@
+#include "../safe_py_callable.h"
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
 #include "bess_core/scene/connection_ops.h"
 #include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/layout_ops.h"
 #include "bess_core/scene/slot_ops.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
+#include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/bess_uuid.h"
 #include "common/logger.h"
 #include "common/types.h"
 #include "component_catalog.h"
 #include "dig_sim_driver.h"
+#include "plugin_manager.h"
 #include "simulation_engine.h"
-#include "ui/project_api.h"
-#include "ui/ui_main/component_explorer.h"
+#include <atomic>
+#include <exception>
+#include <format>
+#include <mutex>
 #include <pybind11/eval.h>
 #include <pybind11/functional.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <thread>
 #include <type_traits>
+#include <utility>
 
 namespace py = pybind11;
 
@@ -28,8 +36,33 @@ struct CmdResult {
 
 struct AsyncScriptStatus {
     std::atomic<bool> isRunning{false};
-    std::string error;
-    std::string log;
+
+    void reset() {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_error.clear();
+        m_log.clear();
+    }
+
+    void setOutput(std::string err, std::string logOut) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_error = std::move(err);
+        m_log = std::move(logOut);
+    }
+
+    std::string getError() const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_error;
+    }
+
+    std::string getLog() const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_log;
+    }
+
+  private:
+    mutable std::mutex m_mutex;
+    std::string m_error;
+    std::string m_log;
 };
 
 class ScriptLogger {
@@ -44,20 +77,51 @@ class ScriptLogger {
 
     std::string popLogs() {
         std::lock_guard<std::mutex> lock(m_mutex);
-        std::string out = m_output;
+        std::string out = std::move(m_output);
         m_output.clear();
         return out;
     }
 
-    const std::string &getLogs() {
+    std::string getLogs() const {
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_output;
     }
 
   private:
     std::string m_output;
-    std::mutex m_mutex;
+    mutable std::mutex m_mutex;
 };
+
+namespace {
+    std::mutex g_asyncScriptThreadMutex;
+    std::thread g_asyncScriptThread;
+
+    void joinAsyncScriptThread() {
+        std::thread threadToJoin;
+        {
+            std::lock_guard<std::mutex> lock(g_asyncScriptThreadMutex);
+            threadToJoin = std::move(g_asyncScriptThread);
+        }
+        if (!threadToJoin.joinable()) {
+            return;
+        }
+        if (Bess::PyBindings::isPythonRuntimeAlive() && PyGILState_Check()) {
+            py::gil_scoped_release release;
+            threadToJoin.join();
+        } else {
+            threadToJoin.join();
+        }
+    }
+
+    Bess::SimEngine::SimulationEngine *resolveSimEngine() {
+        auto &appCtx = Bess::GAppContext::getInstance();
+        if (!appCtx.hasSubSystem<Bess::ProjectSession>()) {
+            return nullptr;
+        }
+        auto session = appCtx.getSubSystem<Bess::ProjectSession>();
+        return session ? &session->sim() : nullptr;
+    }
+} // namespace
 
 const auto scriptLogger = std::make_shared<ScriptLogger>();
 const auto status = std::make_shared<AsyncScriptStatus>();
@@ -81,6 +145,15 @@ template <typename... Args> auto collectArgs(Args... args) {
 }
 
 void bind_cmds(py::module &m) {
+    if (Bess::Plugins::PluginManager::isInitialized) {
+        Bess::Plugins::PluginManager::getInstance().addUnloadHook(
+            "bess_cmds_async_script", [](const std::string &pluginName) {
+                if (pluginName.empty()) {
+                    joinAsyncScriptThread();
+                }
+            });
+    }
+
     bind_cmd_results(m);
     bind_async_script_status(m);
     bind_script_logger(m);
@@ -112,10 +185,35 @@ void bind_cmds(py::module &m) {
             return {py::none(), "Component definition not found"};
         }
 
-        auto compId = Bess::UI::ComponentExplorer::createComponent(def);
+        auto &appCtx = Bess::GAppContext::getInstance();
+        if (!appCtx.hasSubSystem<Bess::ProjectSession>() ||
+            !appCtx.hasSubSystem<Bess::Core::ActionSystem::ActionSubSystem>()) {
+            return {py::none(), "Project session or action system unavailable"};
+        }
 
-        if (compId == Bess::UUID::null) {
-            return {py::none(), "Failed to add component"};
+        auto session = appCtx.getSubSystem<Bess::ProjectSession>();
+        auto actionSys =
+            appCtx.getSubSystem<Bess::Core::ActionSystem::ActionSubSystem>();
+        const auto activeScene = session->scenes().getActiveScene();
+        if (!activeScene || !activeScene->getSceneState()) {
+            return {py::none(), "No active scene"};
+        }
+
+        const auto res = actionSys->executeAction(
+            Bess::Core::ActionSystem::Actions::AddCompAction::Name,
+            Bess::Core::ActionSystem::ActionExecCtx::forScene(
+                session,
+                activeScene->getSceneState().get(),
+                activeScene->getSceneId()),
+            Bess::Core::ActionSystem::Actions::AddCompAction::UserData{
+                .pos = glm::vec3(0.f, 0.f, 0.f),
+                .compDef = def,
+            });
+        const auto compId = res.valueOr(Bess::UUID::null);
+        if (!res.ok || compId == Bess::UUID::null) {
+            return {py::none(),
+                    res.message.empty() ? "Failed to add component"
+                                        : res.message};
         }
 
         return {py::cast(compId), ""};
@@ -243,8 +341,11 @@ void bind_cmds(py::module &m) {
             }
         }
 
-        auto &simEngine = Bess::UI::Proj::sim();
-        simEngine.setOutputPortState(comp->getUuid(), slotIdx, state);
+        auto *simEngine = resolveSimEngine();
+        if (!simEngine) {
+            return {py::none(), "Project session unavailable"};
+        }
+        simEngine->setOutputPortState(comp->getUuid(), slotIdx, state);
         return {py::cast(true), ""};
     };
 
@@ -286,8 +387,11 @@ void bind_cmds(py::module &m) {
             return actionRes;
         }
 
-        auto &simEngine = Bess::UI::Proj::sim();
-        simEngine.setOutputPortState(comp->getUuid(), slotIdx, state);
+        auto *simEngine = resolveSimEngine();
+        if (!simEngine) {
+            return {py::none(), "Project session unavailable"};
+        }
+        simEngine->setOutputPortState(comp->getUuid(), slotIdx, state);
         return {py::cast(true), ""};
     };
 
@@ -414,19 +518,42 @@ void bind_cmds(py::module &m) {
 
     // organize components
     auto orgCompsFn = []() -> CmdResult {
-        const auto result = Bess::UI::Proj::layout();
+        auto &appCtx = Bess::GAppContext::getInstance();
+        if (!appCtx.hasSubSystem<Bess::ProjectSession>() ||
+            !appCtx.hasSubSystem<Bess::Core::ActionSystem::ActionSubSystem>()) {
+            return {py::none(), "Project session or action system unavailable"};
+        }
+        auto session = appCtx.getSubSystem<Bess::ProjectSession>();
+        auto actionSys =
+            appCtx.getSubSystem<Bess::Core::ActionSystem::ActionSubSystem>();
+        const auto activeScene = session->scenes().getActiveScene();
+        if (!activeScene || !activeScene->getSceneState()) {
+            return {py::cast("Hierarchical layout skipped: no active scene"),
+                    ""};
+        }
+
+        const auto actionRes = actionSys->executeAction(
+            "scene.auto_layout",
+            Bess::Core::ActionSystem::ActionExecCtx::forScene(
+                session,
+                activeScene->getSceneState().get(),
+                activeScene->getSceneId()));
+        if (!actionRes.ok) {
+            return {py::cast("Hierarchical layout skipped"), ""};
+        }
+        const auto result = actionRes.valueOr(
+            Bess::Core::Canvas::Layout::HierarchicalLayoutResult{});
         if (!result.applied) {
-            if (result.count == 0) {
+            if (result.laidOutNodes == 0) {
                 return {py::cast(
                             "Hierarchical layout skipped: no scene components"),
                         ""};
-            } else {
-                return {py::cast("Hierarchical layout skipped"), ""};
             }
+            return {py::cast("Hierarchical layout skipped"), ""};
         }
         return {
             py::cast(std::format("Applied hierarchical layout to {} components",
-                                 result.count)),
+                                 result.laidOutNodes)),
             ""};
     };
 
@@ -464,9 +591,14 @@ void bind_cmds(py::module &m) {
     addCmd(
         "clear",
         []() -> CmdResult {
-            const auto status = Bess::UI::Proj::newProj();
-            if (!status) {
-                return {py::none(), status.msg};
+            auto &appCtx = Bess::GAppContext::getInstance();
+            if (!appCtx.hasSubSystem<Bess::ProjectSession>()) {
+                return {py::none(), "Project session unavailable"};
+            }
+            auto session = appCtx.getSubSystem<Bess::ProjectSession>();
+            const auto st = session->newProj();
+            if (!st) {
+                return {py::none(), st.msg()};
             }
             return CmdResult{py::cast(true), ""};
         },
@@ -481,8 +613,21 @@ void bind_cmds(py::module &m) {
         py::gil_scoped_acquire lock{};
 
         auto sys = py::module_::import("sys");
-        py::object old_stdout = sys.attr("stdout");
-        py::object old_stderr = sys.attr("stderr");
+        struct StdStreamRestoreGuard {
+            py::module_ &sysMod;
+            py::object oldStdout;
+            py::object oldStderr;
+            ~StdStreamRestoreGuard() {
+                if (!Bess::PyBindings::isPythonRuntimeAlive()) {
+                    return;
+                }
+                try {
+                    sysMod.attr("stdout") = oldStdout;
+                    sysMod.attr("stderr") = oldStderr;
+                } catch (...) {
+                }
+            }
+        } streamGuard{sys, sys.attr("stdout"), sys.attr("stderr")};
 
         try {
             scriptLogger->popLogs();
@@ -491,16 +636,14 @@ void bind_cmds(py::module &m) {
             sys.attr("stderr") = scriptLogger;
 
             py::exec(script);
-
-            sys.attr("stdout") = old_stdout;
-            sys.attr("stderr") = old_stderr;
-
             return {py::cast(true), ""};
-        } catch (py::error_already_set &e) {
+        } catch (const py::error_already_set &e) {
             BESS_ERROR("Error executing Python script: {}", e.what());
             scriptLogger->write(std::string(e.what()) + "\n");
-            sys.attr("stdout") = old_stdout;
-            sys.attr("stderr") = old_stderr;
+            return {py::none(), e.what()};
+        } catch (const std::exception &e) {
+            BESS_ERROR("Error executing Python script: {}", e.what());
+            scriptLogger->write(std::string(e.what()) + "\n");
             return {py::none(), e.what()};
         }
     };
@@ -512,16 +655,19 @@ void bind_cmds(py::module &m) {
 
     auto execAsyncScriptFn =
         [execScriptFn](const std::string &script) -> CmdResult {
-        if (status->isRunning.load()) {
+        bool expected = false;
+        if (!status->isRunning.compare_exchange_strong(expected, true)) {
             BESS_WARN("Attempted to execute a new script while another script "
                       "is still running.");
             return {py::none(), "Another script is already running"};
         }
 
-        status->isRunning.store(true);
-        status->error = "";
+        // Join any completed previous thread before launching a new one.
+        joinAsyncScriptThread();
+        status->reset();
 
-        std::thread([execScriptFn, script]() {
+        std::lock_guard<std::mutex> lock(g_asyncScriptThreadMutex);
+        g_asyncScriptThread = std::thread([execScriptFn, script]() {
             auto &appCtx = Bess::GAppContext::getInstance();
             auto session = appCtx.hasSubSystem<Bess::ProjectSession>()
                                ? appCtx.getSubSystem<Bess::ProjectSession>()
@@ -529,16 +675,17 @@ void bind_cmds(py::module &m) {
             if (session) {
                 session->scenes().setIsPaused(true);
             }
-            {
-                py::gil_scoped_acquire lock{};
-                status->error = execScriptFn(script).error;
-                status->log = scriptLogger->popLogs();
+            if (Bess::PyBindings::isPythonRuntimeAlive()) {
+                py::gil_scoped_acquire gil{};
+                std::string err = execScriptFn(script).error;
+                std::string logs = scriptLogger->popLogs();
+                status->setOutput(std::move(err), std::move(logs));
             }
-            status->isRunning.store(false);
             if (session) {
                 session->scenes().setIsPaused(false);
             }
-        }).detach();
+            status->isRunning.store(false);
+        });
 
         return {py::cast(true), ""};
     };
@@ -573,7 +720,6 @@ void bind_cmds(py::module &m) {
                             argsStr += ", ";
                         }
                     }
-                    argsStr += ")";
                     cmd._argsCache = argsStr;
                 }
 
@@ -614,19 +760,23 @@ void bind_async_script_status(py::module &m) {
         .def_property_readonly(
             "log",
             [](const AsyncScriptStatus &self) -> std::string {
-                return self.log;
+                return self.getLog();
             })
         .def_property_readonly(
-            "error", [](const AsyncScriptStatus &self) { return self.log; })
+            "error",
+            [](const AsyncScriptStatus &self) -> std::string {
+                return self.getError();
+            })
         .def("__repr__", [](const AsyncScriptStatus &self) -> std::string {
             if (self.isRunning.load()) {
                 return "<AsyncScriptStatus: running>";
-            } else if (!self.error.empty()) {
-                return "<AsyncScriptStatus: error - " + self.error + ">";
-            } else {
-                return "<AsyncScriptStatus: completed successfully - " +
-                       self.log + ">";
             }
+            const std::string err = self.getError();
+            if (!err.empty()) {
+                return "<AsyncScriptStatus: error - " + err + ">";
+            }
+            return "<AsyncScriptStatus: completed successfully - " +
+                   self.getLog() + ">";
         });
 }
 
@@ -720,10 +870,13 @@ bool tryDispatchSetInputState(const Bess::UUID &entityId,
 
 std::shared_ptr<Bess::SimEngine::Drivers::Digital::DigSimComp>
 findUniqueDigCompByName(const std::string &compName) {
-    auto &simEngine = Bess::UI::Proj::sim();
+    auto *simEngine = resolveSimEngine();
+    if (!simEngine) {
+        return nullptr;
+    }
 
     std::shared_ptr<Bess::SimEngine::Drivers::Digital::DigSimComp> found;
-    for (const auto &driver : simEngine.getDrivers()) {
+    for (const auto &driver : simEngine->getDrivers()) {
         for (const auto &[uuid, comp] : driver->getComponentsMap()) {
             if (comp && comp->getName() == compName) {
                 if (found) {
@@ -779,7 +932,7 @@ findDigCompBySceneId(uint64_t compId) {
         return nullptr;
     }
 
-    auto &simEngine = Bess::UI::Proj::sim();
+    auto &simEngine = session->sim();
     const auto &comp =
         simEngine.getComponent<Bess::SimEngine::Drivers::Digital::DigSimComp>(
             handle->simId);

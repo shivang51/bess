@@ -34,7 +34,23 @@ namespace Bess::Plugins {
             return;
         }
 
-        if (!Py_IsInitialized()) {
+        const bool pythonAlive = []() noexcept {
+            if (!Py_IsInitialized()) {
+                return false;
+            }
+#if PY_VERSION_HEX >= 0x030D0000
+            if (Py_IsFinalizing()) {
+                return false;
+            }
+#elif PY_VERSION_HEX >= 0x03070000
+            if (_Py_IsFinalizing()) {
+                return false;
+            }
+#endif
+            return true;
+        }();
+
+        if (!pythonAlive) {
             m_pluginObj.release();
             return;
         }

@@ -28,6 +28,7 @@ namespace Bess::Core::Canvas {
         void update(TimeMs ts) override;
         void draw(View2D &view) override;
         void clear() override;
+        void invalidateExtensionCaches() override;
 
         void updateDrawOrder(bool allowSelectionBoost = true);
         float getEntityDrawZ(entt::entity entity) const;

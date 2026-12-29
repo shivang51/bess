@@ -8,7 +8,6 @@ set(Header_Files
 	"pages/main_page/main_page.h"
 	"pages/main_page/main_page_state.h"
 	"pages/main_page/verilog_scene_import.h"
-	"pages/start_page/start_page.h"
 	
 	"crash_detail_helper.h"
 	"application.h"

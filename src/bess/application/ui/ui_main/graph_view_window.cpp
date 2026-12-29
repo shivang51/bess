@@ -2,8 +2,8 @@
 
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
-#include "bess_core/scene/connection_ops.h"
 #include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/entt_systems.h"
 #include "bess_core/scene/scene_driver.h"
 #include "bess_core/scene/slot_ops.h"
 #include "common/bess_uuid.h"
@@ -110,69 +110,6 @@ namespace Bess::UI {
             return probes;
         }
 
-        bool sameSampleState(const SimEngine::PortState &a,
-                             const SimEngine::PortState &b) {
-            if (a.signalKind != b.signalKind || a.connState != b.connState ||
-                a.state != b.state) {
-                return false;
-            }
-            if (a.signalKind == SimEngine::SignalKind::scalar) {
-                return a.scalarValue == b.scalarValue ||
-                       (std::isnan(a.scalarValue) && std::isnan(b.scalarValue));
-            }
-            return a.getLogicState() == b.getLogicState();
-        }
-
-        // Keeps plotted probes in non-active scenes (e.g. root probes watched
-        // while editing inside a module) updated from SimulationEngine.
-        void sampleBackgroundProbeIfNeeded(ProjectSession &session,
-                                           Core::Canvas::ISceneBase &scene,
-                                           entt::entity probeEnt) {
-            if (!scene.getSceneState()) {
-                return;
-            }
-            auto &state = *scene.getSceneState();
-            auto &reg = state.getRegistry();
-            if (!reg.valid(probeEnt)) {
-                return;
-            }
-            const auto *probe = reg.try_get<ECS::Comps::PortProbe>(probeEnt);
-            if (!probe || probe->probedPortId == UUID::null) {
-                return;
-            }
-            const entt::entity portEnt = state.findEntity(probe->probedPortId);
-            if (portEnt == entt::null || !reg.valid(portEnt)) {
-                return;
-            }
-            const auto *port = reg.try_get<ECS::Comps::Port>(portEnt);
-            if (!port || port->simId == UUID::null || port->idx < 0) {
-                return;
-            }
-
-            const auto freshState = session.sim().getPortState(
-                Core::Canvas::Connections::makePortRef(*port));
-            auto &portCache =
-                reg.get_or_emplace<ECS::Comps::PortStateCache>(portEnt);
-            portCache.state = freshState;
-            auto &hist =
-                reg.get_or_emplace<ECS::Comps::PortProbeHistory>(probeEnt);
-            if (!hist.samples.empty() &&
-                freshState.lastChangeTime < hist.samples.back().time) {
-                hist.samples.clear();
-            }
-            if (hist.samples.empty() ||
-                !sameSampleState(hist.samples.back().state, freshState)) {
-                hist.samples.push_back(ECS::Comps::PortProbeSample{
-                    .time = freshState.lastChangeTime,
-                    .state = freshState,
-                });
-                if (hist.samples.size() >
-                    ECS::Comps::PortProbeHistory::kMaxSamples) {
-                    hist.samples.erase(hist.samples.begin());
-                }
-            }
-        }
-
         LabeledSignal fetchSignal(ProjectSession &session,
                                   const DiscoveredProbe &entry) {
             auto scene = session.scenes().getSceneWithId(entry.sceneId);
@@ -183,7 +120,7 @@ namespace Bess::UI {
                 };
             }
             auto &state = *scene->getSceneState();
-            auto &reg = state.getRegistry();
+            const auto &reg = state.getRegistry();
             const entt::entity probeEnt = state.findEntity(entry.probeId);
             if (probeEnt == entt::null || !reg.valid(probeEnt)) {
                 return LabeledSignal{
@@ -193,7 +130,8 @@ namespace Bess::UI {
             }
 
             if (!entry.inActiveScene) {
-                sampleBackgroundProbeIfNeeded(session, *scene, probeEnt);
+                ECS::Systems::SimSyncSystem::sampleProbeFromSim(
+                    state, probeEnt, session.sim());
             }
 
             LabeledSignal signal;
@@ -313,15 +251,8 @@ namespace Bess::UI {
                 const auto &entry = probes[it->second];
                 if (auto scn = driver.getSceneWithId(entry.sceneId);
                     scn && scn->getSceneState()) {
-                    auto &st = *scn->getSceneState();
-                    auto &reg = st.getRegistry();
-                    const entt::entity pEnt = st.findEntity(probeId);
-                    if (pEnt != entt::null && reg.valid(pEnt)) {
-                        if (auto *hist =
-                                reg.try_get<ECS::Comps::PortProbeHistory>(pEnt)) {
-                            hist->samples.clear();
-                        }
-                    }
+                    ECS::Systems::SimSyncSystem::clearProbeHistory(
+                        *scn->getSceneState(), probeId);
                 }
             }
         }

@@ -10,6 +10,22 @@
 namespace Bess::PyBindings {
     namespace py = pybind11;
 
+    inline bool isPythonRuntimeAlive() noexcept {
+        if (!Py_IsInitialized()) {
+            return false;
+        }
+#if PY_VERSION_HEX >= 0x030D0000
+        if (Py_IsFinalizing()) {
+            return false;
+        }
+#elif PY_VERSION_HEX >= 0x03070000
+        if (_Py_IsFinalizing()) {
+            return false;
+        }
+#endif
+        return true;
+    }
+
     // Safely owns a Python callable across C++ callbacks so destruction always
     // acquires the GIL and never touches CPython after interpreter shutdown.
     struct SafePyCallable {
@@ -24,7 +40,7 @@ namespace Bess::PyBindings {
                         if (!ptr) {
                             return;
                         }
-                        if (Py_IsInitialized()) {
+                        if (isPythonRuntimeAlive()) {
                             py::gil_scoped_acquire gil;
                             delete ptr;
                         } else {
@@ -44,7 +60,7 @@ namespace Bess::PyBindings {
     void invokeSafeVoid(const SafePyCallable &cb,
                         const char *context,
                         Args &&...args) {
-        if (!cb || !Py_IsInitialized()) {
+        if (!cb || !isPythonRuntimeAlive()) {
             return;
         }
         py::gil_scoped_acquire gil;

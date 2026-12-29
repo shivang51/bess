@@ -9314,3 +9314,312 @@ TEST_F(SceneSimSyncTest, ConnectionPreviewDoesNotAutoAlignOrLoopOnStartSlot) {
     EXPECT_FLOAT_EQ(pts.back().x, routeIn.endPos.x);
     EXPECT_FLOAT_EQ(pts.back().y, routeIn.endPos.y);
 }
+
+TEST_F(SceneSimSyncTest, SceneClipboardClearedOnSessionDestroyAndPluginUnload) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    using Bess::Core::Canvas::SceneClipboard;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+
+    auto sentinel = std::make_shared<int>(42);
+    std::weak_ptr<int> weakSentinel = sentinel;
+
+    auto def = std::make_shared<DigCompDef>();
+    def->setName("ShutdownSentinelGate");
+    def->setInputSlotsInfo({SlotsGroupType::input, false, 1, {}, {}});
+    def->setOutputSlotsInfo({SlotsGroupType::output, false, 1, {}, {}});
+    def->setSimFn([sentinel](const std::shared_ptr<DigCompSimData> &data) {
+        (void)sentinel;
+        return data;
+    });
+    sentinel.reset();
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(
+        session, &state, scene->getSceneId());
+
+    const UUID entId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = {10.f, 20.f, 0.f},
+                               .compDef = def,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(entId, UUID::null);
+    def.reset();
+
+    const entt::entity ent = state.findEntity(entId);
+    ASSERT_TRUE(ent != entt::null);
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(ent);
+
+    ASSERT_GT(SceneClipboard::instance().copySelection(*session, state), 0u);
+    EXPECT_TRUE(SceneClipboard::isAlive());
+    EXPECT_FALSE(SceneClipboard::instance().empty());
+
+    // Plugin unload clears SceneClipboard immediately.
+    Bess::Core::Canvas::clearPluginSceneRegistries("test_plugin");
+    EXPECT_TRUE(SceneClipboard::instance().empty());
+
+    // Re-copy, then destroy the session and confirm clipboard + all CompDef
+    // simFn captures are released.
+    ASSERT_GT(SceneClipboard::instance().copySelection(*session, state), 0u);
+    EXPECT_FALSE(SceneClipboard::instance().empty());
+
+    execCtx = {};
+    txn.reset();
+    scene.reset();
+    session->onDestroy();
+    session.reset();
+
+    EXPECT_TRUE(SceneClipboard::instance().empty());
+    EXPECT_TRUE(weakSentinel.expired());
+}
+
+TEST_F(SceneSimSyncTest,
+       ComponentsSceneDestroyAndCacheInvalidationReleaseExtensionsAndDefs) {
+    using Bess::Core::Canvas::ComponentExtension;
+    using Bess::Core::Canvas::ComponentExtensionRegistry;
+    using Bess::Core::Canvas::ComponentsScene;
+    using Bess::Core::Canvas::SchematicScene;
+
+    auto &extReg = ComponentExtensionRegistry::instance();
+    auto extSentinel = std::make_shared<int>(7);
+    std::weak_ptr<int> weakExtSentinel = extSentinel;
+
+    ComponentExtension ext;
+    ext.id = "test.shutdown_gate";
+    ext.compDefName = "ShutdownTestGate";
+    ext.ownerPlugin = "test_plugin";
+    ext.onCleanup = [extSentinel]() { (void)extSentinel; };
+    extSentinel.reset();
+    ASSERT_TRUE(extReg.registerExtension(std::move(ext)));
+
+    auto testScene = std::make_shared<ComponentsScene>();
+    testScene->init();
+
+    auto testSchem = std::make_shared<SchematicScene>();
+    testSchem->setSceneState(testScene->getSceneState());
+    testSchem->setSceneId(testScene->getSceneId());
+    testSchem->init();
+
+    auto simSentinel = std::make_shared<int>(99);
+    std::weak_ptr<int> weakSimSentinel = simSentinel;
+
+    auto def = std::make_shared<DigCompDef>();
+    def->setName("ShutdownTestGate");
+    def->setInputSlotsInfo({SlotsGroupType::input, false, 1, {}, {}});
+    def->setOutputSlotsInfo({SlotsGroupType::output, false, 1, {}, {}});
+    def->setSimFn([simSentinel](const std::shared_ptr<DigCompSimData> &data) {
+        (void)simSentinel;
+        return data;
+    });
+    simSentinel.reset();
+
+    {
+        auto &reg = testScene->getSceneState()->getRegistry();
+        const entt::entity e = reg.create();
+        reg.emplace<ECS::Comps::Id>(e, UUID{});
+        reg.emplace<ECS::Comps::Label>(e, "ShutdownTestGate");
+        reg.emplace<ECS::Comps::Transform>(e);
+        reg.emplace<ECS::Comps::SimEngineHandle>(
+            e, ECS::Comps::SimEngineHandle{.simId = UUID{}, .def = def});
+    }
+    def.reset();
+    EXPECT_FALSE(weakSimSentinel.expired());
+
+    // SchematicScene::destroy drops its shared_ptr without destroying the
+    // backing ComponentsScene's state.
+    testSchem->destroy();
+    EXPECT_EQ(testSchem->getSceneState(), nullptr);
+    ASSERT_NE(testScene->getSceneState(), nullptr);
+    EXPECT_EQ(testScene->getSceneState()
+                  ->getRegistry()
+                  .view<ECS::Comps::SimEngineHandle>()
+                  .size(),
+              1u);
+
+    // invalidateExtensionCaches preserves scene entities while clearing caches.
+    testScene->invalidateExtensionCaches();
+    ASSERT_NE(testScene->getSceneState(), nullptr);
+    EXPECT_EQ(testScene->getSceneState()
+                  ->getRegistry()
+                  .view<ECS::Comps::SimEngineHandle>()
+                  .size(),
+              1u);
+
+    // ComponentsScene::destroy releases its state and all CompDef refs even
+    // while testScene itself is still held alive by a shared_ptr.
+    testScene->destroy();
+    EXPECT_EQ(testScene->getSceneState(), nullptr);
+    EXPECT_TRUE(weakSimSentinel.expired());
+
+    EXPECT_TRUE(extReg.unregisterExtension("ShutdownTestGate"));
+    EXPECT_TRUE(weakExtSentinel.expired());
+}
+
+TEST_F(SceneSimSyncTest, CopiedPluginCompDefReleasedOnPluginUnload) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    using Bess::Core::Canvas::SceneClipboard;
+
+    const std::filesystem::path pluginPath = "plugins/bess-plugin/main.py";
+    if (!std::filesystem::exists(pluginPath)) {
+        GTEST_SKIP() << "plugins/bess-plugin/main.py not found in working dir";
+    }
+
+    auto &pm = Bess::Plugins::PluginManager::getInstance();
+    if (!pm.isPluginLoaded("BESS Plugin")) {
+        ASSERT_TRUE(pm.loadPlugin(pluginPath.string(), false));
+    }
+    auto handle = pm.getPlugin("BESS Plugin");
+    ASSERT_NE(handle, nullptr);
+
+    std::shared_ptr<Bess::SimEngine::Drivers::CompDef> clockDef;
+    for (const auto &def : handle->onCompCatalogLoad()) {
+        if (def && def->getName() == "Clock") {
+            clockDef = def;
+            break;
+        }
+    }
+    ASSERT_NE(clockDef, nullptr);
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(
+        session, &state, scene->getSceneId());
+
+    const UUID clockId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = {20.f, 20.f, 0.f},
+                               .compDef = clockDef->clone(),
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(clockId, UUID::null);
+    clockDef.reset();
+
+    const entt::entity clockEnt = state.findEntity(clockId);
+    ASSERT_TRUE(clockEnt != entt::null);
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(clockEnt);
+
+    ASSERT_GT(SceneClipboard::instance().copySelection(*session, state), 0u);
+    EXPECT_FALSE(SceneClipboard::instance().empty());
+
+    // Unloading the plugin must clear SceneClipboard via unload hooks while
+    // Python is still initialized, releasing copied Python CompDef subclasses.
+    ASSERT_TRUE(pm.unloadPlugin("BESS Plugin"));
+    EXPECT_TRUE(SceneClipboard::instance().empty());
+}
+
+TEST_F(SceneSimSyncTest, ComponentCatalogOwnerUnregisterAndReplace) {
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    ASSERT_TRUE(Bess::SimEngine::ComponentCatalog::isAlive());
+
+    auto defA1 = makeDigitalDef("CatalogTestGateA", 2, 1);
+    auto defA2 = makeDigitalDef("CatalogTestGateA", 3, 1);
+    auto defForeign = makeDigitalDef("CatalogTestGateA", 4, 1);
+    auto defB = makeDigitalDef("CatalogTestGateB", 1, 1);
+    auto defBuiltin = makeDigitalDef("CatalogTestBuiltin", 1, 1);
+
+    catalog.registerComponent(defBuiltin);
+    catalog.registerComponent(defA1, "PluginA");
+    catalog.registerComponent(defB, "PluginB");
+
+    EXPECT_EQ(catalog.getComponentDefinition("CatalogTestGateA"), defA1);
+    EXPECT_EQ(catalog.getComponentDefinition("CatalogTestGateB"), defB);
+    EXPECT_EQ(catalog.getComponentDefinition("CatalogTestBuiltin"), defBuiltin);
+
+    // Different owner must not overwrite PluginA's definition.
+    catalog.registerComponent(defForeign, "PluginB");
+    EXPECT_EQ(catalog.getComponentDefinition("CatalogTestGateA"), defA1);
+
+    // Same plugin owner replaces its definition cleanly (hot-reload).
+    catalog.registerComponent(defA2, "PluginA");
+    EXPECT_EQ(catalog.getComponentDefinition("CatalogTestGateA"), defA2);
+
+    // Unregistering PluginA removes only PluginA's definitions.
+    catalog.unregisterByOwner("PluginA");
+    EXPECT_EQ(catalog.getComponentDefinition("CatalogTestGateA"), nullptr);
+    EXPECT_EQ(catalog.getComponentDefinition("CatalogTestGateB"), defB);
+    EXPECT_EQ(catalog.getComponentDefinition("CatalogTestBuiltin"), defBuiltin);
+
+    catalog.unregisterByOwner("PluginB");
+    EXPECT_EQ(catalog.getComponentDefinition("CatalogTestGateB"), nullptr);
+    EXPECT_EQ(catalog.getComponentDefinition("CatalogTestBuiltin"), defBuiltin);
+}
+
+TEST_F(SceneSimSyncTest, SimSyncSystemProbeSampleAndClearHistory) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto digInpDef = catalog.getComponentDefinition("Digital Input");
+    ASSERT_NE(digInpDef, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(
+        session, &state, scene->getSceneId());
+
+    const UUID inpId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = {0.f, 0.f, 0.f},
+                               .compDef = digInpDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(inpId, UUID::null);
+
+    const entt::entity inpEnt = state.findEntity(inpId);
+    ASSERT_TRUE(inpEnt != entt::null);
+    UUID outPortId = UUID::null;
+    for (const UUID &cId : reg.get<ECS::Comps::Children>(inpEnt).children) {
+        const entt::entity pEnt = state.findEntity(cId);
+        if (const auto *p = reg.try_get<ECS::Comps::Port>(pEnt);
+            p && !p->isResizeTrigger &&
+            p->dir == PortDirection::output) {
+            outPortId = cId;
+            break;
+        }
+    }
+    ASSERT_NE(outPortId, UUID::null);
+
+    const UUID probeId =
+        actions
+            .executeAction("scene.add_probe",
+                           execCtx,
+                           Actions::AddProbePayload{
+                               .pos = {80.f, 0.f, 0.f},
+                               .probedPortId = outPortId,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(probeId, UUID::null);
+    const entt::entity probeEnt = state.findEntity(probeId);
+    ASSERT_TRUE(probeEnt != entt::null);
+
+    ECS::Systems::SimSyncSystem::sampleProbeFromSim(
+        state, probeEnt, session->sim());
+    ASSERT_TRUE(reg.all_of<ECS::Comps::PortProbeHistory>(probeEnt));
+    EXPECT_FALSE(
+        reg.get<ECS::Comps::PortProbeHistory>(probeEnt).samples.empty());
+
+    ECS::Systems::SimSyncSystem::clearProbeHistory(state, probeId);
+    EXPECT_TRUE(
+        reg.get<ECS::Comps::PortProbeHistory>(probeEnt).samples.empty());
+}

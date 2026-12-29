@@ -3,6 +3,7 @@
 #include "bess_core/project_session/project_archive_service.h"
 #include "bess_core/project_session/project_transaction.h"
 #include "bess_core/scene/components_scene.h"
+#include "bess_core/scene/scene_clipboard.h"
 #include "bess_core/scene/scene_driver.h"
 #include "simulation_engine.h"
 
@@ -88,6 +89,9 @@ namespace Bess {
         {
             std::lock_guard lock(m->mu);
             m->busy = false;
+        }
+        if (Core::Canvas::SceneClipboard::isAlive()) {
+            Core::Canvas::SceneClipboard::instance().clear();
         }
         m_doc.reset();
         ISubSysContainer::destroy();

@@ -13,6 +13,7 @@
 #include "event_dispatcher.h"
 #include "math_sim_driver.h"
 #include "pages/main_page/main_page.h"
+#include "plugin_manager.h"
 #include "services/plugin_service/plugin_service.h"
 #include "services/window_drop_service/window_drop_service.h"
 #include "sub_systems/renderer_context.h"
@@ -316,6 +317,12 @@ namespace Bess {
         BESS_INFO("[Application] Shutting down application");
 
         GAppContext::getInstance().destroy();
+
+        // Finalize Python only after every subsystem, scene, panel, and action
+        // has dropped its references to Python-backed objects.
+        if (Plugins::PluginManager::isInitialized) {
+            Plugins::PluginManager::getInstance().destroy();
+        }
 
         BESS_INFO("[Application] Application shutdown complete");
     }

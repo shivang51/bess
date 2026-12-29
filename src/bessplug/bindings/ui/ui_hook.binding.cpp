@@ -1,8 +1,12 @@
 #include "ui/ui_hook.h"
+#include "../safe_py_callable.h"
+#include "common/logger.h"
 
+#include <exception>
 #include <pybind11/functional.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <utility>
 
 namespace py = pybind11;
 
@@ -70,8 +74,52 @@ void bind_ui_hook(py::module &m) {
 
     py::class_<Bess::UI::Hook::PropertyBinding>(m, "PropertyBinding")
         .def(py::init<>())
-        .def_readwrite("getter", &Bess::UI::Hook::PropertyBinding::getter)
-        .def_readwrite("setter", &Bess::UI::Hook::PropertyBinding::setter);
+        .def_property(
+            "getter",
+            [](const Bess::UI::Hook::PropertyBinding &self) {
+                return self.getter;
+            },
+            [](Bess::UI::Hook::PropertyBinding &self, py::object fn) {
+                if (fn.is_none()) {
+                    self.getter = nullptr;
+                    return;
+                }
+                Bess::PyBindings::SafePyCallable safeFn(std::move(fn));
+                self.getter = [safeFn]() -> Bess::UI::Hook::PropertyValue {
+                    if (!safeFn || !Bess::PyBindings::isPythonRuntimeAlive()) {
+                        return Bess::UI::Hook::PropertyValue{};
+                    }
+                    py::gil_scoped_acquire gil;
+                    try {
+                        return (*safeFn.fn)()
+                            .cast<Bess::UI::Hook::PropertyValue>();
+                    } catch (const py::error_already_set &e) {
+                        BESS_ERROR("Python ui_hook getter failed: {}",
+                                   e.what());
+                    } catch (const std::exception &e) {
+                        BESS_ERROR("Python ui_hook getter failed: {}",
+                                   e.what());
+                    }
+                    return Bess::UI::Hook::PropertyValue{};
+                };
+            })
+        .def_property(
+            "setter",
+            [](const Bess::UI::Hook::PropertyBinding &self) {
+                return self.setter;
+            },
+            [](Bess::UI::Hook::PropertyBinding &self, py::object fn) {
+                if (fn.is_none()) {
+                    self.setter = nullptr;
+                    return;
+                }
+                Bess::PyBindings::SafePyCallable safeFn(std::move(fn));
+                self.setter =
+                    [safeFn](const Bess::UI::Hook::PropertyValue &val) {
+                        Bess::PyBindings::invokeSafeVoid(
+                            safeFn, "ui_hook.property_setter", val);
+                    };
+            });
 
     py::class_<Bess::UI::Hook::UIHook, PyUIHook, py::smart_holder>(m, "UIHook")
         .def(py::init<>())

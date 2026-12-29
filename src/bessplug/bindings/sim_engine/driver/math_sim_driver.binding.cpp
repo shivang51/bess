@@ -1,11 +1,15 @@
 #include "math_sim_driver.h"
+#include "../../safe_py_callable.h"
+#include "common/logger.h"
 #include "common/types.h"
 #include "sim_driver/event_based_sim_driver.h"
 #include "sim_driver/sim_driver.h"
 
+#include <exception>
 #include <pybind11/functional.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <utility>
 
 namespace py = pybind11;
 
@@ -103,12 +107,24 @@ void bind_math_sim_driver(py::module_ &m) {
         compDef->setInputPortDescriptor(inputs);
         compDef->setOutputPortDescriptor(outputs);
         compDef->setPropDelay(prop_delay);
+        Bess::PyBindings::SafePyCallable safeFn(scalar_function);
         compDef->setScalarFn(
-            [scalar_function](Bess::TimeMs time,
-                              const std::vector<double> &values,
-                              const FnDef &def) -> double {
+            [safeFn](Bess::TimeMs time,
+                     const std::vector<double> &values,
+                     const FnDef &def) -> double {
+                (void)def;
+                if (!safeFn || !Bess::PyBindings::isPythonRuntimeAlive()) {
+                    return 0.0;
+                }
                 py::gil_scoped_acquire gil;
-                return scalar_function(time, values).cast<double>();
+                try {
+                    return (*safeFn.fn)(time, values).cast<double>();
+                } catch (const py::error_already_set &e) {
+                    BESS_ERROR("Python math scalar_fn failed: {}", e.what());
+                } catch (const std::exception &e) {
+                    BESS_ERROR("Python math scalar_fn failed: {}", e.what());
+                }
+                return 0.0;
             });
         return compDef;
     };
@@ -156,12 +172,27 @@ void bind_math_sim_driver(py::module_ &m) {
             py::overload_cast<const Bess::TimeNs &>(&MathCompDef::setPropDelay))
         .def("set_scalar_fn",
              [](MathCompDef &self, const py::function &scalar_function) {
+                 Bess::PyBindings::SafePyCallable safeFn(scalar_function);
                  self.setScalarFn(
-                     [scalar_function](Bess::TimeMs time,
-                                       const std::vector<double> &values,
-                                       const FnDef &def) -> double {
+                     [safeFn](Bess::TimeMs time,
+                              const std::vector<double> &values,
+                              const FnDef &def) -> double {
+                         (void)time;
+                         if (!safeFn ||
+                             !Bess::PyBindings::isPythonRuntimeAlive()) {
+                             return 0.0;
+                         }
                          py::gil_scoped_acquire gil;
-                         return scalar_function(values, def).cast<double>();
+                         try {
+                             return (*safeFn.fn)(values, def).cast<double>();
+                         } catch (const py::error_already_set &e) {
+                             BESS_ERROR("Python math scalar_fn failed: {}",
+                                        e.what());
+                         } catch (const std::exception &e) {
+                             BESS_ERROR("Python math scalar_fn failed: {}",
+                                        e.what());
+                         }
+                         return 0.0;
                      });
              })
         .def("load_json", &MathCompDef::loadJson, py::arg("json"))

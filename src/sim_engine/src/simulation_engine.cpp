@@ -48,13 +48,44 @@ namespace Bess::SimEngine {
         loadDrivers();
         initDrivers();
 
-        const auto &pluginMangaer = Plugins::PluginManager::getInstance();
+        if (!Plugins::PluginManager::isInitialized) {
+            return;
+        }
+
+        auto &pluginManager = Plugins::PluginManager::getInstance();
+        pluginManager.addUnloadHook(
+            "component_catalog", [](const std::string &pluginName) {
+                if (!ComponentCatalog::isAlive()) {
+                    return;
+                }
+                if (pluginName.empty()) {
+                    ComponentCatalog::instance().destroy();
+                } else {
+                    ComponentCatalog::instance().unregisterByOwner(pluginName);
+                }
+            });
+        pluginManager.addReloadHook(
+            "component_catalog",
+            [](const std::string &pluginName,
+               const std::shared_ptr<Plugins::PluginHandle> &plugin) {
+                if (!plugin || !ComponentCatalog::isAlive()) {
+                    return;
+                }
+                auto &catalog = ComponentCatalog::instance();
+                const auto comps = plugin->onCompCatalogLoad();
+                for (const auto &comp : comps) {
+                    catalog.registerComponent(comp, pluginName);
+                }
+                BESS_INFO("Reloaded {} components from plugin {}",
+                          comps.size(),
+                          pluginName);
+            });
 
         auto &catalog = ComponentCatalog::instance();
-        for (const auto &plugin : pluginMangaer.getLoadedPlugins()) {
+        for (const auto &plugin : pluginManager.getLoadedPlugins()) {
             const auto comps = plugin.second->onCompCatalogLoad();
             for (const auto &comp : comps) {
-                catalog.registerComponent(comp);
+                catalog.registerComponent(comp, plugin.first);
             }
             BESS_INFO("Registered {} components from plugin {}",
                       comps.size(),

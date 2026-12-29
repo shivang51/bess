@@ -443,50 +443,20 @@ namespace Bess::Core::Canvas {
                           bool isSelected,
                           float baseZ,
                           View2D &view) {
-            const auto &txt = reg.get<ECS::Comps::TextNode>(entity);
-            const std::string &str =
-                txt.text.empty() ? std::string("Text") : txt.text;
-            const PickingId pickingId{static_cast<uint32_t>(entity), 0u};
-            const glm::vec2 size =
-                glm::max(transform.scale, glm::vec2(28.f, 18.f));
-            const float z = baseZ;
-
-            Core::Renderer::QuadProps bg;
-            bg.position = {transform.position.x, transform.position.y};
-            bg.size = size;
-            bg.zIndex = z;
-            bg.color = isSelected
-                           ? ViewportTheme::colors.componentBG.withAlpha(0.85f)
-                           : Core::Renderer::Color(0.f, 0.f, 0.f, 0.f);
-            bg.borderColor = isSelected
-                                 ? ViewportTheme::colors.selectedComp
-                                 : Core::Renderer::Color(0.f, 0.f, 0.f, 0.f);
-            bg.thickness = glm::vec4(isSelected ? 1.2f : 0.f);
-            bg.radius = glm::vec4(4.f);
-            bg.renderPass = Core::Renderer::QuadRenderPass::Transparent;
-            bg.id = pickingId;
-            view.renderer->drawQuad(bg);
-
-            const glm::vec2 textSz =
-                view.renderer->measureText(str, {.fontSize = txt.fontSize});
-            const float textOffY = view.renderer->textCenterOffsetY(
-                str, {.fontSize = txt.fontSize});
-            const Core::Renderer::Color textColor =
-                txt.useThemeColor ? ViewportTheme::colors.text
-                                  : Core::Renderer::Color(txt.color);
-
-            view.renderer->drawFont(
-                str,
+            SceneRenderUtils::drawTextNodeShared(
+                reg,
+                entity,
+                transform,
+                isSelected,
+                baseZ,
+                view,
                 {
-                    .position =
-                        {
-                            transform.position.x - (textSz.x * 0.5f),
-                            transform.position.y + textOffY,
-                        },
-                    .fontSize = txt.fontSize,
-                    .color = textColor,
-                    .zIndex = z + kEntityHeaderTextOffsetZ,
-                    .id = pickingId,
+                    .selectedBg =
+                        ViewportTheme::colors.componentBG.withAlpha(0.85f),
+                    .selectedBorder = ViewportTheme::colors.selectedComp,
+                    .themeTextColor = ViewportTheme::colors.text,
+                    .cornerRadius = 4.f,
+                    .textZOffset = kEntityHeaderTextOffsetZ,
                 });
         }
 
@@ -497,141 +467,22 @@ namespace Bess::Core::Canvas {
                            float baseZ,
                            float sliceStride,
                            View2D &view) {
-            const auto &img = reg.get<ECS::Comps::ImageNode>(entity);
-            const auto *px = reg.try_get<ECS::Comps::ImagePixels>(entity);
-            const PickingId bodyId{static_cast<uint32_t>(entity), 0u};
-            const glm::vec2 size =
-                glm::max(transform.scale, glm::vec2(16.f, 16.f));
-            const float z = baseZ;
-
-            const bool validDims =
-                img.width > 0u && img.height > 0u &&
-                static_cast<size_t>(img.width) <=
-                    (std::numeric_limits<size_t>::max() / 4u) /
-                        static_cast<size_t>(img.height);
-            const size_t expectedBytes =
-                validDims ? static_cast<size_t>(img.width) *
-                                static_cast<size_t>(img.height) * 4u
-                          : 0u;
-            const bool hasPixels =
-                validDims && px && px->rgba8.size() >= expectedBytes;
-
-            Core::Renderer::TextureHandle texHandle = 0;
-            if (hasPixels) {
-                auto &cache =
-                    reg.get_or_emplace<ECS::Comps::ImageTextureCache>(entity);
-                const uint64_t h = SceneRenderUtils::computePixelHash(
-                    img.width, img.height, px->rgba8);
-                if (!cache.texture || cache.uploadedWidth != img.width ||
-                    cache.uploadedHeight != img.height ||
-                    cache.uploadedByteCount != px->rgba8.size() ||
-                    cache.uploadedHash != h) {
-                    cache.texture = view.renderer->createTextureFromPixels(
-                        px->rgba8.data(), img.width, img.height);
-                    cache.uploadedWidth = img.width;
-                    cache.uploadedHeight = img.height;
-                    cache.uploadedByteCount = px->rgba8.size();
-                    cache.uploadedHash = h;
-                }
-                if (cache.texture) {
-                    texHandle = cache.texture->getHandle();
-                }
-            } else {
-                reg.remove<ECS::Comps::ImageTextureCache>(entity);
-            }
-
-            if (texHandle != 0) {
-                Core::Renderer::QuadProps props;
-                props.position = {transform.position.x, transform.position.y};
-                props.size = size;
-                props.zIndex = z;
-                props.color = Core::Renderer::Color(1.f, 1.f, 1.f, 1.f);
-                props.texture = texHandle;
-                props.renderPass = Core::Renderer::QuadRenderPass::Transparent;
-                props.id = bodyId;
-                view.renderer->drawQuad(props);
-            } else {
-                Core::Renderer::QuadProps bg;
-                bg.position = {transform.position.x, transform.position.y};
-                bg.size = size;
-                bg.zIndex = z;
-                bg.color = ViewportTheme::colors.componentBG;
-                bg.borderColor = isSelected
-                                     ? ViewportTheme::colors.selectedComp
-                                     : ViewportTheme::colors.componentBorder;
-                bg.thickness = glm::vec4(1.2f);
-                bg.radius = glm::vec4(4.f);
-                bg.renderPass = Core::Renderer::QuadRenderPass::Transparent;
-                bg.id = bodyId;
-                view.renderer->drawQuad(bg);
-
-                const glm::vec2 half = size * 0.5f;
-                const glm::vec2 inset =
-                    glm::vec2(std::min(half.x, half.y) * 0.25f);
-                const Core::Renderer::Color crossCol =
-                    ViewportTheme::colors.componentBorder;
-                view.renderer->drawLine({
-                    .p0 = {transform.position.x - half.x + inset.x,
-                           transform.position.y - half.y + inset.y},
-                    .p1 = {transform.position.x + half.x - inset.x,
-                           transform.position.y + half.y - inset.y},
-                    .thickness = 1.5f,
-                    .zIndex = z + (sliceStride * 0.2f),
-                    .color = crossCol,
-                    .id = bodyId,
+            SceneRenderUtils::drawImageNodeShared(
+                reg,
+                entity,
+                transform,
+                isSelected,
+                baseZ,
+                sliceStride,
+                view,
+                {
+                    .placeholderFill = ViewportTheme::colors.componentBG,
+                    .placeholderBorder = ViewportTheme::colors.componentBorder,
+                    .selectedColor = ViewportTheme::colors.selectedComp,
+                    .resizeHandleFill = ViewportTheme::colors.componentBG,
+                    .placeholderRadius = 4.f,
+                    .drawPlaceholderCross = true,
                 });
-                view.renderer->drawLine({
-                    .p0 = {transform.position.x + half.x - inset.x,
-                           transform.position.y - half.y + inset.y},
-                    .p1 = {transform.position.x - half.x + inset.x,
-                           transform.position.y + half.y - inset.y},
-                    .thickness = 1.5f,
-                    .zIndex = z + (sliceStride * 0.2f),
-                    .color = crossCol,
-                    .id = bodyId,
-                });
-            }
-
-            if (isSelected) {
-                Core::Renderer::QuadProps outline;
-                outline.position = {transform.position.x, transform.position.y};
-                outline.size = size;
-                outline.zIndex = z + (sliceStride * 0.4f);
-                outline.color = Core::Renderer::Color(0.f, 0.f, 0.f, 0.f);
-                outline.borderColor = ViewportTheme::colors.selectedComp;
-                outline.thickness = glm::vec4(1.5f);
-                outline.renderPass =
-                    Core::Renderer::QuadRenderPass::Transparent;
-                outline.id = PickingId::invalid();
-                outline.writePicking = false;
-                view.renderer->drawQuad(outline);
-
-                const float zoom =
-                    view.camera ? std::max(0.05f, view.camera->getZoom()) : 1.f;
-                const float handleSide = 8.f / zoom;
-                const glm::vec2 half = size * 0.5f;
-                const std::array<std::pair<glm::vec2, uint32_t>, 4> corners{{
-                    {{-half.x, -half.y}, ECS::PickingTags::kBoxResizeTL},
-                    {{half.x, -half.y}, ECS::PickingTags::kBoxResizeTR},
-                    {{half.x, half.y}, ECS::PickingTags::kBoxResizeBR},
-                    {{-half.x, half.y}, ECS::PickingTags::kBoxResizeBL},
-                }};
-                for (const auto &[offset, tag] : corners) {
-                    Core::Renderer::QuadProps handle;
-                    handle.position = {transform.position.x + offset.x,
-                                       transform.position.y + offset.y};
-                    handle.size = {handleSide, handleSide};
-                    handle.zIndex = z + (sliceStride * 0.6f);
-                    handle.color = ViewportTheme::colors.componentBG;
-                    handle.borderColor = ViewportTheme::colors.selectedComp;
-                    handle.thickness = glm::vec4(1.4f / zoom);
-                    handle.radius = glm::vec4(1.5f / zoom);
-                    handle.renderPass =
-                        Core::Renderer::QuadRenderPass::Transparent;
-                    handle.id = PickingId{static_cast<uint32_t>(entity), tag};
-                    view.renderer->drawQuad(handle);
-                }
-            }
         }
 
         void drawOutputIndicators(entt::registry &reg,
@@ -1038,6 +889,10 @@ namespace Bess::Core::Canvas {
 
     void ComponentsScene::destroy() {
         m_uiSystem.destroy();
+        if (m_sceneState) {
+            m_sceneState->destroy();
+            m_sceneState.reset();
+        }
         m_simSyncSystem.reset();
         m_drawOrder.clear();
         m_prevSelected.clear();
@@ -1050,6 +905,16 @@ namespace Bess::Core::Canvas {
         m_hasDrawOrderCache = false;
         if (m_textCache) {
             m_textCache->clear();
+        }
+    }
+
+    void ComponentsScene::invalidateExtensionCaches() {
+        if (m_sceneState) {
+            m_sceneState->getRegistry().clear<NodeRenderCache>();
+        }
+        m_uiSystem.destroy();
+        if (m_sceneState) {
+            m_uiSystem.init(m_sceneState);
         }
     }
 
@@ -1078,203 +943,31 @@ namespace Bess::Core::Canvas {
     }
 
     void ComponentsScene::updateDrawOrder(bool allowSelectionBoost) {
-        if (!m_sceneState) {
-            m_entityBaseZ.clear();
-            m_orderedRoots.clear();
-            m_topEntityZ = 0.f;
-            m_hasDrawOrderCache = false;
-            return;
-        }
-
-        auto &reg = m_sceneState->getRegistry();
-        size_t rootCount = 0;
-        const uint64_t fp = SceneRenderUtils::computeDrawOrderFingerprint(
-            reg, allowSelectionBoost, rootCount);
-        if (m_hasDrawOrderCache && fp == m_lastDrawOrderFp &&
-            rootCount == m_lastDrawOrderCount) {
-            return;
-        }
-
-        m_entityBaseZ.clear();
-        m_orderedRoots.clear();
-        m_topEntityZ = 0.f;
-        m_groupSliceStride = 0.05f;
-        m_imageSliceStride = 0.05f;
-
-        auto rootView = reg.view<ECS::Comps::Transform, ECS::Comps::Id>(
-            entt::exclude<ECS::Comps::Parent,
-                          ECS::Comps::Connection,
-                          ECS::Comps::ConnectionJoint>);
-
-        OrderedSet<UUID> liveIds;
-        liveIds.reserve(rootCount);
-        std::vector<UUID> newlySelected;
-        OrderedSet<UUID> currentSelected;
-
-        for (const entt::entity entity : rootView) {
-            const UUID &id = rootView.get<ECS::Comps::Id>(entity).id;
-            liveIds.insert(id);
-            if (!m_drawOrder.contains(id)) {
-                m_drawOrder[id] = m_nextDrawOrder++;
-            }
-            if (allowSelectionBoost &&
-                reg.all_of<ECS::Comps::Selected>(entity)) {
-                currentSelected.insert(id);
-                if (!m_prevSelected.contains(id)) {
-                    newlySelected.push_back(id);
-                }
-            }
-        }
-
-        for (auto it = m_drawOrder.begin(); it != m_drawOrder.end();) {
-            if (!liveIds.contains(it->first)) {
-                m_drawOrder.erase(it++);
-            } else {
-                ++it;
-            }
-        }
-
-        if (allowSelectionBoost) {
-            std::ranges::sort(newlySelected, [](const UUID &a, const UUID &b) {
-                return static_cast<uint64_t>(a) < static_cast<uint64_t>(b);
+        SceneRenderUtils::updateSceneDrawOrder(
+            m_sceneState,
+            allowSelectionBoost,
+            {
+                .groupZStart = kGroupZStart,
+                .groupZSpan = kGroupZSpan,
+                .imageZStart = kImageZStart,
+                .imageZSpan = kImageZSpan,
+                .nodeZBase = kNodeZBase,
+                .entityZStride = kEntityZStride,
+                .overlapPad = 14.f,
+            },
+            {
+                .drawOrder = m_drawOrder,
+                .prevSelected = m_prevSelected,
+                .nextDrawOrder = m_nextDrawOrder,
+                .entityBaseZ = m_entityBaseZ,
+                .orderedRoots = m_orderedRoots,
+                .groupSliceStride = m_groupSliceStride,
+                .imageSliceStride = m_imageSliceStride,
+                .topEntityZ = m_topEntityZ,
+                .lastDrawOrderFp = m_lastDrawOrderFp,
+                .lastDrawOrderCount = m_lastDrawOrderCount,
+                .hasDrawOrderCache = m_hasDrawOrderCache,
             });
-            for (const UUID &id : newlySelected) {
-                m_drawOrder[id] = m_nextDrawOrder++;
-            }
-            m_prevSelected = std::move(currentSelected);
-        }
-
-        struct OrderEntry {
-            entt::entity entity = entt::null;
-            UUID id = UUID::null;
-            glm::vec2 pos{0.f};
-            glm::vec2 scale{0.f};
-            float storedZ = 0.f;
-            float area = 0.f;
-            uint64_t order = 0;
-            int groupDepth = 0;
-            bool isSelected = false;
-        };
-
-        std::vector<OrderEntry> groups;
-        std::vector<OrderEntry> images;
-        std::vector<OrderEntry> foreground;
-        foreground.reserve(rootCount);
-
-        for (const entt::entity entity : rootView) {
-            const auto &tf = rootView.get<ECS::Comps::Transform>(entity);
-            const UUID &id = rootView.get<ECS::Comps::Id>(entity).id;
-            const bool isGroup = reg.all_of<ECS::Comps::GroupNode>(entity);
-            OrderEntry entry{
-                .entity = entity,
-                .id = id,
-                .pos = {tf.position.x, tf.position.y},
-                .scale = tf.scale,
-                .storedZ = tf.position.z,
-                .area = std::max(0.f, tf.scale.x) * std::max(0.f, tf.scale.y),
-                .order = m_drawOrder[id],
-                .groupDepth = isGroup ? Groups::computeGroupDepth(
-                                            *m_sceneState, reg, id)
-                                      : 0,
-                .isSelected = allowSelectionBoost &&
-                              reg.all_of<ECS::Comps::Selected>(entity),
-            };
-            if (isGroup) {
-                groups.push_back(entry);
-            } else if (reg.all_of<ECS::Comps::ImageNode>(entity)) {
-                images.push_back(entry);
-            } else {
-                foreground.push_back(entry);
-            }
-        }
-
-        // Outer groups always render behind inner nested groups even when
-        // selected so child groups remain visible and pickable.
-        std::ranges::sort(groups, [](const OrderEntry &a, const OrderEntry &b) {
-            return std::tuple(a.groupDepth,
-                              -a.area,
-                              a.isSelected ? 1 : 0,
-                              a.order,
-                              static_cast<uint64_t>(a.id)) <
-                   std::tuple(b.groupDepth,
-                              -b.area,
-                              b.isSelected ? 1 : 0,
-                              b.order,
-                              static_cast<uint64_t>(b.id));
-        });
-
-        auto byZSelectionAndRecency = [](const OrderEntry &a,
-                                         const OrderEntry &b) {
-            return std::tuple(a.storedZ,
-                              a.isSelected ? 1 : 0,
-                              a.order,
-                              static_cast<uint64_t>(a.id)) <
-                   std::tuple(b.storedZ,
-                              b.isSelected ? 1 : 0,
-                              b.order,
-                              static_cast<uint64_t>(b.id));
-        };
-        std::ranges::sort(images, byZSelectionAndRecency);
-        std::ranges::sort(foreground, byZSelectionAndRecency);
-
-        m_orderedRoots.reserve(groups.size() + images.size() +
-                               foreground.size());
-        m_entityBaseZ.reserve(groups.size() + images.size() +
-                              foreground.size());
-
-        if (!groups.empty()) {
-            m_groupSliceStride = std::min(
-                0.05f, kGroupZSpan / static_cast<float>(groups.size()));
-            for (size_t i = 0; i < groups.size(); ++i) {
-                const float z =
-                    kGroupZStart + (static_cast<float>(i) * m_groupSliceStride);
-                m_entityBaseZ[groups[i].entity] = z;
-                m_orderedRoots.emplace_back(groups[i].entity, z);
-            }
-        }
-
-        if (!images.empty()) {
-            m_imageSliceStride = std::min(
-                0.05f, kImageZSpan / static_cast<float>(images.size()));
-            for (size_t i = 0; i < images.size(); ++i) {
-                const float z =
-                    kImageZStart + (static_cast<float>(i) * m_imageSliceStride);
-                m_entityBaseZ[images[i].entity] = z;
-                m_orderedRoots.emplace_back(images[i].entity, z);
-            }
-        }
-
-        if (!foreground.empty()) {
-            constexpr float kOverlapPad = 14.f;
-            std::vector<SceneRenderUtils::OverlapBox> boxes;
-            std::vector<uint8_t> selectedFlags;
-            boxes.reserve(foreground.size());
-            selectedFlags.reserve(foreground.size());
-            for (const auto &entry : foreground) {
-                const glm::vec2 half =
-                    glm::max(glm::abs(entry.scale) * 0.5f,
-                             glm::vec2(24.f, 14.f)) +
-                    glm::vec2(kOverlapPad);
-                boxes.push_back(
-                    {.min = entry.pos - half, .max = entry.pos + half});
-                selectedFlags.push_back(entry.isSelected ? 1u : 0u);
-            }
-
-            const std::vector<uint32_t> layers =
-                SceneRenderUtils::assignOverlapLayers(
-                    boxes, selectedFlags, allowSelectionBoost);
-            for (size_t i = 0; i < foreground.size(); ++i) {
-                const float z =
-                    kNodeZBase + (static_cast<float>(layers[i]) * kEntityZStride);
-                m_entityBaseZ[foreground[i].entity] = z;
-                m_orderedRoots.emplace_back(foreground[i].entity, z);
-                m_topEntityZ = std::max(m_topEntityZ, z + kEntityZStride);
-            }
-        }
-
-        m_lastDrawOrderFp = fp;
-        m_lastDrawOrderCount = rootCount;
-        m_hasDrawOrderCache = true;
     }
 
     float ComponentsScene::getEntityDrawZ(entt::entity entity) const {
@@ -2085,16 +1778,8 @@ namespace Bess::Core::Canvas {
 
     void ComponentsScene::initGridShader(
         const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer) {
-        if (ComponentsScene::s_gridShader != 0) {
-            return;
-        }
-
-        Core::Renderer::CustomQuadShaderDesc desc;
-
-        desc.label = "viewport_grid";
-        desc.fragmentSource = GRID_SHADER;
-
-        ComponentsScene::s_gridShader = renderer->createCustomQuadShader(desc);
+        SceneRenderUtils::initGridShaderShared(
+            renderer, "viewport_grid", GRID_SHADER, ComponentsScene::s_gridShader);
     }
 
     void ComponentsScene::initNodeShader(

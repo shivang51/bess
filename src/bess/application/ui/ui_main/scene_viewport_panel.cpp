@@ -192,6 +192,9 @@ namespace Bess::UI {
 
     void SceneViewportPanel::destroy() {
         resetSceneCursor();
+        m_client.shutdown();
+        m_client.destroy();
+        m_attachedScene.reset();
         if (m_sceneTexture != nullptr) {
             m_sceneTexture->destroy();
             m_sceneTexture = nullptr;

@@ -185,6 +185,17 @@ namespace Bess::Core::Canvas::ECS::Systems {
                   const ::Bess::SimEngine::SimulationEngine &sim,
                   const ISceneState *sceneState = nullptr);
 
+        // Samples a single probe in a non-active scene from SimulationEngine
+        // and appends to its PortProbeHistory if the signal state changed.
+        static void
+        sampleProbeFromSim(ISceneState &sceneState,
+                           entt::entity probeEnt,
+                           ::Bess::SimEngine::SimulationEngine &sim);
+
+        // Clears recorded samples for the given probe entity.
+        static void clearProbeHistory(ISceneState &sceneState,
+                                      const UUID &probeId);
+
         // Forces the next sync() call to pull fresh snapshots even if revision
         // has not changed (e.g., after switching or loading a scene).
         void invalidate() noexcept {

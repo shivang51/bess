@@ -178,6 +178,9 @@ namespace Bess::Core::Canvas {
 
         virtual void clear();
 
+        virtual void invalidateExtensionCaches() {
+        }
+
         virtual SceneUISystem *getUISystem() {
             return nullptr;
         }

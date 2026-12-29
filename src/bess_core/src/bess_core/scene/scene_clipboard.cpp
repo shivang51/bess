@@ -9,12 +9,14 @@
 #include "simulation_engine.h"
 
 #include <algorithm>
+#include <atomic>
 #include <limits>
 #include <optional>
 #include <utility>
 
 namespace Bess::Core::Canvas {
     namespace {
+        std::atomic<bool> g_sceneClipboardAlive{false};
         void collectWithDescendants(const ISceneState &state,
                                     const entt::registry &reg,
                                     const UUID &rootId,
@@ -152,8 +154,25 @@ namespace Bess::Core::Canvas {
         }
     } // namespace
 
+    SceneClipboard::SceneClipboard(bool isSingleton)
+        : m_isSingleton(isSingleton) {
+        if (m_isSingleton) {
+            g_sceneClipboardAlive.store(true, std::memory_order_release);
+        }
+    }
+
+    SceneClipboard::~SceneClipboard() {
+        if (m_isSingleton) {
+            g_sceneClipboardAlive.store(false, std::memory_order_release);
+        }
+    }
+
+    bool SceneClipboard::isAlive() noexcept {
+        return g_sceneClipboardAlive.load(std::memory_order_acquire);
+    }
+
     SceneClipboard &SceneClipboard::instance() {
-        static SceneClipboard inst;
+        static SceneClipboard inst(true);
         return inst;
     }
 

@@ -11,7 +11,6 @@ void bind_scene_state(py::module_ &m) {
     py::class_<Bess::Canvas::SceneState>(m, "SceneState")
         .def(py::init<Bess::Canvas::SceneState &>())
         .def("clear", &Bess::Canvas::SceneState::clear)
-        .def("is_root_component", &Bess::Canvas::SceneState::isRootComponent)
         .def(
             "get_component_by_uuid",
             [](const Bess::Canvas::SceneState &self,
@@ -33,14 +32,6 @@ void bind_scene_state(py::module_ &m) {
             "add_ui_comp",
             [](Bess::Canvas::SceneState &self,
                const std::shared_ptr<Bess::Canvas::UI::UISceneComponent>
-                   &comp) {              //
-                self.addComponent(comp); //
-            },
-            py::arg("comp"))
-        // .def("get_all_components",
-        //      &Bess::Canvas::SceneState::getAllComponents,
-        //      py::return_value_policy::reference)
-        .def("get_selected_components",
-             &Bess::Canvas::SceneState::getSelectedComponents,
-             py::return_value_policy::reference);
+                   &comp) { self.addComponent(comp); },
+            py::arg("comp"));
 }

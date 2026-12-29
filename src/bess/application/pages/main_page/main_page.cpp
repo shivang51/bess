@@ -68,6 +68,10 @@ namespace Bess::Pages {
     void MainPage::draw() {
         UI::UIMain::draw();
 
+        if (!Plugins::PluginManager::isInitialized) {
+            return;
+        }
+
         const auto plugins =
             Plugins::PluginManager::getInstance().getLoadedPlugins();
         for (const auto &plugin : plugins) {

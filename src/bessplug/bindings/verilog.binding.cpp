@@ -1,6 +1,7 @@
+#include "bess_core/g_app_context.h"
+#include "bess_core/project_session/project_session.h"
 #include "bverilog/sim_engine_importer.h"
 #include "bverilog/yosys_runner.h"
-#include "ui/project_api.h"
 
 #include <pybind11/functional.h>
 #include <pybind11/pybind11.h>
@@ -8,10 +9,25 @@
 #include <pybind11/stl/filesystem.h>
 
 #include <optional>
+#include <stdexcept>
 
 namespace py = pybind11;
 
 using namespace Bess::Verilog;
+
+namespace {
+    Bess::SimEngine::SimulationEngine &requireSimEngine() {
+        auto &appCtx = Bess::GAppContext::getInstance();
+        if (!appCtx.hasSubSystem<Bess::ProjectSession>()) {
+            throw std::runtime_error("No active project session");
+        }
+        auto session = appCtx.getSubSystem<Bess::ProjectSession>();
+        if (!session) {
+            throw std::runtime_error("No active project session");
+        }
+        return session->sim();
+    }
+} // namespace
 
 void bind_verilog(py::module_ &m) {
     py::enum_<PortDirection>(m, "PortDirection")
@@ -193,7 +209,7 @@ void bind_verilog(py::module_ &m) {
         [](const Design &design,
            const std::optional<std::string> &top_module_name) {
             return importDesignIntoSimulationEngine(
-                design, Bess::UI::Proj::sim(), top_module_name);
+                design, requireSimEngine(), top_module_name);
         },
         py::arg("design"),
         py::arg("top_module_name") = std::nullopt);
@@ -202,7 +218,7 @@ void bind_verilog(py::module_ &m) {
         "import_verilog_file_into_simulation_engine",
         [](const std::filesystem::path &verilog_file) {
             return importVerilogFileIntoSimulationEngine(
-                verilog_file, Bess::UI::Proj::sim(), YosysRunnerConfig{});
+                verilog_file, requireSimEngine(), YosysRunnerConfig{});
         },
         py::arg("verilog_file"));
     m.def(
@@ -210,7 +226,7 @@ void bind_verilog(py::module_ &m) {
         [](const std::filesystem::path &verilog_file,
            const YosysRunnerConfig &config) {
             return importVerilogFileIntoSimulationEngine(
-                verilog_file, Bess::UI::Proj::sim(), config);
+                verilog_file, requireSimEngine(), config);
         },
         py::arg("verilog_file"),
         py::arg("config"));
@@ -219,7 +235,7 @@ void bind_verilog(py::module_ &m) {
         "import_verilog_files_into_simulation_engine",
         [](const std::vector<std::filesystem::path> &verilog_files) {
             return importVerilogFilesIntoSimulationEngine(
-                verilog_files, Bess::UI::Proj::sim(), YosysRunnerConfig{});
+                verilog_files, requireSimEngine(), YosysRunnerConfig{});
         },
         py::arg("verilog_files"));
     m.def(
@@ -227,7 +243,7 @@ void bind_verilog(py::module_ &m) {
         [](const std::vector<std::filesystem::path> &verilog_files,
            const YosysRunnerConfig &config) {
             return importVerilogFilesIntoSimulationEngine(
-                verilog_files, Bess::UI::Proj::sim(), config);
+                verilog_files, requireSimEngine(), config);
         },
         py::arg("verilog_files"),
         py::arg("config"));

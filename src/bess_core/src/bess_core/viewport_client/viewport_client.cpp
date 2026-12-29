@@ -336,6 +336,7 @@ namespace Bess::Core {
     }
 
     void ViewportClient::destroy() {
+        shutdown();
     }
 
     void ViewportClient::attachScene(

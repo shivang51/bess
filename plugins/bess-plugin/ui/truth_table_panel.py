@@ -52,11 +52,28 @@ class TruthTablePanel:
         self._fetched_comps = False
         self._progress_info: ProgressInfo = ProgressInfo()
         self._gen_thread = None
+        self._stop_event = threading.Event()
 
         self._table: list[tuple[list[int], list[int]]] = []
         self._table_regen = False  # true if table was regnerated and not yet displayed
 
         self._column_names = []
+
+    def cleanup(self):
+        self._stop_event.set()
+        if self._gen_thread and self._gen_thread.is_alive():
+            self._gen_thread.join(timeout=1.0)
+        self._gen_thread = None
+        self._comps.clear()
+        self._nets.clear()
+        self._inputs.clear()
+        self._outputs.clear()
+        self._table.clear()
+        self._column_names.clear()
+        self._selected_net_id = None
+        self._fetched_comps = False
+        self._table_regen = False
+        self._progress_info.reset()
 
     def _gen_column_names(self):
         self._column_names = []
@@ -162,6 +179,7 @@ class TruthTablePanel:
                 bess_ui.text(self._progress_info.latest_msg)
         elif bess_ui.button("Calculate Table"):
             self._fetch_comps()
+            self._stop_event.clear()
             self._gen_thread = threading.Thread(
                 target=self._gen_truth_table, name="TruthTableGenThread", daemon=True
             )
@@ -234,6 +252,9 @@ class TruthTablePanel:
         self._progress_info.total_steps = num_rows
 
         for i in range(num_rows):
+            if self._stop_event.is_set():
+                return []
+
             core.pause()
 
             input_states = [(i >> bit) & 1 for bit in range(num_inputs)]
@@ -253,10 +274,15 @@ class TruthTablePanel:
             core.resume()
 
             while not core.is_sim_stable():
+                if self._stop_event.is_set():
+                    return []
                 self._progress_info.latest_msg = (
                     f"Waiting for sim to stabilize for row {i+1} of {num_rows}..."
                 )
                 time.sleep(0.01)
+
+            if self._stop_event.is_set():
+                return []
 
             output_states = []
             for out_id in self._outputs:

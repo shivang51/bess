@@ -1,4 +1,5 @@
 #include "bess_core/scene/entt_systems.h"
+#include "bess_core/scene/connection_ops.h"
 #include "bess_core/scene/scene_base.h"
 
 #include <algorithm>
@@ -162,6 +163,67 @@ namespace Bess::Core::Canvas::ECS::Systems {
 
         syncProbes(reg, sceneState);
         return true;
+    }
+
+    void SimSyncSystem::sampleProbeFromSim(ISceneState &sceneState,
+                                           entt::entity probeEnt,
+                                           SimulationEngine &sim) {
+        auto &reg = sceneState.getRegistry();
+        if (probeEnt == entt::null || !reg.valid(probeEnt)) {
+            return;
+        }
+        const auto *probe = reg.try_get<ECS::Comps::PortProbe>(probeEnt);
+        if (!probe || probe->probedPortId == UUID::null) {
+            return;
+        }
+        const entt::entity portEnt = sceneState.findEntity(probe->probedPortId);
+        if (portEnt == entt::null || !reg.valid(portEnt)) {
+            return;
+        }
+        const auto *port = reg.try_get<ECS::Comps::Port>(portEnt);
+        if (!port || port->simId == UUID::null || port->idx < 0) {
+            return;
+        }
+
+        const auto freshState =
+            sim.getPortState(Connections::makePortRef(*port));
+        auto &portCache =
+            reg.get_or_emplace<ECS::Comps::PortStateCache>(portEnt);
+        portCache.state = freshState;
+
+        auto &hist =
+            reg.get_or_emplace<ECS::Comps::PortProbeHistory>(probeEnt);
+        if (!hist.samples.empty() &&
+            freshState.lastChangeTime < hist.samples.back().time) {
+            hist.samples.clear();
+        }
+        if (hist.samples.empty() ||
+            !samePortState(hist.samples.back().state, freshState)) {
+            hist.samples.push_back(ECS::Comps::PortProbeSample{
+                .time = freshState.lastChangeTime,
+                .state = freshState,
+            });
+            if (hist.samples.size() >
+                ECS::Comps::PortProbeHistory::kMaxSamples) {
+                hist.samples.erase(hist.samples.begin());
+            }
+        }
+    }
+
+    void SimSyncSystem::clearProbeHistory(ISceneState &sceneState,
+                                          const UUID &probeId) {
+        if (probeId == UUID::null) {
+            return;
+        }
+        auto &reg = sceneState.getRegistry();
+        const entt::entity probeEnt = sceneState.findEntity(probeId);
+        if (probeEnt == entt::null || !reg.valid(probeEnt)) {
+            return;
+        }
+        if (auto *hist =
+                reg.try_get<ECS::Comps::PortProbeHistory>(probeEnt)) {
+            hist->samples.clear();
+        }
     }
 
     void SimSyncSystem::enqueuePortCountChange(PortCountChangeEvent evt) {

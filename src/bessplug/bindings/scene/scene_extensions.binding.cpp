@@ -236,7 +236,7 @@ namespace {
     };
 
     void ensureUnloadHookRegistered() {
-        if (!Bess::Plugins::PluginManager::isIntialized) {
+        if (!Bess::Plugins::PluginManager::isInitialized) {
             return;
         }
         Bess::Plugins::PluginManager::getInstance().addUnloadHook(

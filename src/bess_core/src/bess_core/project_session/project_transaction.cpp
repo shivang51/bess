@@ -522,6 +522,7 @@ namespace Bess {
     }
 
     void ProjectTx::onDestroy() {
+        clear();
     }
 
     TxnContext ProjectTx::begin(const UUID &scene) {

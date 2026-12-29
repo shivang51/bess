@@ -53,6 +53,7 @@ class BessPlugin(Plugin):
 
     @override
     def cleanup(self):
+        self.truth_table_panel.cleanup()
         scene_api.unregister_plugin_extensions(self.name)
 
     @override

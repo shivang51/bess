@@ -1,45 +1,60 @@
+#include "bess_core/g_app_context.h"
+#include "bess_core/project_session/project_session.h"
 #include "common/bess_uuid.h"
 #include "common/types.h"
 #include "net/net.h"
 #include "sim_driver/sim_driver.h"
 #include "simulation_engine.h"
-#include "ui/project_api.h"
 
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <stdexcept>
 
 namespace py = pybind11;
 
+namespace {
+    Bess::SimEngine::SimulationEngine &requireSimEngine() {
+        auto &appCtx = Bess::GAppContext::getInstance();
+        if (!appCtx.hasSubSystem<Bess::ProjectSession>()) {
+            throw std::runtime_error("No active project session");
+        }
+        auto session = appCtx.getSubSystem<Bess::ProjectSession>();
+        if (!session) {
+            throw std::runtime_error("No active project session");
+        }
+        return session->sim();
+    }
+} // namespace
+
 std::unordered_map<Bess::UUID, Bess::SimEngine::Net>
 getNetsMap(bool update = true) {
-    return Bess::UI::Proj::sim().getNetsMap(update);
+    return requireSimEngine().getNetsMap(update);
 }
 
 void pauseSimEngine() {
-    Bess::UI::Proj::sim().setSimulationState(
+    requireSimEngine().setSimulationState(
         Bess::SimEngine::SimulationState::paused);
 }
 
 void resumeSimEngine() {
-    Bess::UI::Proj::sim().setSimulationState(
+    requireSimEngine().setSimulationState(
         Bess::SimEngine::SimulationState::running);
 }
 
 std::shared_ptr<Bess::SimEngine::Drivers::SimComponent>
 getComp(const Bess::UUID &id) {
-    return Bess::UI::Proj::sim()
+    return requireSimEngine()
         .getComponentSP<Bess::SimEngine::Drivers::SimComponent>(id);
 }
 
 bool isSimStable() {
-    return Bess::UI::Proj::sim().isSimStable();
+    return requireSimEngine().isSimStable();
 }
 
 void setOutPortState(const Bess::UUID &compId,
                      const int portIdx,
                      const Bess::SimEngine::PortState &state) {
-    auto &simEngine = Bess::UI::Proj::sim();
-    simEngine.setOutputPortState(compId, portIdx, state);
+    requireSimEngine().setOutputPortState(compId, portIdx, state);
 }
 
 void setOutPortLogicState(const Bess::UUID &compId,
@@ -51,13 +66,11 @@ void setOutPortLogicState(const Bess::UUID &compId,
 
 std::vector<Bess::SimEngine::PortState>
 getInputPortStates(const Bess::UUID &compId) {
-    auto &simEngine = Bess::UI::Proj::sim();
-    return simEngine.getInputPortStates(compId);
+    return requireSimEngine().getInputPortStates(compId);
 }
 
 bool hasSimDriver(const std::string &name) {
-    auto &simEngine = Bess::UI::Proj::sim();
-    for (const auto &driver : simEngine.getDrivers()) {
+    for (const auto &driver : requireSimEngine().getDrivers()) {
         if (driver->getName() == name)
             return true;
     }

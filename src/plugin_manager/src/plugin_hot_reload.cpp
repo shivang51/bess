@@ -69,18 +69,29 @@ namespace {
     }
 
     bool isLivePatchablePluginClass(const py::object &klass) {
+        py::object issubclass;
         try {
-            py::object issubclass =
-                py::module_::import("builtins").attr("issubclass");
-            py::module_ sceneMod = py::module_::import("bessplug.api.scene");
-            if (!py::hasattr(sceneMod, "SceneComponent")) {
-                return false;
-            }
-            return issubclass(klass, sceneMod.attr("SceneComponent"))
-                .cast<bool>();
+            issubclass = py::module_::import("builtins").attr("issubclass");
         } catch (const py::error_already_set &) {
             return false;
         }
+
+        auto checkBase = [&](const char *moduleName,
+                             const char *attrName) -> bool {
+            try {
+                py::module_ mod = py::module_::import(moduleName);
+                if (!py::hasattr(mod, attrName)) {
+                    return false;
+                }
+                return issubclass(klass, mod.attr(attrName)).cast<bool>();
+            } catch (const py::error_already_set &) {
+                return false;
+            }
+        };
+
+        return checkBase("bessplug.api.sim_engine.driver", "CompDef") ||
+               checkBase("bessplug.api.ui_hook", "UIHook") ||
+               checkBase("bessplug.api.scene", "SceneComponent");
     }
 
     bool isClassAttrSetSafe(const std::string &name) {
