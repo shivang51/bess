@@ -404,7 +404,8 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
                         const UUID &endpointBId,
                         UUID *outStartEndpointId,
                         UUID *outEndPortId,
-                        UUID *outSourcePortId) {
+                        UUID *outSourcePortId,
+                        bool adoptExistingSimEdge) {
         if (endpointAId == UUID::null || endpointBId == UUID::null) {
             return {false, "Invalid endpoint entity UUID"};
         }
@@ -504,7 +505,17 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
             }
         }
 
-        if (srcIsTrigger || dstIsTrigger) {
+        if (adoptExistingSimEdge) {
+            if (srcIsTrigger || dstIsTrigger) {
+                return {false,
+                        "Cannot adopt an existing simulation edge on a resize "
+                        "trigger"};
+            }
+            if (srcPort->kind != dstPort->kind) {
+                return {false,
+                        "Cannot connect ports with different signal kinds"};
+            }
+        } else if (srcIsTrigger || dstIsTrigger) {
             if (srcPort->kind != dstPort->kind) {
                 return {false,
                         "Cannot connect ports with different signal kinds"};
@@ -595,7 +606,8 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
                              const UUID &sceneId,
                              const UUID &portAId,
                              const UUID &portBId,
-                             ECS::Comps::WireRouteMode mode) {
+                             ECS::Comps::WireRouteMode mode,
+                             bool adoptExistingSimEdge) {
         auto scene = session.scenesV2().getSceneWithId(sceneId);
         if (!scene || !scene->getSceneState()) {
             BESS_WARN("connectPortEntities: Scene {} not found",
@@ -616,7 +628,8 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
                                                       portBId,
                                                       &startEndpointId,
                                                       &endPortId,
-                                                      &sourcePortId);
+                                                      &sourcePortId,
+                                                      adoptExistingSimEdge);
         if (!ok) {
             BESS_WARN("connectPortEntities rejected: {}", reason);
             return UUID::null;
@@ -737,18 +750,40 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
             makePortRef(reg.get<ECS::Comps::Port>(sourcePortEnt));
         const auto dstRef = makePortRef(reg.get<ECS::Comps::Port>(endEnt));
 
-        if (!sim.connectPorts(srcRef, dstRef, false)) {
-            BESS_WARN("connectPortEntities: SimulationEngine rejected edge");
-            rollbackGrown();
-            return UUID::null;
-        }
+        if (adoptExistingSimEdge) {
+            const auto bundle = sim.getConnections(srcRef.componentId);
+            bool foundEdge = false;
+            if (srcRef.index >= 0 &&
+                static_cast<size_t>(srcRef.index) < bundle.outputs.size()) {
+                for (const auto &[otherId, otherIdx] :
+                     bundle.outputs[static_cast<size_t>(srcRef.index)]) {
+                    if (otherId == dstRef.componentId &&
+                        otherIdx == dstRef.index) {
+                        foundEdge = true;
+                        break;
+                    }
+                }
+            }
+            if (!foundEdge) {
+                BESS_WARN("connectPortEntities: Expected existing simulation "
+                          "edge was not found");
+                rollbackGrown();
+                return UUID::null;
+            }
+        } else {
+            if (!sim.connectPorts(srcRef, dstRef, false)) {
+                BESS_WARN("connectPortEntities: SimulationEngine rejected edge");
+                rollbackGrown();
+                return UUID::null;
+            }
 
-        if (txnCtx) {
-            txnCtx->recordSimOp(SimTxnOp{
-                .type = SimOpType::connectPorts,
-                .src = srcRef,
-                .dst = dstRef,
-            });
+            if (txnCtx) {
+                txnCtx->recordSimOp(SimTxnOp{
+                    .type = SimOpType::connectPorts,
+                    .src = srcRef,
+                    .dst = dstRef,
+                });
+            }
         }
 
         const entt::entity connEnt = reg.create();

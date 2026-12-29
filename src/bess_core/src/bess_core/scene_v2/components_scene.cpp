@@ -189,32 +189,21 @@ namespace Bess::Core::Canvas {
                 const NodePortColumns cols =
                     measureNodePortColumns(sceneState, reg, entity, *renderer);
 
-                const float headerMinW = headerTextW + (styles.paddingX * 2.f);
-                const float leftColW =
-                    cols.inRows > 0
-                        ? ((styles.slotRadius * 2.f) +
-                           (cols.maxInLabelW > 0.f ? (4.f + cols.maxInLabelW)
-                                                   : 0.f))
-                        : 0.f;
-                float rightColW =
-                    cols.outRows > 0
-                        ? ((styles.slotRadius * 2.f) +
-                           (cols.maxOutLabelW > 0.f ? (4.f + cols.maxOutLabelW)
-                                                    : 0.f))
-                        : 0.f;
-                if (handle.def &&
+                const bool showOutputIndicator =
+                    handle.def &&
                     handle.def->getBehaviorType() ==
                         ::Bess::SimEngine::ComponentBehaviorType::output &&
-                    !(ext && ext->suppressDefaultOutputIndicators)) {
-                    rightColW += 18.f;
-                }
+                    !(ext && ext->suppressDefaultOutputIndicators);
                 const float extraBodyW = ext ? ext->minBodySize.x : 0.f;
                 const float extraBodyH = ext ? ext->minBodySize.y : 0.f;
-                const float minWidth =
-                    std::max({100.f,
-                              headerMinW,
-                              leftColW + rightColW + extraBodyW +
-                                  (styles.paddingX * 2.f) + 12.f});
+                const float minWidth = SlotsV2::computeNodeMinWidth(
+                    headerTextW,
+                    cols.maxInLabelW,
+                    cols.maxOutLabelW,
+                    cols.inRows > 0,
+                    cols.outRows > 0,
+                    showOutputIndicator,
+                    extraBodyW);
                 const float minHeight = std::max(
                     SlotsV2::computeNodeHeightForRows(std::max<size_t>(
                         1, std::max(cols.inRows, cols.outRows))),

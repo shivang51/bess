@@ -186,4 +186,39 @@ namespace Bess::Core::ActionSystem::Actions {
         bool clearPorts = false;
         bool resetView = false;
     };
+
+    struct BESS_API GetNodeInfoPayload {
+        UUID entityId = UUID::null;
+    };
+
+    struct BESS_API SceneNodeInfo {
+        UUID entityId = UUID::null;
+        UUID simId = UUID::null;
+        UUID innerSceneId = UUID::null;
+        UUID inputEntityId = UUID::null;
+        UUID outputEntityId = UUID::null;
+        std::vector<UUID> inputPortIds;
+        std::vector<UUID> outputPortIds;
+    };
+
+    struct BESS_API SetSimStatePayload {
+        ::Bess::SimEngine::SimulationState state =
+            ::Bess::SimEngine::SimulationState::paused;
+        bool waitUntilStable = false;
+        int maxWaitMs = 200;
+    };
+
+    struct BESS_API GetSimConnectionsPayload {
+        UUID simId = UUID::null;
+    };
+
+    struct BESS_API SimPortConnectionPayload {
+        ::Bess::SimEngine::PortRef src{};
+        ::Bess::SimEngine::PortRef dst{};
+        bool overrideExisting = false;
+    };
+
+    struct BESS_API ClearHistoryPayload {
+        bool markClean = false;
+    };
 } // namespace Bess::Core::ActionSystem::Actions

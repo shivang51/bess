@@ -35,6 +35,7 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
         UUID portBId = UUID::null;
         ECS::Comps::WireRouteMode routeMode =
             ECS::Comps::WireRouteMode::orthogonal;
+        bool adoptExistingSimEdge = false;
     };
 
     struct BESS_API CreateJointUserData {
@@ -142,7 +143,8 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
                         const UUID &endpointBId,
                         UUID *outStartEndpointId = nullptr,
                         UUID *outEndPortId = nullptr,
-                        UUID *outSourcePortId = nullptr);
+                        UUID *outSourcePortId = nullptr,
+                        bool adoptExistingSimEdge = false);
 
     // Compatibility wrapper around canConnectEndpoints.
     BESS_API std::pair<bool, std::string>
@@ -163,13 +165,16 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
 
     // Connects two endpoints (Port <-> Port or Joint <-> InputPort) in
     // SimulationEngine + Scene V2 inside a single ProjectTxV2 transaction.
+    // When `adoptExistingSimEdge` is true, creates only the visual wire for an
+    // edge that already exists in SimulationEngine.
     // Returns the created Connection entity UUID, or UUID::null if rejected.
     BESS_API UUID connectPortEntities(
         ProjectSession &session,
         const UUID &sceneId,
         const UUID &portAId,
         const UUID &portBId,
-        ECS::Comps::WireRouteMode mode = ECS::Comps::WireRouteMode::orthogonal);
+        ECS::Comps::WireRouteMode mode = ECS::Comps::WireRouteMode::orthogonal,
+        bool adoptExistingSimEdge = false);
 
     // Creates a standalone ConnectionJoint on `hostConnId` at `(segIdx, t)` in
     // a single ProjectTxV2 transaction.

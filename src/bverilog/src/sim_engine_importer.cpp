@@ -349,18 +349,29 @@ namespace Bess::Verilog {
         std::shared_ptr<Drivers::CompDef>
         ensureBuiltinIoDefinition(const std::string &name,
                                   SimulationEngine &engine) {
-            auto definition = findDefinitionByName(name);
-            if (definition) {
+            auto lookup = [&](const std::string &key) {
+                if (auto def = findDefinitionByName(key)) {
+                    return def;
+                }
+                if (key == "Input") {
+                    return findDefinitionByName("Digital Input");
+                }
+                if (key == "Output") {
+                    return findDefinitionByName("Digital Output");
+                }
+                return std::shared_ptr<Drivers::CompDef>{};
+            };
+
+            if (auto definition = lookup(name)) {
                 return definition;
             }
             initIO(engine);
-            definition = findDefinitionByName(name);
-            if (!definition) {
-                throw std::runtime_error(
-                    "Required built-in definition is missing from catalog: " +
-                    name);
+            if (auto definition = lookup(name)) {
+                return definition;
             }
-            return definition;
+            throw std::runtime_error(
+                "Required built-in definition is missing from catalog: " +
+                name);
         }
 
         std::shared_ptr<Drivers::CompDef>

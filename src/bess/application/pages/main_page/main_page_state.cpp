@@ -374,7 +374,6 @@ namespace Bess::Pages {
             resetProject,
             importSimulation,
             createScene,
-            updateNets,
             completed,
             failed,
         };
@@ -423,21 +422,30 @@ namespace Bess::Pages {
                 }
                 return false;
             }
-            auto scene = sess().scenes().getActiveScene();
-            if (!scene) {
+
+            auto &appCtx = Bess::GAppContext::getInstance();
+            auto projectCtx = appCtx.getSubSystem<Bess::ProjectSession>();
+            auto actionSys =
+                appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>();
+            if (!projectCtx || !actionSys) {
                 if (errorMessage) {
-                    *errorMessage = "No active scene available";
+                    *errorMessage =
+                        "Project session or action subsystem unavailable";
                 }
                 return false;
             }
 
-            auto &appCtx = Bess::GAppContext::getInstance();
-            auto projectCtx = appCtx.getSubSystem<Bess::ProjectSession>();
             auto &simEngine = projectCtx->sim();
             const auto result = Verilog::importVerilogFilesIntoSimulationEngine(
                 toFilesystemPaths(paths), simEngine);
-            populateSceneFromVerilogImportResult(result, simEngine, *scene);
-            updateNets(scene);
+            populateSceneFromVerilogImportResult(
+                result, projectCtx, *actionSys);
+            (void)actionSys->executeAction(
+                "scene.clear_history",
+                Core::ActionSystem::ActionExecCtx::forProject(projectCtx),
+                Core::ActionSystem::Actions::ClearHistoryPayload{
+                    .markClean = false,
+                });
 
             return true;
         } catch (const std::exception &ex) {
@@ -612,8 +620,13 @@ namespace Bess::Pages {
         try {
             auto &appCtx = Bess::GAppContext::getInstance();
             auto projectCtx = appCtx.getSubSystem<Bess::ProjectSession>();
+            auto actionSys =
+                appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>();
+            if (!projectCtx || !actionSys) {
+                throw std::runtime_error(
+                    "Project session or action subsystem unavailable");
+            }
             auto &simEngine = projectCtx->sim();
-            auto scene = sess().scenes().getActiveScene();
 
             switch (session.phase) {
             case VerilogImportSession::Phase::resetProject:
@@ -633,26 +646,19 @@ namespace Bess::Pages {
                 session.phase = VerilogImportSession::Phase::createScene;
                 break;
             case VerilogImportSession::Phase::createScene: {
-                if (!scene) {
-                    throw std::runtime_error("No active scene available");
-                }
                 auto res = session.stagedResult;
                 if (!res.has_value()) {
                     throw std::runtime_error(
                         "No staged result available for scene population");
                 }
                 populateSceneFromVerilogImportResult(
-                    res.value(), simEngine, *scene);
-                session.progress = 0.92f;
-                session.stageMessage = "Updating nets";
-                session.phase = VerilogImportSession::Phase::updateNets;
-
-            } break;
-            case VerilogImportSession::Phase::updateNets:
-                if (!scene) {
-                    throw std::runtime_error("No active scene available");
-                }
-                updateNets(scene);
+                    res.value(), projectCtx, *actionSys);
+                (void)actionSys->executeAction(
+                    "scene.clear_history",
+                    Core::ActionSystem::ActionExecCtx::forProject(projectCtx),
+                    Core::ActionSystem::Actions::ClearHistoryPayload{
+                        .markClean = false,
+                    });
                 session.progress = 1.f;
                 session.stageMessage = "Import complete";
                 session.phase = VerilogImportSession::Phase::completed;
@@ -660,7 +666,7 @@ namespace Bess::Pages {
                 session.finished = true;
                 session.failed = false;
                 session.stagedResult.reset();
-                break;
+            } break;
             case VerilogImportSession::Phase::completed:
             case VerilogImportSession::Phase::failed:
                 break;

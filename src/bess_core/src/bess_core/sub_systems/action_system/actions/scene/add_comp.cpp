@@ -55,13 +55,15 @@ namespace Bess::Core::ActionSystem::Actions {
         }
 
         UUID constructSimComp(
+            Canvas::ISceneState &sceneState,
             entt::registry &reg,
             const std::shared_ptr<ProjectSession> &sess,
             const glm::vec3 &pos,
             const UUID &sceneId,
             const UUID &simEngineId,
-            const std::shared_ptr<::Bess::SimEngine::Drivers::CompDef>
-                &compDef) {
+            const std::shared_ptr<::Bess::SimEngine::Drivers::CompDef> &compDef,
+            const std::string &nameOverride,
+            bool recordSimAdd) {
 
             if (compDef == nullptr) {
                 BESS_WARN("No comp def provided");
@@ -81,7 +83,7 @@ namespace Bess::Core::ActionSystem::Actions {
 
             auto txnScope = txn->beginScope(sceneId);
             auto &txnCtx = txnScope.ctx();
-            if (simEngineId != UUID::null) {
+            if (recordSimAdd && simEngineId != UUID::null) {
                 txnCtx.recordSimOp(SimTxnOp{
                     .type = SimOpType::addComp,
                     .compId = simEngineId,
@@ -129,8 +131,10 @@ namespace Bess::Core::ActionSystem::Actions {
             compTransform.scale.y =
                 Canvas::SlotsV2::computeNodeHeightForRows(maxVisualRows);
 
-            auto &label = reg.emplace<Canvas::ECS::Comps::Label>(
-                ent, effectiveDef->getName());
+            const std::string displayName =
+                !nameOverride.empty() ? nameOverride : effectiveDef->getName();
+            auto &label =
+                reg.emplace<Canvas::ECS::Comps::Label>(ent, displayName);
             initAddCompChange<Canvas::ECS::Comps::Label>(
                 changes, txnCtx, ent1.id, ent);
 
@@ -327,6 +331,8 @@ namespace Bess::Core::ActionSystem::Actions {
                 children.insert(idEnt.id);
             }
 
+            Canvas::SlotsV2::relayoutNodePorts(
+                sceneState, reg, parentEnt, nullptr, 0.f, false);
             submitChanges(changes, reg, txnCtx);
             txnScope.commit();
             return ent1.id;
@@ -340,34 +346,80 @@ namespace Bess::Core::ActionSystem::Actions {
         this->defaultTriggers = {};
         this->canExecuteCB = [](const ActionExecCtx &ctx) {
             const auto *userData = ctx.getPayload<AddCompAction::UserData>();
-            return ctx.sceneCtx.state != nullptr &&
-                   ctx.resolveSession() != nullptr && userData != nullptr &&
-                   userData->compDef != nullptr;
+            auto sess = ctx.resolveSession();
+            if (!ctx.sceneCtx.state || !sess || !userData) {
+                return false;
+            }
+            if (userData->existingSimId != UUID::null) {
+                return sess->sim().getComponentDefinition(
+                           userData->existingSimId) != nullptr;
+            }
+            return userData->compDef != nullptr;
         };
         this->executeCB = [](ActionExecCtx ctx) -> ActionResult {
             if (!ctx.sceneCtx.state) {
                 return ActionResult::failure("No active scene state");
             }
             const auto *userData = ctx.getPayload<AddCompAction::UserData>();
-            if (!userData || !userData->compDef) {
+            if (!userData) {
                 return ActionResult::failure(
-                    "Invalid payload or null CompDef for scene.add_comp");
+                    "Invalid payload for scene.add_comp");
             }
             auto sess = ctx.resolveSession();
             if (!sess) {
                 return ActionResult::failure("No active project session");
             }
 
-            auto &reg = ctx.sceneCtx.state->getRegistry();
+            auto &sceneState = *ctx.sceneCtx.state;
+            auto &reg = sceneState.getRegistry();
             const UUID sceneId = ctx.sceneCtx.sceneId;
+
+            if (userData->existingSimId != UUID::null) {
+                const auto liveDef =
+                    sess->sim().getComponentDefinition(userData->existingSimId);
+                if (!liveDef) {
+                    return ActionResult::failure(
+                        "Existing simulation component not found for "
+                        "scene.add_comp");
+                }
+                const UUID createdId =
+                    constructSimComp(sceneState,
+                                     reg,
+                                     sess,
+                                     userData->pos,
+                                     sceneId,
+                                     userData->existingSimId,
+                                     liveDef,
+                                     userData->nameOverride,
+                                     false);
+                if (createdId == UUID::null) {
+                    return ActionResult::failure(
+                        "Failed to construct scene component for existing sim "
+                        "ID");
+                }
+                return ActionResult::success(createdId);
+            }
+
+            if (!userData->compDef) {
+                return ActionResult::failure(
+                    "Invalid payload or null CompDef for scene.add_comp");
+            }
+
             const UUID simEngineId = sess->sim().addComponent(userData->compDef);
             if (simEngineId == UUID::null) {
                 return ActionResult::failure(
                     "Failed to create simulation component");
             }
 
-            const UUID createdId = constructSimComp(
-                reg, sess, userData->pos, sceneId, simEngineId, userData->compDef);
+            const UUID createdId = constructSimComp(sceneState,
+                                                    reg,
+                                                    sess,
+                                                    userData->pos,
+                                                    sceneId,
+                                                    simEngineId,
+                                                    userData->compDef,
+                                                    userData->nameOverride,
+                                                    true);
             if (createdId == UUID::null) {
                 sess->sim().deleteComponent(simEngineId);
                 return ActionResult::failure(

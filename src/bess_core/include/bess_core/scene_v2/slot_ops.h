@@ -29,7 +29,7 @@ namespace Bess::Core::Canvas {
 namespace Bess::Core::Canvas::SlotsV2 {
     // Hard cap on dynamically grown ports per side so scripts or runaway actions
     // cannot exhaust memory or break layout.
-    constexpr size_t kMaxResizablePorts = 64;
+    constexpr size_t kMaxResizablePorts = 512;
 
     // Returns real (non-trigger) child port entities on `dir`, sorted by index.
     BESS_API std::vector<entt::entity>
@@ -43,8 +43,21 @@ namespace Bess::Core::Canvas::SlotsV2 {
 
     BESS_API float computeNodeHeightForRows(size_t maxVisualRows);
 
+    BESS_API float computeNodeMinWidth(float headerTextW,
+                                       float maxInLabelW,
+                                       float maxOutLabelW,
+                                       bool hasIn,
+                                       bool hasOut,
+                                       bool showOutputIndicator,
+                                       float extraBodyW = 0.f);
+
+    BESS_API float computeMinNodeWidth(const ISceneState &state,
+                                       const entt::registry &reg,
+                                       entt::entity nodeEnt);
+
     BESS_API bool canGrowSide(const ::Bess::SimEngine::Drivers::CompDef &def,
-                              ::Bess::SimEngine::PortDirection dir);
+                              ::Bess::SimEngine::PortDirection dir,
+                              size_t count = 1);
 
     BESS_API size_t
     resolveMinAutoShrinkCount(const ::Bess::SimEngine::Drivers::CompDef &def,
@@ -60,23 +73,27 @@ namespace Bess::Core::Canvas::SlotsV2 {
                                 entt::entity nodeEnt,
                                 ::Bess::SimEngine::PortDirection dir,
                                 bool allowDisconnect = false,
-                                size_t minCount = 1);
+                                size_t minCount = 1,
+                                size_t count = 1);
 
-    // Recomputes node height and aligns all real ports and resize triggers.
+    // Recomputes node bounds and aligns all real ports and resize triggers.
     BESS_API void relayoutNodePorts(ISceneState &state,
                                     entt::registry &reg,
                                     entt::entity nodeEnt,
                                     TxnContext *txnCtx = nullptr,
-                                    float minHeight = 0.f);
+                                    float minHeight = 0.f,
+                                    bool keepTopFixed = true);
 
-    // Grows the requested side by one port in both SimulationEngine and ECS.
-    // Returns the UUID of the newly created real port on `dir` (or UUID::null).
+    // Grows the requested side by `count` ports in both SimulationEngine and
+    // ECS. Returns the UUID of the last newly created real port on `dir` (or
+    // UUID::null).
     BESS_API UUID growPortSide(ProjectSession &session,
                                const UUID &sceneId,
                                ISceneState &state,
                                entt::entity nodeEnt,
                                ::Bess::SimEngine::PortDirection dir,
-                               TxnContext *txnCtx = nullptr);
+                               TxnContext *txnCtx = nullptr,
+                               size_t count = 1);
 
     // Shrinks the requested side by removing its trailing port in both
     // SimulationEngine and ECS. When `allowDisconnect` is true, any attached

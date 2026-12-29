@@ -628,9 +628,10 @@ namespace Bess {
             }
         });
 
-        // Restore simulation components and ports, disconnect stale edges first
-        // so single-driver input ports are freed, then reconnect restored edges
-        // before ECS changes reference them.
+        // Restore simulation components and ports, then replay edge edits in
+        // exact chronological order (reversed on Undo) so multi-step rewires
+        // within one transaction (e.g. nested module bridging) never resurrect
+        // intermediate edges.
         forEachSimOp([&](const SimTxnOp &op) {
             applySimOpRestore(sim, op, isUndo);
         });
@@ -639,8 +640,6 @@ namespace Bess {
         });
         forEachSimOp([&](const SimTxnOp &op) {
             applySimOpDisconnect(sim, op, isUndo);
-        });
-        forEachSimOp([&](const SimTxnOp &op) {
             applySimOpConnect(sim, op, isUndo);
         });
         HashSet<UUID> updatedCompDefSimIds;

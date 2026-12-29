@@ -233,6 +233,21 @@ namespace Bess::Core::ActionSystem {
             return ctx;
         }
 
+        static ActionExecCtx forSceneId(std::shared_ptr<ProjectSession> session,
+                                        const UUID &sceneId) {
+            ActionExecCtx ctx;
+            ctx.projCtx.projSession = std::move(session);
+            ctx.sceneCtx.sceneId = sceneId;
+            return ctx;
+        }
+
+        static ActionExecCtx
+        forProject(std::shared_ptr<ProjectSession> session) {
+            ActionExecCtx ctx;
+            ctx.projCtx.projSession = std::move(session);
+            return ctx;
+        }
+
         std::shared_ptr<ProjectSession> resolveSession() const;
     };
 
@@ -292,6 +307,13 @@ namespace Bess::Core::ActionSystem {
             ctx.payload = std::forward<TPayload>(payload);
             return executeAction(actionName, std::move(ctx));
         }
+
+        // Executes a sequence of actions inside a single atomic transaction
+        // scope on `sceneId`, committing on success and cancelling on failure
+        // or exception.
+        ActionResult runAtomic(const std::shared_ptr<ProjectSession> &session,
+                               const UUID &sceneId,
+                               const std::function<ActionResult()> &fn);
 
         bool hasAction(const uint64_t &triggerHash) const;
 

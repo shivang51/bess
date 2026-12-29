@@ -9,8 +9,11 @@ namespace Bess::Core::ActionSystem::Actions {
         AddCompAction();
 
         struct BESS_API UserData {
-            glm::vec3 pos;
-            std::shared_ptr<::Bess::SimEngine::Drivers::CompDef> compDef;
+            glm::vec3 pos{};
+            std::shared_ptr<::Bess::SimEngine::Drivers::CompDef> compDef =
+                nullptr;
+            UUID existingSimId = UUID::null;
+            std::string nameOverride;
         };
     };
 } // namespace Bess::Core::ActionSystem::Actions

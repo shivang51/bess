@@ -274,7 +274,7 @@ namespace Bess::Core::Canvas::ModulesV2 {
             }
 
             recordCreate(nodeId, childrenComp);
-            SlotsV2::relayoutNodePorts(state, reg, nodeEnt, txnCtx);
+            SlotsV2::relayoutNodePorts(state, reg, nodeEnt, txnCtx, 0.f, false);
 
             if (scope) {
                 scope->commit();
@@ -1933,9 +1933,13 @@ namespace Bess::Core::Canvas::ModulesV2 {
                 outerLbl->text = newLabel;
                 ch.valPtr = outerLbl;
                 ownerScope->submitChange(ch);
+                SlotsV2::relayoutNodePorts(
+                    ownerState, ownerReg, modEnt, &ownerScope.ctx());
                 ownerScope.commit();
             } else {
                 outerLbl->text = newLabel;
+                SlotsV2::relayoutNodePorts(
+                    ownerState, ownerReg, modEnt, nullptr);
             }
             return;
         }

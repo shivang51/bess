@@ -22,13 +22,13 @@ add_executable(BessTests
 	    wgpu_renderer_test.cpp
 	    simulation_timing_test.cpp
 	    ui_layout_test.cpp
+    verilog_import_test.cpp
     # scene_component_clone_test.cpp
     # sim_driver_test.cpp
     # scene_state_test.cpp
     # scene_serialization_test.cpp
     # simulation_engine_test.cpp
     # hierarchical_layout_test.cpp
-    # verilog_import_test.cpp
     # connection_service_test.cpp
     # copy_paste_test.cpp
 )

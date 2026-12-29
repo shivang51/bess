@@ -1,5 +1,6 @@
 #include "bess_core/scene_v2/slot_ops.h"
 #include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
+#include "bess_core/scene_v2/component_extension_registry.h"
 #include "bess_core/scene_v2/connection_ops.h"
 #include "bess_core/scene_v2/module_ops.h"
 #include "common/logger.h"
@@ -180,7 +181,10 @@ namespace Bess::Core::Canvas::SlotsV2 {
     }
 
     size_t countVisualRows(const PortDescriptor &desc) {
-        return desc.portCount() + (desc.isResizeable ? 1u : 0u);
+        const bool hasTrigger =
+            desc.isResizeable &&
+            desc.resizePortSpec().signalKind != SignalKind::none;
+        return desc.portCount() + (hasTrigger ? 1u : 0u);
     }
 
     float computeNodeHeightForRows(size_t maxVisualRows) {
@@ -191,13 +195,114 @@ namespace Bess::Core::Canvas::SlotsV2 {
                styles.headerHeight + (styles.paddingY * 2.f);
     }
 
+    float computeNodeMinWidth(float headerTextW,
+                              float maxInLabelW,
+                              float maxOutLabelW,
+                              bool hasIn,
+                              bool hasOut,
+                              bool showOutputIndicator,
+                              float extraBodyW) {
+        const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
+        const float headerMinW = headerTextW + (styles.paddingX * 2.f);
+        const float leftColW =
+            hasIn ? ((styles.slotRadius * 2.f) +
+                     (maxInLabelW > 0.f ? (4.f + maxInLabelW) : 0.f))
+                  : 0.f;
+        float rightColW =
+            hasOut ? ((styles.slotRadius * 2.f) +
+                      (maxOutLabelW > 0.f ? (4.f + maxOutLabelW) : 0.f))
+                   : 0.f;
+        if (showOutputIndicator) {
+            rightColW += 18.f;
+        }
+        return std::max({100.f,
+                         headerMinW,
+                         leftColW + rightColW + extraBodyW +
+                             (styles.paddingX * 2.f) + 12.f});
+    }
+
+    float computeMinNodeWidth(const ISceneState &state,
+                              const entt::registry &reg,
+                              entt::entity nodeEnt) {
+        if (nodeEnt == entt::null || !reg.valid(nodeEnt)) {
+            return 100.f;
+        }
+        constexpr float kHeaderCharW = 7.5f;
+        constexpr float kPortCharW = 6.5f;
+
+        const auto *handle = reg.try_get<ECS::Comps::SimEngineHandle>(nodeEnt);
+        const auto ext =
+            (handle && handle->def)
+                ? ComponentExtensionRegistry::instance().findForCompDef(
+                      handle->def->getName())
+                : nullptr;
+
+        std::string headerText;
+        if (const auto *lbl = reg.try_get<ECS::Comps::Label>(nodeEnt);
+            lbl && !lbl->text.empty()) {
+            headerText = lbl->text;
+        } else if (handle && handle->def) {
+            headerText = handle->def->getName();
+        }
+        const float iconExtraW = (ext && !ext->icon.empty()) ? 16.f : 0.f;
+        const float headerTextW =
+            (static_cast<float>(headerText.size()) * kHeaderCharW) + iconExtraW;
+
+        float maxInLabelW = 0.f;
+        float maxOutLabelW = 0.f;
+        bool hasIn = false;
+        bool hasOut = false;
+        if (const auto *children = reg.try_get<ECS::Comps::Children>(nodeEnt)) {
+            for (const UUID &childId : children->children) {
+                const entt::entity cEnt = state.findEntity(childId);
+                if (cEnt == entt::null || !reg.valid(cEnt)) {
+                    continue;
+                }
+                const auto *port = reg.try_get<ECS::Comps::Port>(cEnt);
+                if (!port) {
+                    continue;
+                }
+                const auto *pLbl = reg.try_get<ECS::Comps::Label>(cEnt);
+                const float w =
+                    (pLbl && !pLbl->text.empty())
+                        ? (static_cast<float>(pLbl->text.size()) * kPortCharW)
+                        : 0.f;
+                if (port->dir == PortDirection::input) {
+                    hasIn = true;
+                    maxInLabelW = std::max(maxInLabelW, w);
+                } else if (port->dir == PortDirection::output) {
+                    hasOut = true;
+                    maxOutLabelW = std::max(maxOutLabelW, w);
+                }
+            }
+        }
+
+        const bool showOutputIndicator =
+            handle && handle->def &&
+            handle->def->getBehaviorType() ==
+                ::Bess::SimEngine::ComponentBehaviorType::output &&
+            !(ext && ext->suppressDefaultOutputIndicators);
+        const float extraBodyW = ext ? ext->minBodySize.x : 0.f;
+
+        return computeNodeMinWidth(headerTextW,
+                                   maxInLabelW,
+                                   maxOutLabelW,
+                                   hasIn,
+                                   hasOut,
+                                   showOutputIndicator,
+                                   extraBodyW);
+    }
+
     bool canGrowSide(const ::Bess::SimEngine::Drivers::CompDef &def,
-                     PortDirection dir) {
-        if (dir != PortDirection::input && dir != PortDirection::output) {
+                     PortDirection dir,
+                     size_t count) {
+        if (count == 0 ||
+            (dir != PortDirection::input && dir != PortDirection::output)) {
             return false;
         }
         const auto desc = descriptorFor(def, dir);
-        if (!desc.isResizeable || desc.portCount() >= kMaxResizablePorts) {
+        if (!desc.isResizeable || desc.portCount() >= kMaxResizablePorts ||
+            count > (kMaxResizablePorts - desc.portCount())) {
             return false;
         }
         if (desc.resizePortSpec().signalKind == SignalKind::none) {
@@ -205,7 +310,8 @@ namespace Bess::Core::Canvas::SlotsV2 {
         }
         if (def.keepsIOCountEqual()) {
             const auto oppDesc = descriptorFor(def, oppositeDir(dir));
-            if (oppDesc.portCount() >= kMaxResizablePorts) {
+            if (oppDesc.portCount() >= kMaxResizablePorts ||
+                count > (kMaxResizablePorts - oppDesc.portCount())) {
                 return false;
             }
         }
@@ -264,8 +370,9 @@ namespace Bess::Core::Canvas::SlotsV2 {
                        entt::entity nodeEnt,
                        PortDirection dir,
                        bool allowDisconnect,
-                       size_t minCount) {
-        if (nodeEnt == entt::null || !reg.valid(nodeEnt) ||
+                       size_t minCount,
+                       size_t count) {
+        if (count == 0 || nodeEnt == entt::null || !reg.valid(nodeEnt) ||
             (dir != PortDirection::input && dir != PortDirection::output)) {
             return false;
         }
@@ -276,37 +383,42 @@ namespace Bess::Core::Canvas::SlotsV2 {
 
         const size_t effectiveMin = std::max<size_t>(1, minCount);
         const auto desc = descriptorFor(*handle->def, dir);
-        if (!desc.isResizeable || desc.portCount() <= effectiveMin) {
+        if (!desc.isResizeable || desc.portCount() < effectiveMin + count) {
             return false;
         }
 
-        const int trailingIdx = static_cast<int>(desc.portCount() - 1);
-        const auto [trailingEnt, trailingId] =
-            findRealPortByIndex(state, reg, nodeEnt, dir, trailingIdx);
-        if (trailingEnt == entt::null) {
-            return false;
-        }
-
-        if (!allowDisconnect &&
-            isPortConnectedOrProbed(state, reg, trailingEnt, trailingId)) {
-            return false;
+        for (size_t step = 0; step < count; ++step) {
+            const int trailingIdx =
+                static_cast<int>(desc.portCount() - 1 - step);
+            const auto [trailingEnt, trailingId] =
+                findRealPortByIndex(state, reg, nodeEnt, dir, trailingIdx);
+            if (trailingEnt == entt::null) {
+                return false;
+            }
+            if (!allowDisconnect &&
+                isPortConnectedOrProbed(state, reg, trailingEnt, trailingId)) {
+                return false;
+            }
         }
 
         if (handle->def->keepsIOCountEqual()) {
             const auto oppDir = oppositeDir(dir);
             const auto oppDesc = descriptorFor(*handle->def, oppDir);
-            if (oppDesc.portCount() <= effectiveMin) {
+            if (oppDesc.portCount() < effectiveMin + count) {
                 return false;
             }
-            const int oppIdx = static_cast<int>(oppDesc.portCount() - 1);
-            const auto [oppEnt, oppId] =
-                findRealPortByIndex(state, reg, nodeEnt, oppDir, oppIdx);
-            if (oppEnt == entt::null) {
-                return false;
-            }
-            if (!allowDisconnect &&
-                isPortConnectedOrProbed(state, reg, oppEnt, oppId)) {
-                return false;
+            for (size_t step = 0; step < count; ++step) {
+                const int oppIdx =
+                    static_cast<int>(oppDesc.portCount() - 1 - step);
+                const auto [oppEnt, oppId] =
+                    findRealPortByIndex(state, reg, nodeEnt, oppDir, oppIdx);
+                if (oppEnt == entt::null) {
+                    return false;
+                }
+                if (!allowDisconnect &&
+                    isPortConnectedOrProbed(state, reg, oppEnt, oppId)) {
+                    return false;
+                }
             }
         }
 
@@ -317,7 +429,8 @@ namespace Bess::Core::Canvas::SlotsV2 {
                            entt::registry &reg,
                            entt::entity nodeEnt,
                            TxnContext *txnCtx,
-                           float minHeight) {
+                           float minHeight,
+                           bool keepTopFixed) {
         if (nodeEnt == entt::null || !reg.valid(nodeEnt)) {
             return;
         }
@@ -370,18 +483,24 @@ namespace Bess::Core::Canvas::SlotsV2 {
         const size_t maxRows = std::max<size_t>(1, std::max(inRows, outRows));
         const float targetHeight =
             std::max(minHeight, computeNodeHeightForRows(maxRows));
+        const float minWidth = computeMinNodeWidth(state, reg, nodeEnt);
+        const float targetWidth = std::max(tf->scale.x, minWidth);
 
-        if (std::abs(tf->scale.y - targetHeight) > 0.01f) {
+        if (std::abs(tf->scale.x - targetWidth) > 0.01f ||
+            std::abs(tf->scale.y - targetHeight) > 0.01f) {
             const float oldHeight = tf->scale.y;
             TxnChange tfChange;
             if (txnCtx && txnCtx->started) {
                 tfChange = txnCtx->initChange<ECS::Comps::Transform>(
                     idComp->id, ChangeType::update);
             }
+            tf->scale.x = targetWidth;
             tf->scale.y = targetHeight;
             // Keep the top edge and existing upper ports fixed while the node
             // grows or shrinks downward.
-            tf->position.y += (targetHeight - oldHeight) * 0.5f;
+            if (keepTopFixed) {
+                tf->position.y += (targetHeight - oldHeight) * 0.5f;
+            }
             if (txnCtx && txnCtx->started) {
                 tfChange.valPtr = tf;
                 txnCtx->submitChange(tfChange);
@@ -458,10 +577,10 @@ namespace Bess::Core::Canvas::SlotsV2 {
                       ISceneState &state,
                       entt::entity nodeEnt,
                       PortDirection dir,
-                      TxnContext *txnCtx) {
-        (void)sceneId;
+                      TxnContext *txnCtx,
+                      size_t count) {
         auto &reg = state.getRegistry();
-        if (nodeEnt == entt::null || !reg.valid(nodeEnt)) {
+        if (count == 0 || nodeEnt == entt::null || !reg.valid(nodeEnt)) {
             return UUID::null;
         }
         auto *handle = reg.try_get<ECS::Comps::SimEngineHandle>(nodeEnt);
@@ -478,31 +597,43 @@ namespace Bess::Core::Canvas::SlotsV2 {
         }
         handle->def = liveDef;
 
-        if (!canGrowSide(*liveDef, dir)) {
+        if (!canGrowSide(*liveDef, dir, count)) {
             return UUID::null;
         }
 
         const size_t beforeIn = liveDef->getInputPortDescriptor().portCount();
         const size_t beforeOut = liveDef->getOutputPortDescriptor().portCount();
-        const auto reqDesc = descriptorFor(*liveDef, dir);
-        const int newIdx = static_cast<int>(reqDesc.portCount());
-        const PortRef reqRef{
-            .componentId = handle->simId,
-            .direction = dir,
-            .signalKind = reqDesc.resizePortSpec().signalKind,
-            .index = newIdx,
-        };
+        const auto initialDesc = descriptorFor(*liveDef, dir);
+        const SignalKind kind = initialDesc.resizePortSpec().signalKind;
+        const size_t startCount = initialDesc.portCount();
 
-        if (!sim.addPort(reqRef, false)) {
-            return UUID::null;
+        std::vector<PortRef> addedRefs;
+        addedRefs.reserve(count);
+        for (size_t step = 0; step < count; ++step) {
+            const PortRef reqRef{
+                .componentId = handle->simId,
+                .direction = dir,
+                .signalKind = kind,
+                .index = static_cast<int>(startCount + step),
+            };
+            if (!sim.addPort(reqRef, false)) {
+                for (auto it = addedRefs.rbegin(); it != addedRefs.rend();
+                     ++it) {
+                    (void)sim.removePort(*it, true);
+                }
+                return UUID::null;
+            }
+            addedRefs.push_back(reqRef);
         }
 
         if (txnCtx && txnCtx->started) {
-            txnCtx->recordSimOp(SimTxnOp{
-                .type = SimOpType::addPort,
-                .compId = handle->simId,
-                .port = reqRef,
-            });
+            for (const PortRef &reqRef : addedRefs) {
+                txnCtx->recordSimOp(SimTxnOp{
+                    .type = SimOpType::addPort,
+                    .compId = handle->simId,
+                    .port = reqRef,
+                });
+            }
         }
 
         const auto afterInDesc = liveDef->getInputPortDescriptor();

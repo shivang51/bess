@@ -14,6 +14,9 @@
 #include "dig_module_def.h"
 #include "json/json.h"
 
+#include <chrono>
+#include <thread>
+
 namespace Bess::Core::ActionSystem {
     namespace {
         void collectEntityWithChildren(Canvas::ISceneState &sceneState,
@@ -493,9 +496,12 @@ namespace Bess::Core::ActionSystem {
             .defaultTriggers = {},
             .canExecuteCB =
                 [](const ActionExecCtx &ctx) {
-                    return ctx.getPayload<
-                               Canvas::ConnectionsV2::ConnectPortsUserData>() !=
-                               nullptr &&
+                    const auto *data = ctx.getPayload<
+                        Canvas::ConnectionsV2::ConnectPortsUserData>();
+                    return data != nullptr && data->portAId != UUID::null &&
+                           data->portBId != UUID::null &&
+                           ctx.sceneCtx.state != nullptr &&
+                           ctx.sceneCtx.sceneId != UUID::null &&
                            ctx.resolveSession() != nullptr;
                 },
             .executeCB =
@@ -513,7 +519,8 @@ namespace Bess::Core::ActionSystem {
                             ctx.sceneCtx.sceneId,
                             data->portAId,
                             data->portBId,
-                            data->routeMode);
+                            data->routeMode,
+                            data->adoptExistingSimEdge);
                     if (connId == UUID::null) {
                         return ActionResult::failure(
                             "Failed to connect ports");
@@ -1197,7 +1204,24 @@ namespace Bess::Core::ActionSystem {
                             }
                         }
                     }
+                    if (reg.all_of<Canvas::ECS::Comps::SimEngineHandle>(ent)) {
+                        Canvas::SlotsV2::relayoutNodePorts(
+                            sceneState, reg, ent, &txnCtx);
+                    }
                     if (reg.all_of<Canvas::ECS::Comps::Port>(ent)) {
+                        if (const auto *parent =
+                                reg.try_get<Canvas::ECS::Comps::Parent>(ent);
+                            parent && parent->parentId != UUID::null) {
+                            const entt::entity parentEnt =
+                                sceneState.findEntity(parent->parentId);
+                            if (parentEnt != entt::null &&
+                                reg.valid(parentEnt) &&
+                                reg.all_of<Canvas::ECS::Comps::SimEngineHandle>(
+                                    parentEnt)) {
+                                Canvas::SlotsV2::relayoutNodePorts(
+                                    sceneState, reg, parentEnt, &txnCtx);
+                            }
+                        }
                         Canvas::ModulesV2::syncOuterModulePortLabel(
                             *sess,
                             ctx.sceneCtx.sceneId,
@@ -1463,8 +1487,10 @@ namespace Bess::Core::ActionSystem {
                         return false;
                     }
                     if (data->delta > 0) {
-                        return Canvas::SlotsV2::canGrowSide(*liveDef,
-                                                            data->direction);
+                        return Canvas::SlotsV2::canGrowSide(
+                            *liveDef,
+                            data->direction,
+                            static_cast<size_t>(data->delta));
                     }
                     return Canvas::SlotsV2::canShrinkSide(
                         *ctx.sceneCtx.state,
@@ -1472,7 +1498,8 @@ namespace Bess::Core::ActionSystem {
                         ent,
                         data->direction,
                         data->allowDisconnect,
-                        1);
+                        1,
+                        static_cast<size_t>(-data->delta));
                 },
             .executeCB =
                 [](ActionExecCtx ctx) -> ActionResult {
@@ -1510,7 +1537,8 @@ namespace Bess::Core::ActionSystem {
                                 sceneState,
                                 ent,
                                 data->direction,
-                                &txnCtx);
+                                &txnCtx,
+                                static_cast<size_t>(data->delta));
                         if (createdPortId == UUID::null) {
                             txnScope.cancel();
                             return ActionResult::failure(
@@ -1520,19 +1548,22 @@ namespace Bess::Core::ActionSystem {
                         return ActionResult::success(createdPortId);
                     }
 
-                    const bool shrank = Canvas::SlotsV2::shrinkPortSide(
-                        *sess,
-                        ctx.sceneCtx.sceneId,
-                        sceneState,
-                        ent,
-                        data->direction,
-                        data->allowDisconnect,
-                        1,
-                        &txnCtx);
-                    if (!shrank) {
-                        txnScope.cancel();
-                        return ActionResult::failure(
-                            "Could not shrink port group");
+                    const size_t steps = static_cast<size_t>(-data->delta);
+                    for (size_t step = 0; step < steps; ++step) {
+                        const bool shrank = Canvas::SlotsV2::shrinkPortSide(
+                            *sess,
+                            ctx.sceneCtx.sceneId,
+                            sceneState,
+                            ent,
+                            data->direction,
+                            data->allowDisconnect,
+                            1,
+                            &txnCtx);
+                        if (!shrank) {
+                            txnScope.cancel();
+                            return ActionResult::failure(
+                                "Could not shrink port group");
+                        }
                     }
                     txnScope.commit();
                     return ActionResult::success(data->entityId);
@@ -3682,6 +3713,340 @@ namespace Bess::Core::ActionSystem {
                 },
         };
         registerAction(std::move(monitorUpdateAction));
+
+        ActionDesc getRootSceneIdAction{
+            .name = "scene.get_root_scene_id",
+            .description = "Returns the root Scene V2 UUID for the session",
+            .scope = ActionScope::project,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    auto sess = ctx.resolveSession();
+                    return sess != nullptr &&
+                           sess->scenesV2().getRootSceneId() != UUID::null;
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    if (!sess) {
+                        return ActionResult::failure(
+                            "No active project session");
+                    }
+                    const UUID rootId = sess->scenesV2().getRootSceneId();
+                    if (rootId == UUID::null) {
+                        return ActionResult::failure("No root scene available");
+                    }
+                    return ActionResult::success(rootId);
+                },
+        };
+        registerAction(std::move(getRootSceneIdAction));
+
+        ActionDesc getNodeInfoAction{
+            .name = "scene.get_node_info",
+            .description = "Reads sim handle, module metadata, and ordered "
+                           "port IDs for a Scene V2 node",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    const auto *data =
+                        ctx.getPayload<Actions::GetNodeInfoPayload>();
+                    if (!data || !ctx.sceneCtx.state ||
+                        data->entityId == UUID::null) {
+                        return false;
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    const entt::entity ent =
+                        ctx.sceneCtx.state->findEntity(data->entityId);
+                    return ent != entt::null && reg.valid(ent);
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    const auto *data =
+                        ctx.getPayload<Actions::GetNodeInfoPayload>();
+                    if (!data || !ctx.sceneCtx.state ||
+                        data->entityId == UUID::null) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for "
+                            "scene.get_node_info");
+                    }
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    const auto &reg = sceneState.getRegistry();
+                    const entt::entity ent =
+                        sceneState.findEntity(data->entityId);
+                    if (ent == entt::null || !reg.valid(ent)) {
+                        return ActionResult::failure("Entity not found");
+                    }
+
+                    Actions::SceneNodeInfo info;
+                    info.entityId = data->entityId;
+                    if (const auto *handle =
+                            reg.try_get<Canvas::ECS::Comps::SimEngineHandle>(
+                                ent)) {
+                        info.simId = handle->simId;
+                    }
+                    if (const auto *mod =
+                            reg.try_get<Canvas::ECS::Comps::Module>(ent)) {
+                        info.innerSceneId = mod->innerSceneId;
+                        info.inputEntityId = mod->inputEntityId;
+                        info.outputEntityId = mod->outputEntityId;
+                    }
+
+                    const auto inPorts = Canvas::SlotsV2::collectOrderedPorts(
+                        sceneState,
+                        reg,
+                        ent,
+                        ::Bess::SimEngine::PortDirection::input);
+                    info.inputPortIds.reserve(inPorts.size());
+                    for (const entt::entity pEnt : inPorts) {
+                        if (const auto *pId =
+                                reg.try_get<Canvas::ECS::Comps::Id>(pEnt)) {
+                            info.inputPortIds.push_back(pId->id);
+                        }
+                    }
+
+                    const auto outPorts = Canvas::SlotsV2::collectOrderedPorts(
+                        sceneState,
+                        reg,
+                        ent,
+                        ::Bess::SimEngine::PortDirection::output);
+                    info.outputPortIds.reserve(outPorts.size());
+                    for (const entt::entity pEnt : outPorts) {
+                        if (const auto *pId =
+                                reg.try_get<Canvas::ECS::Comps::Id>(pEnt)) {
+                            info.outputPortIds.push_back(pId->id);
+                        }
+                    }
+
+                    return ActionResult::success(std::move(info));
+                },
+        };
+        registerAction(std::move(getNodeInfoAction));
+
+        ActionDesc clearHistoryAction{
+            .name = "scene.clear_history",
+            .description = "Clears Scene V2 undo and redo history",
+            .scope = ActionScope::project,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    auto sess = ctx.resolveSession();
+                    return sess != nullptr &&
+                           sess->hasSubSystem<ProjectTxV2>();
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    if (!sess || !sess->hasSubSystem<ProjectTxV2>()) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+                    bool markClean = false;
+                    if (const auto *data =
+                            ctx.getPayload<Actions::ClearHistoryPayload>()) {
+                        markClean = data->markClean;
+                    }
+                    sess->getSubSystem<ProjectTxV2>()->clear(markClean);
+                    return ActionResult::success();
+                },
+        };
+        registerAction(std::move(clearHistoryAction));
+
+        ActionDesc setSimStateAction{
+            .name = "sim.set_state",
+            .description =
+                "Changes SimulationEngine run state and returns the previous "
+                "state",
+            .scope = ActionScope::project,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    return ctx.resolveSession() != nullptr &&
+                           ctx.getPayload<Actions::SetSimStatePayload>() !=
+                               nullptr;
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    const auto *data =
+                        ctx.getPayload<Actions::SetSimStatePayload>();
+                    if (!sess || !data) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for sim.set_state");
+                    }
+                    auto &sim = sess->sim();
+                    const auto prev = sim.getSimulationState();
+                    sim.setSimulationState(data->state);
+                    const int clampedWaitMs =
+                        std::clamp(data->maxWaitMs, 0, 5000);
+                    if (data->waitUntilStable && clampedWaitMs > 0) {
+                        for (int i = 0;
+                             i < clampedWaitMs && !sim.isSimStable();
+                             ++i) {
+                            std::this_thread::sleep_for(
+                                std::chrono::milliseconds(1));
+                        }
+                    }
+                    return ActionResult::success(prev);
+                },
+        };
+        registerAction(std::move(setSimStateAction));
+
+        ActionDesc getSimConnsAction{
+            .name = "sim.get_connections",
+            .description =
+                "Reads a simulation component's input and output connections",
+            .scope = ActionScope::project,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    const auto *data =
+                        ctx.getPayload<Actions::GetSimConnectionsPayload>();
+                    return ctx.resolveSession() != nullptr && data != nullptr &&
+                           data->simId != UUID::null;
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    const auto *data =
+                        ctx.getPayload<Actions::GetSimConnectionsPayload>();
+                    if (!sess || !data || data->simId == UUID::null) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for "
+                            "sim.get_connections");
+                    }
+                    return ActionResult::success(
+                        sess->sim().getConnections(data->simId));
+                },
+        };
+        registerAction(std::move(getSimConnsAction));
+
+        ActionDesc simConnectPortsAction{
+            .name = "sim.connect_ports",
+            .description =
+                "Connects two ports directly in SimulationEngine (recorded in "
+                "transaction when active)",
+            .scope = ActionScope::project,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    const auto *data =
+                        ctx.getPayload<Actions::SimPortConnectionPayload>();
+                    return ctx.resolveSession() != nullptr && data != nullptr &&
+                           data->src.componentId != UUID::null &&
+                           data->dst.componentId != UUID::null;
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    const auto *data =
+                        ctx.getPayload<Actions::SimPortConnectionPayload>();
+                    if (!sess || !data) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for sim.connect_ports");
+                    }
+                    if (!sess->sim().connectPorts(
+                            data->src, data->dst, data->overrideExisting)) {
+                        return ActionResult::failure(
+                            "SimulationEngine rejected port connection");
+                    }
+                    if (sess->hasSubSystem<ProjectTxV2>()) {
+                        auto txn = sess->getSubSystem<ProjectTxV2>();
+                        const UUID txnSceneId =
+                            ctx.sceneCtx.sceneId != UUID::null
+                                ? ctx.sceneCtx.sceneId
+                                : sess->scenesV2().getRootSceneId();
+                        if (txnSceneId != UUID::null) {
+                            auto scope = txn->beginScope(txnSceneId);
+                            scope->recordSimOp(SimTxnOp{
+                                .type = SimOpType::connectPorts,
+                                .src = data->src,
+                                .dst = data->dst,
+                            });
+                            scope.commit();
+                        }
+                    }
+                    return ActionResult::success();
+                },
+        };
+        registerAction(std::move(simConnectPortsAction));
+
+        ActionDesc simDisconnectPortsAction{
+            .name = "sim.disconnect_ports",
+            .description =
+                "Disconnects two ports directly in SimulationEngine (recorded "
+                "in transaction when active)",
+            .scope = ActionScope::project,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    const auto *data =
+                        ctx.getPayload<Actions::SimPortConnectionPayload>();
+                    return ctx.resolveSession() != nullptr && data != nullptr &&
+                           data->src.componentId != UUID::null &&
+                           data->dst.componentId != UUID::null;
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    const auto *data =
+                        ctx.getPayload<Actions::SimPortConnectionPayload>();
+                    if (!sess || !data) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for "
+                            "sim.disconnect_ports");
+                    }
+                    auto outRef = data->src;
+                    auto inRef = data->dst;
+                    if (outRef.direction ==
+                            ::Bess::SimEngine::PortDirection::input &&
+                        inRef.direction ==
+                            ::Bess::SimEngine::PortDirection::output) {
+                        std::swap(outRef, inRef);
+                    }
+
+                    bool existed = false;
+                    if (outRef.index >= 0) {
+                        const auto bundle =
+                            sess->sim().getConnections(outRef.componentId);
+                        if (static_cast<size_t>(outRef.index) <
+                            bundle.outputs.size()) {
+                            for (const auto &[otherId, otherIdx] :
+                                 bundle.outputs[static_cast<size_t>(
+                                     outRef.index)]) {
+                                if (otherId == inRef.componentId &&
+                                    otherIdx == inRef.index) {
+                                    existed = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (!existed) {
+                        return ActionResult::success(false);
+                    }
+
+                    sess->sim().deleteConnection(outRef, inRef);
+                    if (sess->hasSubSystem<ProjectTxV2>()) {
+                        auto txn = sess->getSubSystem<ProjectTxV2>();
+                        const UUID txnSceneId =
+                            ctx.sceneCtx.sceneId != UUID::null
+                                ? ctx.sceneCtx.sceneId
+                                : sess->scenesV2().getRootSceneId();
+                        if (txnSceneId != UUID::null) {
+                            auto scope = txn->beginScope(txnSceneId);
+                            scope->recordSimOp(SimTxnOp{
+                                .type = SimOpType::deleteConnection,
+                                .src = outRef,
+                                .dst = inRef,
+                            });
+                            scope.commit();
+                        }
+                    }
+                    return ActionResult::success(true);
+                },
+        };
+        registerAction(std::move(simDisconnectPortsAction));
     }
 
     void ActionSubSystem::onDestroy() {
@@ -3910,6 +4275,17 @@ namespace Bess::Core::ActionSystem {
             return false;
         }
         if (it->second.canExecuteCB) {
+            if (ctx.sceneCtx.state == nullptr &&
+                ctx.sceneCtx.sceneId != UUID::null) {
+                ActionExecCtx resolved = ctx;
+                if (auto sess = resolved.resolveSession()) {
+                    if (const auto scene = sess->scenesV2().getSceneWithId(
+                            resolved.sceneCtx.sceneId)) {
+                        resolved.sceneCtx.state = scene->getSceneState().get();
+                    }
+                }
+                return it->second.canExecuteCB(resolved);
+            }
             return it->second.canExecuteCB(ctx);
         }
         return true;
@@ -3939,6 +4315,16 @@ namespace Bess::Core::ActionSystem {
                                          actionName + "'");
         }
 
+        if (ctx.sceneCtx.state == nullptr &&
+            ctx.sceneCtx.sceneId != UUID::null) {
+            if (auto sess = ctx.resolveSession()) {
+                if (const auto scene =
+                        sess->scenesV2().getSceneWithId(ctx.sceneCtx.sceneId)) {
+                    ctx.sceneCtx.state = scene->getSceneState().get();
+                }
+            }
+        }
+
         if (it->second.canExecuteCB && !it->second.canExecuteCB(ctx)) {
             return ActionResult::failure("Action '" + actionName +
                                          "' cannot execute in current context");
@@ -3955,6 +4341,39 @@ namespace Bess::Core::ActionSystem {
         }
 
         return executeAction(*name, std::move(ctx));
+    }
+
+    ActionResult ActionSubSystem::runAtomic(
+        const std::shared_ptr<ProjectSession> &session,
+        const UUID &sceneId,
+        const std::function<ActionResult()> &fn) {
+        if (!fn) {
+            return ActionResult::failure("No callback provided for runAtomic");
+        }
+
+        std::shared_ptr<ProjectSession> sess = session;
+        if (!sess && GAppContext::getInstance().hasSubSystem<ProjectSession>()) {
+            sess = GAppContext::getInstance().getSubSystem<ProjectSession>();
+        }
+
+        if (!sess || !sess->hasSubSystem<ProjectTxV2>()) {
+            return fn();
+        }
+
+        const UUID txnSceneId =
+            sceneId != UUID::null ? sceneId : sess->scenesV2().getRootSceneId();
+        if (txnSceneId == UUID::null) {
+            return fn();
+        }
+
+        auto scope = sess->getSubSystem<ProjectTxV2>()->beginScope(txnSceneId);
+        ActionResult res = fn();
+        if (res.ok) {
+            scope.commit();
+        } else {
+            scope.cancel();
+        }
+        return res;
     }
 
     bool ActionSubSystem::hasAction(const uint64_t &triggerHash) const {
