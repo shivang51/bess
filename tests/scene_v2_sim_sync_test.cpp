@@ -29,6 +29,7 @@
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
+#include "bess_core/sub_systems/input_sub_system.h"
 #include "bess_core/viewport_client/viewport_client.h"
 #include "common/events.h"
 #include "component_catalog.h"
@@ -8462,6 +8463,10 @@ TEST_F(SceneV2SimSyncTest,
         EXPECT_GT(tf.scale.y, 40.f);
     }
 
+    // Calling group_on_nets again immediately is idempotent and must not push
+    // a duplicate undo snapshot.
+    ASSERT_TRUE(actions.executeAction("scene.group_on_nets", execCtx).ok);
+
     // Single atomic undo restores Mixed({in1, singleton}) and EmptyStale({}).
     txn->undo();
     const auto undoneGroups = collectGroups();
@@ -8480,4 +8485,160 @@ TEST_F(SceneV2SimSyncTest,
     ASSERT_TRUE(redoneGroups.contains("Net 1"));
     ASSERT_TRUE(redoneGroups.contains("Net 2"));
     EXPECT_EQ(redoneGroups.at("Mixed"), (std::unordered_set<UUID>{singleton}));
+
+    // Merging Net A and Net B into one connected net and re-running
+    // group_on_nets removes the surplus newly-emptied group instead of leaving
+    // an orphan empty frame behind, and undo restores both prior net groups.
+    ASSERT_NE(
+        actions
+            .executeAction(
+                "scene.connect_ports",
+                execCtx,
+                ConnV2::ConnectPortsUserData{
+                    .portAId =
+                        findPort(in1, Bess::SimEngine::PortDirection::output),
+                    .portBId =
+                        findPort(gate, Bess::SimEngine::PortDirection::input, 1),
+                })
+            .valueOr(UUID::null),
+        UUID::null);
+
+    ASSERT_TRUE(actions.executeAction("scene.group_on_nets", execCtx).ok);
+    const auto mergedGroups = collectGroups();
+    EXPECT_EQ(mergedGroups.size(), 2u);
+    ASSERT_TRUE(mergedGroups.contains("Mixed"));
+    ASSERT_TRUE(mergedGroups.contains("Net 1"));
+    EXPECT_FALSE(mergedGroups.contains("Net 2"));
+    EXPECT_EQ(mergedGroups.at("Mixed"), (std::unordered_set<UUID>{singleton}));
+    EXPECT_EQ(mergedGroups.at("Net 1"),
+              (std::unordered_set<UUID>{in1, out1, in2, gate, out2}));
+
+    txn->undo();
+    const auto postMergeUndoGroups = collectGroups();
+    EXPECT_EQ(postMergeUndoGroups.size(), 3u);
+    ASSERT_TRUE(postMergeUndoGroups.contains("Mixed"));
+    ASSERT_TRUE(postMergeUndoGroups.contains("Net 1"));
+    ASSERT_TRUE(postMergeUndoGroups.contains("Net 2"));
+}
+
+TEST_F(SceneV2SimSyncTest,
+       ViewportClientCursorRequestsResetOnUnhoverAndPersistOnStationaryUIHover) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace ECS = Bess::Core::Canvas::ECS;
+    namespace UI = Bess::Canvas::UI;
+    using Bess::Core::Viewport::SceneCursor;
+
+    auto &app = Bess::GAppContext::getInstance();
+    if (!app.hasSubSystem<Bess::InputSubSystem>()) {
+        app.addSubSystem<Bess::InputSubSystem>()->onInit();
+    }
+    auto inpSub = app.getSubSystem<Bess::InputSubSystem>();
+    ASSERT_NE(inpSub, nullptr);
+    inpSub->onBeginFrame();
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto *uiSys = scene->getUISystem();
+    ASSERT_NE(uiSys, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    const UUID sceneId = scene->getSceneId();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(session, &state, sceneId);
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto digInpDef = catalog.getComponentDefinition("Digital Input");
+    ASSERT_NE(digInpDef, nullptr);
+
+    const UUID inId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = {0.f, 0.f, 0.f},
+                               .compDef = digInpDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(inId, UUID::null);
+
+    const entt::entity inEnt = state.findEntity(inId);
+    ASSERT_TRUE(inEnt != entt::null);
+
+    entt::entity outPortEnt = entt::null;
+    for (const UUID &cId : reg.get<ECS::Comps::Children>(inEnt).children) {
+        const entt::entity pEnt = state.findEntity(cId);
+        if (pEnt != entt::null && reg.all_of<ECS::Comps::Port>(pEnt)) {
+            outPortEnt = pEnt;
+            break;
+        }
+    }
+    ASSERT_TRUE(outPortEnt != entt::null);
+
+    uiSys->syncEntities(state, sceneId, 1);
+    ASSERT_TRUE(reg.all_of<ECS::Comps::EntityUI>(inEnt));
+    const UUID rootWidgetId = reg.get<ECS::Comps::EntityUI>(inEnt).rootWidgetId;
+    auto *rootComp = dynamic_cast<UI::UISceneComponent *>(
+        uiSys->getUIHostState().getComponentByUuid(rootWidgetId));
+    ASSERT_NE(rootComp, nullptr);
+    ASSERT_FALSE(rootComp->getChildComponents().empty());
+    auto *rowComp = uiSys->getUIHostState().getComponentByUuid(
+        *rootComp->getChildComponents().begin());
+    ASSERT_NE(rowComp, nullptr);
+    ASSERT_FALSE(rowComp->getChildComponents().empty());
+    auto *toggle = dynamic_cast<UI::ToggleBtnComp *>(
+        uiSys->getUIHostState().getComponentByUuid(
+            *rowComp->getChildComponents().begin()));
+    ASSERT_NE(toggle, nullptr);
+    ASSERT_GE(toggle->getRuntimeId(), Bess::Core::Canvas::SceneUISystem::kUIRuntimeIdBase);
+
+    auto vpCtx = std::make_shared<Bess::Core::Viewport::ViewportContext>();
+    vpCtx->transform.size = {800.f, 600.f};
+    vpCtx->inputCtx.mousePos = {400.f, 300.f};
+    auto camera = std::make_shared<Bess::Camera>(800.f, 600.f);
+
+    Bess::Core::ViewportClient client;
+    client.init();
+    client.attachScene(scene);
+
+    Bess::Canvas::ViewportUpdateContext updCtx{
+        .isFocused = true,
+        .camera = camera,
+        .viewportCtx = vpCtx,
+        .renderer = nullptr,
+        .pickingTexture = 0,
+    };
+
+    // Frame 1: hovering a port requests pointer cursor.
+    vpCtx->inputCtx.pickingId =
+        Bess::PickingId{static_cast<uint32_t>(outPortEnt), 0u};
+    client.update(Bess::TimeMs(16.0), updCtx);
+    EXPECT_EQ(vpCtx->inputCtx.cursorRequest.cursor, SceneCursor::pointer);
+    EXPECT_TRUE(reg.all_of<ECS::Comps::EntityHovered>(outPortEnt));
+
+    // Frame 2: moving off the port onto empty canvas leaves cursorRequest at
+    // inherit (which SceneViewportPanel::applySceneCursor resolves to normal).
+    vpCtx->inputCtx.resetCursorRequest();
+    vpCtx->inputCtx.pickingId = Bess::PickingId::invalid();
+    client.update(Bess::TimeMs(16.0), updCtx);
+    EXPECT_EQ(vpCtx->inputCtx.cursorRequest.cursor, SceneCursor::inherit);
+    EXPECT_FALSE(reg.all_of<ECS::Comps::EntityHovered>(outPortEnt));
+
+    // Frame 3: stationary hover (hasMouseMoved == false) over a mounted UI
+    // widget still requests the widget's pointer cursor.
+    vpCtx->inputCtx.resetCursorRequest();
+    vpCtx->inputCtx.pickingId = Bess::PickingId{toggle->getRuntimeId(), 0u};
+    client.update(Bess::TimeMs(16.0), updCtx);
+    EXPECT_EQ(vpCtx->inputCtx.cursorRequest.cursor, SceneCursor::pointer);
+
+    // Frame 4: unfocusing clears hovered entities cleanly.
+    vpCtx->inputCtx.resetCursorRequest();
+    vpCtx->inputCtx.pickingId =
+        Bess::PickingId{static_cast<uint32_t>(outPortEnt), 0u};
+    client.update(Bess::TimeMs(16.0), updCtx);
+    ASSERT_TRUE(reg.all_of<ECS::Comps::EntityHovered>(outPortEnt));
+
+    updCtx.isFocused = false;
+    client.update(Bess::TimeMs(16.0), updCtx);
+    EXPECT_FALSE(reg.all_of<ECS::Comps::EntityHovered>(outPortEnt));
 }

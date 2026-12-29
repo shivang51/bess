@@ -81,6 +81,30 @@ namespace Bess::Core::Canvas::SceneRenderUtils {
         return v == 0.f ? 0u : std::bit_cast<uint32_t>(v);
     }
 
+    inline uint64_t computePixelHash(uint32_t w,
+                                     uint32_t h,
+                                     const std::vector<uint8_t> &bytes) noexcept {
+        uint64_t hVal = 1469598103934665603ULL;
+        auto mix = [&](uint64_t v) noexcept {
+            hVal ^= v;
+            hVal *= 1099511628211ULL;
+        };
+        mix(w);
+        mix(h);
+        mix(bytes.size());
+        // Sample up to 64 evenly spaced bytes plus the tail so hashing large
+        // textures stays negligible per frame while catching pixel edits.
+        const size_t n = bytes.size();
+        if (n > 0) {
+            const size_t step = std::max<size_t>(1, n / 64);
+            for (size_t i = 0; i < n; i += step) {
+                mix(bytes[i]);
+            }
+            mix(bytes[n - 1]);
+        }
+        return hVal;
+    }
+
     struct TextMetricKey {
         std::string text;
         uint32_t fontSizeBits = 0;

@@ -689,6 +689,26 @@ namespace Bess::Core::Canvas {
             }
         }
 
+        // Keep widget hover cursors active on stationary frames when
+        // UIComponentsLayer::handleMouseMove does not run.
+        if (ctx.viewportCtx &&
+            ctx.viewportCtx->inputCtx.cursorRequest.cursor ==
+                Viewport::SceneCursor::inherit &&
+            isUIPickingId(pickingId)) {
+            if (auto comp = m_uiHostState.getComponentByPickingId(pickingId)) {
+                if (auto *uiComp =
+                        dynamic_cast<UI::UISceneComponent *>(comp.get())) {
+                    const bool passive =
+                        (pickingId.info &
+                         PickingId::InfoFlags::passiveCursor) != 0u;
+                    ctx.viewportCtx->inputCtx.requestCursor(
+                        passive ? Viewport::SceneCursor::normal
+                                : uiComp->getCursor(),
+                        20);
+                }
+            }
+        }
+
         return result;
     }
 

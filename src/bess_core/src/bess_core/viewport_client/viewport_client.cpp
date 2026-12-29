@@ -235,7 +235,8 @@ namespace Bess::Core {
         }
 
         bool requestBoxResizeCursor(const ViewportUpdateContext &ctx,
-                                    uint32_t info) {
+                                    uint32_t info,
+                                    uint8_t priority = 2) {
             if (!ctx.viewportCtx || !isBoxResizeHandle(info)) {
                 return false;
             }
@@ -245,7 +246,7 @@ namespace Bess::Core {
             ctx.viewportCtx->inputCtx.requestCursor(
                 nwse ? Viewport::SceneCursor::resizeDiagonalNWSE
                      : Viewport::SceneCursor::resizeDiagonalNESW,
-                2);
+                priority);
             return true;
         }
 
@@ -712,6 +713,30 @@ namespace Bess::Core {
                 }
             }
         }
+
+        if (ctx.viewportCtx) {
+            if (const auto *br =
+                    std::get_if<BoxResizeInteraction>(&m_interaction)) {
+                requestBoxResizeCursor(ctx, br->handleTag, 3);
+            } else if (const auto *wd = std::get_if<WireSegmentDragInteraction>(
+                           &m_interaction);
+                       wd && wd->isActive) {
+                ctx.viewportCtx->inputCtx.requestCursor(
+                    wd->isVerticalSeg ? Viewport::SceneCursor::resizeHorizontal
+                                      : Viewport::SceneCursor::resizeVertical,
+                    3);
+            } else if (const auto *jd =
+                           std::get_if<JointSlideInteraction>(&m_interaction);
+                       jd && jd->isSliding) {
+                ctx.viewportCtx->inputCtx.requestCursor(
+                    Viewport::SceneCursor::move, 3);
+            } else if (const auto *mp =
+                           std::get_if<MonitorPanInteraction>(&m_interaction);
+                       mp && mp->isPanning) {
+                ctx.viewportCtx->inputCtx.requestCursor(
+                    Viewport::SceneCursor::move, 3);
+            }
+        }
     }
 
     void ViewportClient::handleInput(const ViewportUpdateContext &ctx) {
@@ -744,9 +769,11 @@ namespace Bess::Core {
                 }
             }
 
+            auto &appCtx = GAppContext::getInstance();
             const auto actionSubSystem =
-                GAppContext::getInstance()
-                    .getSubSystem<ActionSystem::ActionSubSystem>();
+                appCtx.hasSubSystem<ActionSystem::ActionSubSystem>()
+                    ? appCtx.getSubSystem<ActionSystem::ActionSubSystem>()
+                    : nullptr;
 
             bool handledByAction = false;
             if (actionSubSystem) {

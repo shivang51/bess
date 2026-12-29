@@ -66,6 +66,7 @@ namespace Bess::UI {
       private:
         void handleMouseMove(const glm::vec2 &mousePos);
         void applySceneCursor();
+        void resetSceneCursor();
 
         bool isInsideViewport(const glm::vec2 &pos) const;
         bool hasRenderableViewport() const;
@@ -89,20 +90,18 @@ namespace Bess::UI {
             ImGuiWindowFlags_NoDecoration;
 
       private:
-        bool m_isfirstTimeDraw = true;
         bool m_isViewportHovered = false;
         bool m_ownsPointer = false;
         bool m_pointerCaptured = false;
         bool m_edgePanCursorHidden = false;
-        ImVec2 m_localPos;
         std::string m_viewportName;
         bool m_isResized = false;
+        glm::vec2 m_contextPopupWorldPos{0.f};
         std::shared_ptr<Core::Canvas::ISceneBase> m_attachedSceneV2;
         std::shared_ptr<Core::Canvas::SchematicScene> m_schematicSceneV2;
         std::shared_ptr<Core::Renderer::ITexture> m_sceneTexture = nullptr;
         std::shared_ptr<Core::Renderer::ITexture> m_pickingTexture = nullptr;
         std::shared_ptr<Camera> m_camera = nullptr;
-        uint32_t m_gridShader = 0;
         std::shared_ptr<Core::Viewport::ViewportContext> m_viewportCtx;
         Core::ViewportClient m_client;
     };

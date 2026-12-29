@@ -603,7 +603,7 @@ namespace Bess::UI {
 
             if (ImGui::MenuItemEx("Preferences",
                                   Icons::FontAwesomeIcons::FA_GEAR,
-                                  "Ctrl+S")) {
+                                  "")) {
                 getPanel<SettingsWindow>()->show();
             }
 

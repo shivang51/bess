@@ -54,9 +54,7 @@ namespace Bess::UI {
     }
 
     bool SceneViewportPanel::hasMouseCapture() const {
-        const auto &inputCtx = m_viewportCtx->inputCtx;
-        return inputCtx.isLeftMousePressed || inputCtx.isMiddleMousePressed ||
-               inputCtx.isDragging || m_viewportCtx->selBoxCtx.draw;
+        return m_pointerCaptured || m_viewportCtx->selBoxCtx.draw;
     }
 
     void SceneViewportPanel::setEdgePanCursorHidden(bool hidden) {
@@ -160,35 +158,54 @@ namespace Bess::UI {
                                             clampedScreen.y - origin.y};
     }
 
+    void SceneViewportPanel::resetSceneCursor() {
+        auto &inputCtx = m_viewportCtx->inputCtx;
+        inputCtx.resetCursorRequest();
+
+        if (inputCtx.lastAppliedCursor !=
+                Core::Viewport::SceneCursor::inherit &&
+            inputCtx.lastAppliedCursor != Core::Viewport::SceneCursor::normal) {
+            if (auto window =
+                    Pages::MainPage::getInstance()->getParentWindow()) {
+                window->getui().setCursorNormal();
+            }
+        }
+        inputCtx.lastAppliedCursor = Core::Viewport::SceneCursor::inherit;
+    }
+
     void SceneViewportPanel::applySceneCursor() {
         if (!m_attachedSceneV2) {
+            resetSceneCursor();
             return;
         }
 
         const auto &mousePos = m_viewportCtx->inputCtx.mousePos;
-        if (mousePos.x < 0.f || mousePos.y < 0.f ||
-            mousePos.x >= m_viewportCtx->transform.size.x ||
-            mousePos.y >= m_viewportCtx->transform.size.y) {
+        const bool outOfBounds = mousePos.x < 0.f || mousePos.y < 0.f ||
+                                 mousePos.x >= m_viewportCtx->transform.size.x ||
+                                 mousePos.y >= m_viewportCtx->transform.size.y;
+        if (outOfBounds && !hasMouseCapture()) {
+            resetSceneCursor();
             return;
         }
 
         auto window = Pages::MainPage::getInstance()->getParentWindow();
         if (!window) {
+            m_viewportCtx->inputCtx.resetCursorRequest();
             return;
         }
 
         auto &inputCtx = m_viewportCtx->inputCtx;
-        const auto requestedCursor = inputCtx.cursorRequest.cursor;
-        if (requestedCursor == Core::Viewport::SceneCursor::inherit) {
-            return;
-        }
+        const auto effectiveCursor =
+            inputCtx.cursorRequest.cursor == Core::Viewport::SceneCursor::inherit
+                ? Core::Viewport::SceneCursor::normal
+                : inputCtx.cursorRequest.cursor;
 
-        if (requestedCursor == inputCtx.lastAppliedCursor) {
+        if (effectiveCursor == inputCtx.lastAppliedCursor) {
             inputCtx.resetCursorRequest();
             return;
         }
 
-        switch (requestedCursor) {
+        switch (effectiveCursor) {
         case Core::Viewport::SceneCursor::inherit:
             break;
         case Core::Viewport::SceneCursor::pointer:
@@ -217,7 +234,7 @@ namespace Bess::UI {
             break;
         }
 
-        inputCtx.lastAppliedCursor = requestedCursor;
+        inputCtx.lastAppliedCursor = effectiveCursor;
         inputCtx.resetCursorRequest();
     }
 

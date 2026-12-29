@@ -230,6 +230,7 @@ namespace Bess {
         }
         ISubSysContainer::destroy();
         m_sim.reset();
+        m_scenesV2.reset();
         m_scenes.reset();
     }
 

@@ -126,6 +126,11 @@ namespace Bess::Core::Canvas {
             SceneRenderUtils::hashCombine(
                 sig, reinterpret_cast<uintptr_t>(handle.def.get()));
             SceneRenderUtils::hashCombine(
+                sig,
+                handle.def
+                    ? static_cast<uint64_t>(handle.def->getBehaviorType())
+                    : 0u);
+            SceneRenderUtils::hashCombine(
                 sig, SceneRenderUtils::hashStringView(label.text));
             if (const auto *children = reg.try_get<ECS::Comps::Children>(entity)) {
                 SceneRenderUtils::hashCombine(sig, children->children.size());
@@ -404,30 +409,6 @@ namespace Bess::Core::Canvas {
             }
         }
 
-        uint64_t computePixelHash(uint32_t w,
-                                  uint32_t h,
-                                  const std::vector<uint8_t> &bytes) {
-            uint64_t hVal = 1469598103934665603ULL;
-            auto mix = [&](uint64_t v) {
-                hVal ^= v;
-                hVal *= 1099511628211ULL;
-            };
-            mix(w);
-            mix(h);
-            mix(bytes.size());
-            // Sample up to 64 evenly spaced bytes plus ends so hashing large
-            // textures stays negligible per frame while catching pixel edits.
-            const size_t n = bytes.size();
-            if (n > 0) {
-                const size_t step = std::max<size_t>(1, n / 64);
-                for (size_t i = 0; i < n; i += step) {
-                    mix(bytes[i]);
-                }
-                mix(bytes[n - 1]);
-            }
-            return hVal;
-        }
-
         void drawGroupNode(entt::registry &reg,
                            entt::entity entity,
                            const ECS::Comps::Transform &transform,
@@ -574,8 +555,8 @@ namespace Bess::Core::Canvas {
             if (hasPixels) {
                 auto &cache =
                     reg.get_or_emplace<ECS::Comps::ImageTextureCache>(entity);
-                const uint64_t h =
-                    computePixelHash(img.width, img.height, px->rgba8);
+                const uint64_t h = SceneRenderUtils::computePixelHash(
+                    img.width, img.height, px->rgba8);
                 if (!cache.texture || cache.uploadedWidth != img.width ||
                     cache.uploadedHeight != img.height ||
                     cache.uploadedByteCount != px->rgba8.size() ||

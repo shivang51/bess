@@ -6,6 +6,8 @@
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/scene_driver.h"
 #include "bess_core/scene_v2/slot_ops.h"
+#include "bess_core/sub_systems/action_system/action_sub_system.h"
+#include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/bess_uuid.h"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -222,23 +224,43 @@ namespace Bess::UI {
                             scenes.empty() ? 0u : activeIdx + 1u,
                             scenes.size());
 
+                auto actionSys =
+                    appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
+                        ? appCtx.getSubSystem<
+                              Core::ActionSystem::ActionSubSystem>()
+                        : nullptr;
+
+                auto openSceneById = [&](const UUID &targetId) {
+                    if (actionSys && activeScene && sceneState) {
+                        actionSys->executeAction(
+                            "scene.open_scene",
+                            Core::ActionSystem::ActionExecCtx::forScene(
+                                session,
+                                sceneState.get(),
+                                activeScene->getSceneId()),
+                            Core::ActionSystem::Actions::OpenScenePayload{
+                                .sceneId = targetId,
+                            });
+                    } else {
+                        driverV2->setActiveSceneId(targetId);
+                    }
+                };
+
                 if (scenes.size() > 1) {
                     if (ImGui::Button("Prev Scene") && activeIdx > 0 &&
                         scenes[activeIdx - 1]) {
-                        driverV2->setActiveSceneId(
-                            scenes[activeIdx - 1]->getSceneId());
+                        openSceneById(scenes[activeIdx - 1]->getSceneId());
                     }
                     ImGui::SameLine();
                     if (ImGui::Button("Next Scene") &&
                         activeIdx + 1 < scenes.size() &&
                         scenes[activeIdx + 1]) {
-                        driverV2->setActiveSceneId(
-                            scenes[activeIdx + 1]->getSceneId());
+                        openSceneById(scenes[activeIdx + 1]->getSceneId());
                     }
                     if (rootId != UUID::null && rootId != activeId) {
                         ImGui::SameLine();
                         if (ImGui::Button("Root")) {
-                            driverV2->setActiveSceneId(rootId);
+                            openSceneById(rootId);
                         }
                     }
                 }
@@ -268,16 +290,37 @@ namespace Bess::UI {
                     ImGui::TextDisabled("No active V2 scene state.");
                 }
 
-                if (session->hasSubSystem<ProjectTxV2>()) {
+                if (actionSys) {
+                    const auto projCtx =
+                        Core::ActionSystem::ActionExecCtx::forProject(session);
+                    const bool canUndo =
+                        actionSys->canExecute("proj.undo", projCtx);
+                    const bool canRedo =
+                        actionSys->canExecute("proj.redo", projCtx);
+                    ImGui::Separator();
+                    ImGui::BeginDisabled(!canUndo);
+                    if (ImGui::Button("Undo")) {
+                        actionSys->executeAction("proj.undo", projCtx);
+                    }
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(!canRedo);
+                    if (ImGui::Button("Redo")) {
+                        actionSys->executeAction("proj.redo", projCtx);
+                    }
+                    ImGui::EndDisabled();
+                } else if (session->hasSubSystem<ProjectTxV2>()) {
                     auto txn = session->getSubSystem<ProjectTxV2>();
                     ImGui::Separator();
-                    ImGui::BeginDisabled(!txn->canUndo());
+                    ImGui::BeginDisabled(txn->inTransaction() ||
+                                         !txn->canUndo());
                     if (ImGui::Button("Undo")) {
                         txn->undo();
                     }
                     ImGui::EndDisabled();
                     ImGui::SameLine();
-                    ImGui::BeginDisabled(!txn->canRedo());
+                    ImGui::BeginDisabled(txn->inTransaction() ||
+                                         !txn->canRedo());
                     if (ImGui::Button("Redo")) {
                         txn->redo();
                     }

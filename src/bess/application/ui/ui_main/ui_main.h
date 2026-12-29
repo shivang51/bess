@@ -39,7 +39,6 @@ namespace Bess::UI {
     };
 
     struct BESS_API UIState {
-        SceneViewportPanel mainViewport{"MainViewport"};
         InternalData _internalData{};
     };
 
@@ -99,7 +98,6 @@ namespace Bess::UI {
                                     const Dock &dock);
 
       private:
-        static void drawProjectExplorer();
         static void drawMenubar();
         static void drawControlsBar();
         static void drawStatusbar();

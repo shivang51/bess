@@ -73,6 +73,7 @@ namespace Bess::UI {
     }
 
     void SceneViewportPanel::onSceneV2Attached() {
+        resetSceneCursor();
         m_viewportCtx->inputCtx.pickingId = PickingId::invalid();
         m_viewportCtx->connDrawCtx.reset();
         m_viewportCtx->drawMode = Core::Viewport::ViewportDrawMode::none;
@@ -150,14 +151,8 @@ namespace Bess::UI {
         m_camera->update(ts);
         m_viewportCtx->isFocused = m_isViewportHovered;
 
-        if (driverV2 && m_viewportCtx->isFocused &&
-            m_attachedSceneV2 != driverV2->getActiveScene()) {
-            driverV2->setActiveSceneId(m_attachedSceneV2->getSceneId());
-            m_viewportCtx->inputCtx.pickingId = PickingId::invalid();
-        }
-
         Canvas::ViewportUpdateContext ctx{
-            .isFocused = m_isViewportHovered && m_wasRendered && !m_isResized,
+            .isFocused = m_ownsPointer && m_wasRendered && !m_isResized,
             .camera = m_camera,
             .viewportCtx = m_viewportCtx,
             .renderer = GAppContext::getInstance()
@@ -188,27 +183,15 @@ namespace Bess::UI {
             }
         }
 
-        if (m_isViewportHovered) {
+        if (m_ownsPointer) {
             applySceneCursor();
-        } else if (!hasMouseCapture()) {
-            m_viewportCtx->inputCtx.resetCursorRequest();
-            m_viewportCtx->inputCtx.lastAppliedCursor =
-                Core::Viewport::SceneCursor::inherit;
+        } else {
+            resetSceneCursor();
         }
     }
 
     void SceneViewportPanel::destroy() {
-        if (m_gridShader != 0) {
-            const auto renderer = GAppContext::getInstance()
-                                      .getSubSystem<RendererContext>()
-                                      ->getRenderer();
-            if (renderer != nullptr) {
-                if (m_gridShader != 0) {
-                    renderer->destroyCustomQuadShader(m_gridShader);
-                }
-            }
-            m_gridShader = 0;
-        }
+        resetSceneCursor();
         if (m_sceneTexture != nullptr) {
             m_sceneTexture->destroy();
             m_sceneTexture = nullptr;
@@ -266,7 +249,6 @@ namespace Bess::UI {
                          ImVec2(viewportPanelSize.x, viewportPanelSize.y));
             const ImVec2 imageMin = ImGui::GetItemRectMin();
             m_isViewportHovered = ImGui::IsItemHovered();
-            m_localPos = imageMin;
             m_viewportCtx->transform.pos = {imageMin.x, imageMin.y};
             updatePointer();
         } else {
@@ -284,9 +266,8 @@ namespace Bess::UI {
                 Core::Viewport::ViewportDrawMode::connection &&
             ImGui::BeginPopupContextWindow(
                 "ViewportContextMenu", ImGuiPopupFlags_MouseButtonRight)) {
-            static glm::vec2 popupWorldPos{0.f};
             if (ImGui::IsWindowAppearing() && m_camera) {
-                popupWorldPos = getSceneMousePos();
+                m_contextPopupWorldPos = getSceneMousePos();
             }
 
             auto &appCtx = GAppContext::getInstance();
@@ -313,7 +294,7 @@ namespace Bess::UI {
             auto makeCtx = [&]() {
                 auto execCtx = Core::ActionSystem::ActionExecCtx::forScene(
                     session, v2State, v2SceneId);
-                execCtx.sceneCtx.mouseWorldPos = popupWorldPos;
+                execCtx.sceneCtx.mouseWorldPos = m_contextPopupWorldPos;
                 return execCtx;
             };
 
@@ -345,7 +326,9 @@ namespace Bess::UI {
                     "scene.add_group",
                     makeCtx(),
                     Core::ActionSystem::Actions::AddGroupPayload{
-                        .pos = glm::vec3(popupWorldPos.x, popupWorldPos.y, 0.f),
+                        .pos = glm::vec3(m_contextPopupWorldPos.x,
+                                         m_contextPopupWorldPos.y,
+                                         0.f),
                         .name = "Group",
                         .wrapSelectionIfEmpty = true,
                     });
@@ -405,7 +388,7 @@ namespace Bess::UI {
                     "scene.paste",
                     makeCtx(),
                     Core::ActionSystem::Actions::PasteEntitiesPayload{
-                        .targetPos = popupWorldPos,
+                        .targetPos = m_contextPopupWorldPos,
                     });
             }
 
@@ -463,11 +446,11 @@ namespace Bess::UI {
 
         const auto *g = ImGui::GetCurrentContext();
 
-        static float checkboxWidth =
+        const float checkboxWidth =
             ImGui::CalcTextSize("W").x + g->Style.FramePadding.x + 2.f;
-        static const auto textSize = ImGui::CalcTextSize("   Schematic Mode");
-        static float size = textSize.x + checkboxWidth + (windowR * 2) +
-                            (g->Style.FramePadding.x);
+        const auto textSize = ImGui::CalcTextSize("   Schematic Mode");
+        const float size = textSize.x + checkboxWidth + (windowR * 2) +
+                           (g->Style.FramePadding.x);
 
         const auto colors = g->Style.Colors;
 
@@ -652,14 +635,17 @@ namespace Bess::UI {
     } // namespace
 
     void SceneViewportPanel::drawBottomControls() const {
+        if (!m_camera) {
+            return;
+        }
         const auto &vpMousePos = m_viewportCtx->inputCtx.mousePos;
         const auto mousePos = m_camera->toWorldPos(vpMousePos);
 
-        static const auto fixedPosLabelSize =
+        const auto fixedPosLabelSize =
             ImGui::CalcTextSize(fmtPos(99999.f, 99999.f).c_str());
-        static const float fixedWinWidth = fixedPosLabelSize.x +
-                                           ImGui::GetStyle().ItemSpacing.x +
-                                           150.0f + 50.f;
+        const float fixedWinWidth = fixedPosLabelSize.x +
+                                    ImGui::GetStyle().ItemSpacing.x + 150.0f +
+                                    50.f;
 
         const ImVec2 windowPos = {
             m_viewportCtx->transform.pos.x + m_viewportCtx->transform.size.x -

@@ -19,6 +19,56 @@
 
 namespace Bess::Core::ActionSystem {
     namespace {
+        constexpr float kDefaultGroupPad = 18.f;
+        constexpr float kGroupHeaderExtra = 22.f;
+
+        bool sameUuidSet(const OrderedSet<UUID> &a, const OrderedSet<UUID> &b) {
+            if (a.size() != b.size()) {
+                return false;
+            }
+            for (const UUID &id : a) {
+                if (!b.contains(id)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        std::pair<glm::vec2, glm::vec2>
+        computeGroupFrameBounds(const Canvas::ISceneState &sceneState,
+                                const entt::registry &reg,
+                                const OrderedSet<UUID> &members,
+                                float pad,
+                                const glm::vec2 &fallbackPos = {0.f, 0.f}) {
+            glm::vec2 minP{std::numeric_limits<float>::max()};
+            glm::vec2 maxP{std::numeric_limits<float>::lowest()};
+            bool anyBounds = false;
+            for (const UUID &mId : members) {
+                const entt::entity mEnt = sceneState.findEntity(mId);
+                if (mEnt == entt::null || !reg.valid(mEnt)) {
+                    continue;
+                }
+                if (const auto *tf =
+                        reg.try_get<Canvas::ECS::Comps::Transform>(mEnt)) {
+                    const glm::vec2 half = tf->scale * 0.5f;
+                    minP.x = std::min(minP.x, tf->position.x - half.x);
+                    minP.y = std::min(minP.y, tf->position.y - half.y);
+                    maxP.x = std::max(maxP.x, tf->position.x + half.x);
+                    maxP.y = std::max(maxP.y, tf->position.y + half.y);
+                    anyBounds = true;
+                }
+            }
+            if (!anyBounds) {
+                return {fallbackPos, {240.f, 160.f}};
+            }
+            minP.x -= pad;
+            minP.y -= (pad + kGroupHeaderExtra);
+            maxP.x += pad;
+            maxP.y += pad;
+            return {(minP + maxP) * 0.5f,
+                    glm::max(maxP - minP, glm::vec2(80.f, 60.f))};
+        }
+
         void collectEntityWithChildren(Canvas::ISceneState &sceneState,
                                        entt::registry &reg,
                                        const UUID &entityId,
@@ -2386,37 +2436,12 @@ namespace Bess::Core::ActionSystem {
                             });
                     }
 
-                    glm::vec2 framePos{payload.pos.x, payload.pos.y};
-                    glm::vec2 frameScale{240.f, 160.f};
-                    constexpr float kDefaultPad = 18.f;
-                    constexpr float kHeaderExtra = 22.f;
-
-                    if (!members.empty()) {
-                        glm::vec2 minP{std::numeric_limits<float>::max()};
-                        glm::vec2 maxP{std::numeric_limits<float>::lowest()};
-                        bool anyBounds = false;
-                        for (const UUID &mId : members) {
-                            const entt::entity mEnt = sceneState.findEntity(mId);
-                            if (const auto *tf =
-                                    reg.try_get<Canvas::ECS::Comps::Transform>(
-                                        mEnt)) {
-                                const glm::vec2 half = tf->scale * 0.5f;
-                                minP.x = std::min(minP.x, tf->position.x - half.x);
-                                minP.y = std::min(minP.y, tf->position.y - half.y);
-                                maxP.x = std::max(maxP.x, tf->position.x + half.x);
-                                maxP.y = std::max(maxP.y, tf->position.y + half.y);
-                                anyBounds = true;
-                            }
-                        }
-                        if (anyBounds) {
-                            minP.x -= kDefaultPad;
-                            minP.y -= (kDefaultPad + kHeaderExtra);
-                            maxP.x += kDefaultPad;
-                            maxP.y += kDefaultPad;
-                            framePos = (minP + maxP) * 0.5f;
-                            frameScale = maxP - minP;
-                        }
-                    }
+                    const auto [framePos, frameScale] = computeGroupFrameBounds(
+                        sceneState,
+                        reg,
+                        members,
+                        kDefaultGroupPad,
+                        {payload.pos.x, payload.pos.y});
 
                     auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
                     auto &txnCtx = txnScope.ctx();
@@ -2465,7 +2490,7 @@ namespace Bess::Core::ActionSystem {
                     auto &groupComp = reg.emplace<Canvas::ECS::Comps::GroupNode>(
                         ent,
                         Canvas::ECS::Comps::GroupNode{
-                            .padding = kDefaultPad,
+                            .padding = kDefaultGroupPad,
                             .memberIds = std::move(members),
                         });
 
@@ -2620,47 +2645,6 @@ namespace Bess::Core::ActionSystem {
                         return ActionResult::success(static_cast<size_t>(0));
                     }
 
-                    constexpr float kDefaultPad = 18.f;
-                    constexpr float kHeaderExtra = 22.f;
-
-                    auto computeGroupFrame =
-                        [&](const OrderedSet<UUID> &members,
-                            float pad) -> std::pair<glm::vec2, glm::vec2> {
-                        glm::vec2 minP{std::numeric_limits<float>::max()};
-                        glm::vec2 maxP{std::numeric_limits<float>::lowest()};
-                        bool anyBounds = false;
-                        for (const UUID &mId : members) {
-                            const entt::entity mEnt =
-                                sceneState.findEntity(mId);
-                            if (mEnt == entt::null || !reg.valid(mEnt)) {
-                                continue;
-                            }
-                            if (const auto *tf =
-                                    reg.try_get<Canvas::ECS::Comps::Transform>(
-                                        mEnt)) {
-                                const glm::vec2 half = tf->scale * 0.5f;
-                                minP.x =
-                                    std::min(minP.x, tf->position.x - half.x);
-                                minP.y =
-                                    std::min(minP.y, tf->position.y - half.y);
-                                maxP.x =
-                                    std::max(maxP.x, tf->position.x + half.x);
-                                maxP.y =
-                                    std::max(maxP.y, tf->position.y + half.y);
-                                anyBounds = true;
-                            }
-                        }
-                        if (!anyBounds) {
-                            return {{0.f, 0.f}, {240.f, 160.f}};
-                        }
-                        minP.x -= pad;
-                        minP.y -= (pad + kHeaderExtra);
-                        maxP.x += pad;
-                        maxP.y += pad;
-                        return {(minP + maxP) * 0.5f,
-                                glm::max(maxP - minP, glm::vec2(80.f, 60.f))};
-                    };
-
                     // Inspect existing groups so we can strip reassigned
                     // members and reuse groups that become (or already are)
                     // empty, updating each group at most once in ProjectTxV2.
@@ -2710,39 +2694,82 @@ namespace Bess::Core::ActionSystem {
                         }
                     }
 
+                    std::vector<bool> reusedFlags(existingGroups.size(), false);
+                    constexpr size_t kUnmatched =
+                        std::numeric_limits<size_t>::max();
+                    std::vector<size_t> assignedGroupIdx(nets.size(),
+                                                         kUnmatched);
+
+                    // First preserve exact member-set matches so re-running
+                    // group_on_nets keeps existing group identities stable and
+                    // avoids swapping groups when UUIDs sort differently.
+                    for (size_t netIdx = 0; netIdx < nets.size(); ++netIdx) {
+                        for (const size_t gIdx : reusableIndices) {
+                            if (reusedFlags[gIdx]) {
+                                continue;
+                            }
+                            const auto &grp =
+                                reg.get<Canvas::ECS::Comps::GroupNode>(
+                                    existingGroups[gIdx].ent);
+                            if (sameUuidSet(grp.memberIds, nets[netIdx])) {
+                                assignedGroupIdx[netIdx] = gIdx;
+                                reusedFlags[gIdx] = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    size_t reuseCursor = 0;
+                    for (size_t netIdx = 0; netIdx < nets.size(); ++netIdx) {
+                        if (assignedGroupIdx[netIdx] != kUnmatched) {
+                            continue;
+                        }
+                        while (reuseCursor < reusableIndices.size() &&
+                               reusedFlags[reusableIndices[reuseCursor]]) {
+                            ++reuseCursor;
+                        }
+                        if (reuseCursor < reusableIndices.size()) {
+                            const size_t gIdx = reusableIndices[reuseCursor++];
+                            assignedGroupIdx[netIdx] = gIdx;
+                            reusedFlags[gIdx] = true;
+                        }
+                    }
+
                     auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
                     auto &txnCtx = txnScope.ctx();
 
-                    std::vector<bool> reusedFlags(existingGroups.size(), false);
-                    size_t reuseCursor = 0;
                     for (size_t netIdx = 0; netIdx < nets.size(); ++netIdx) {
                         const std::string netName =
                             std::format("Net {}", netIdx + 1);
-                        if (reuseCursor < reusableIndices.size()) {
-                            const size_t gIdx = reusableIndices[reuseCursor++];
-                            reusedFlags[gIdx] = true;
+                        if (assignedGroupIdx[netIdx] != kUnmatched) {
+                            const size_t gIdx = assignedGroupIdx[netIdx];
                             const auto &plan = existingGroups[gIdx];
                             auto &grp =
                                 reg.get<Canvas::ECS::Comps::GroupNode>(plan.ent);
                             const auto [framePos, frameScale] =
-                                computeGroupFrame(nets[netIdx], grp.padding);
+                                computeGroupFrameBounds(
+                                    sceneState, reg, nets[netIdx], grp.padding);
 
-                            auto grpCh =
-                                txnCtx.initChange<Canvas::ECS::Comps::GroupNode>(
+                            if (!sameUuidSet(grp.memberIds, nets[netIdx])) {
+                                auto grpCh = txnCtx.initChange<
+                                    Canvas::ECS::Comps::GroupNode>(
                                     plan.id, ChangeType::update);
-                            grp.memberIds = nets[netIdx];
-                            grpCh.valPtr = &grp;
-                            txnCtx.submitChange(grpCh);
+                                grp.memberIds = nets[netIdx];
+                                grpCh.valPtr = &grp;
+                                txnCtx.submitChange(grpCh);
+                            }
 
                             if (auto *lbl =
                                     reg.try_get<Canvas::ECS::Comps::Label>(
                                         plan.ent)) {
-                                auto lblCh =
-                                    txnCtx.initChange<Canvas::ECS::Comps::Label>(
+                                if (lbl->text != netName) {
+                                    auto lblCh = txnCtx.initChange<
+                                        Canvas::ECS::Comps::Label>(
                                         plan.id, ChangeType::update);
-                                lbl->text = netName;
-                                lblCh.valPtr = lbl;
-                                txnCtx.submitChange(lblCh);
+                                    lbl->text = netName;
+                                    lblCh.valPtr = lbl;
+                                    txnCtx.submitChange(lblCh);
+                                }
                             } else {
                                 auto &newLbl =
                                     reg.emplace<Canvas::ECS::Comps::Label>(
@@ -2757,18 +2784,27 @@ namespace Bess::Core::ActionSystem {
                             if (auto *tf =
                                     reg.try_get<Canvas::ECS::Comps::Transform>(
                                         plan.ent)) {
-                                auto tfCh = txnCtx.initChange<
-                                    Canvas::ECS::Comps::Transform>(
-                                    plan.id, ChangeType::update);
-                                tf->position = {
-                                    framePos.x, framePos.y, tf->position.z};
-                                tf->scale = frameScale;
-                                tfCh.valPtr = tf;
-                                txnCtx.submitChange(tfCh);
+                                const glm::vec2 prevPos{
+                                    tf->position.x, tf->position.y};
+                                if (glm::length(prevPos - framePos) > 1e-3f ||
+                                    glm::length(tf->scale - frameScale) >
+                                        1e-3f) {
+                                    auto tfCh = txnCtx.initChange<
+                                        Canvas::ECS::Comps::Transform>(
+                                        plan.id, ChangeType::update);
+                                    tf->position = {
+                                        framePos.x, framePos.y, tf->position.z};
+                                    tf->scale = frameScale;
+                                    tfCh.valPtr = tf;
+                                    txnCtx.submitChange(tfCh);
+                                }
                             }
                         } else {
                             const auto [framePos, frameScale] =
-                                computeGroupFrame(nets[netIdx], kDefaultPad);
+                                computeGroupFrameBounds(sceneState,
+                                                        reg,
+                                                        nets[netIdx],
+                                                        kDefaultGroupPad);
                             const entt::entity ent = reg.create();
                             auto &idComp =
                                 reg.emplace<Canvas::ECS::Comps::Id>(ent);
@@ -2788,7 +2824,7 @@ namespace Bess::Core::ActionSystem {
                                 reg.emplace<Canvas::ECS::Comps::GroupNode>(
                                     ent,
                                     Canvas::ECS::Comps::GroupNode{
-                                        .padding = kDefaultPad,
+                                        .padding = kDefaultGroupPad,
                                         .memberIds = nets[netIdx],
                                     });
 
@@ -2806,13 +2842,19 @@ namespace Bess::Core::ActionSystem {
                         }
                     }
 
-                    // Update any non-reused existing group that lost members.
+                    // Update surviving groups that lost members and remove
+                    // surplus groups that became empty after net reassignment.
+                    OrderedSet<UUID> emptiedGroupsToDestroy;
                     for (size_t idx = 0; idx < existingGroups.size(); ++idx) {
                         if (reusedFlags[idx] ||
                             !existingGroups[idx].hadAssignedMember) {
                             continue;
                         }
                         const auto &plan = existingGroups[idx];
+                        if (plan.remainingMembers.empty()) {
+                            emptiedGroupsToDestroy.insert(plan.id);
+                            continue;
+                        }
                         auto &grp =
                             reg.get<Canvas::ECS::Comps::GroupNode>(plan.ent);
                         auto grpCh =
@@ -2821,9 +2863,39 @@ namespace Bess::Core::ActionSystem {
                         grp.memberIds = plan.remainingMembers;
                         grpCh.valPtr = &grp;
                         txnCtx.submitChange(grpCh);
+
+                        if (auto *tf =
+                                reg.try_get<Canvas::ECS::Comps::Transform>(
+                                    plan.ent)) {
+                            const auto [framePos, frameScale] =
+                                computeGroupFrameBounds(sceneState,
+                                                        reg,
+                                                        plan.remainingMembers,
+                                                        grp.padding);
+                            const glm::vec2 prevPos{
+                                tf->position.x, tf->position.y};
+                            if (glm::length(prevPos - framePos) > 1e-3f ||
+                                glm::length(tf->scale - frameScale) > 1e-3f) {
+                                auto tfCh = txnCtx.initChange<
+                                    Canvas::ECS::Comps::Transform>(
+                                    plan.id, ChangeType::update);
+                                tf->position = {
+                                    framePos.x, framePos.y, tf->position.z};
+                                tf->scale = frameScale;
+                                tfCh.valPtr = tf;
+                                txnCtx.submitChange(tfCh);
+                            }
+                        }
                     }
 
-                    txnScope.commit();
+                    if (!emptiedGroupsToDestroy.empty()) {
+                        Canvas::ConnectionsV2::detachAndDestroyEntities(
+                            sceneState, reg, emptiedGroupsToDestroy, &txnCtx);
+                    }
+
+                    if (!txnCtx.currentChanges.empty()) {
+                        txnScope.commit();
+                    }
                     return ActionResult::success(nets.size());
                 },
         };
