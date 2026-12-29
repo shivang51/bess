@@ -15,6 +15,7 @@
 #include "bess_core/scene/connection_ops.h"
 #include "bess_core/scene/entt_components.h"
 #include "bess_core/scene/entt_systems.h"
+#include "bess_core/scene/group_ops.h"
 #include "bess_core/scene/layout_ops.h"
 #include "bess_core/scene/module_ops.h"
 #include "bess_core/scene/monitor_ops.h"
@@ -5964,7 +5965,8 @@ TEST_F(SceneSimSyncTest,
     ASSERT_TRUE(g1Ent != entt::null && reg.all_of<ECS::Comps::GroupNode>(g1Ent));
     EXPECT_EQ(reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.size(), 2u);
 
-    // Grouping compB into a second group atomically moves it out of group1.
+    // Grouping compB inside group1 creates a nested sub-group group2 inside
+    // group1 while keeping single-parent membership for compB.
     reg.clear<ECS::Comps::Selected>();
     reg.emplace<ECS::Comps::Selected>(state.findEntity(compB));
     const UUID group2Id =
@@ -5972,15 +5974,17 @@ TEST_F(SceneSimSyncTest,
     ASSERT_NE(group2Id, UUID::null);
     const entt::entity g2Ent = state.findEntity(group2Id);
     ASSERT_TRUE(g2Ent != entt::null);
-    EXPECT_EQ(reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.size(), 1u);
+    EXPECT_EQ(reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.size(), 2u);
     EXPECT_TRUE(reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.contains(compA));
+    EXPECT_TRUE(
+        reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.contains(group2Id));
     EXPECT_FALSE(
         reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.contains(compB));
     EXPECT_EQ(reg.get<ECS::Comps::GroupNode>(g2Ent).memberIds.size(), 1u);
     EXPECT_TRUE(reg.get<ECS::Comps::GroupNode>(g2Ent).memberIds.contains(compB));
 
     // Moving compA into group2 via set_group_style(addMembers) moves it out of
-    // group1 atomically; undo restores it back to group1.
+    // group1 atomically (leaving group1 holding only group2); undo restores it.
     ASSERT_TRUE(actions
                     .executeAction("scene.set_group_style",
                                    execCtx,
@@ -5989,10 +5993,15 @@ TEST_F(SceneSimSyncTest,
                                        .addMembers = std::vector<UUID>{compA},
                                    })
                     .ok);
-    EXPECT_TRUE(reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.empty());
+    EXPECT_EQ(reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.size(), 1u);
+    EXPECT_TRUE(
+        reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.contains(group2Id));
+    EXPECT_FALSE(
+        reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.contains(compA));
     EXPECT_EQ(reg.get<ECS::Comps::GroupNode>(g2Ent).memberIds.size(), 2u);
     txn->undo();
     EXPECT_TRUE(reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.contains(compA));
+    EXPECT_EQ(reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.size(), 2u);
     EXPECT_EQ(reg.get<ECS::Comps::GroupNode>(g2Ent).memberIds.size(), 1u);
 
     // Removing compB from group2 via set_group_style(removeMembers) ungroups it.
@@ -9104,4 +9113,204 @@ TEST_F(SceneSimSyncTest, SchematicWireSegmentDragAndHoverUseSchematicRoute) {
     EXPECT_NEAR(splitPts[prepHead.activeSegIdx].y,
                 draggedPts[0].y - 25.f,
                 0.5f);
+}
+
+TEST_F(SceneSimSyncTest,
+       NestedGroupsCreateDragBoundsZOrderUngroupAndCycleGuard) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace Canvas = Bess::Core::Canvas;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    const UUID sceneId = scene->getSceneId();
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(session, &state, sceneId);
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto inpDef = catalog.getComponentDefinition("Digital Input");
+    ASSERT_NE(inpDef, nullptr);
+
+    auto addNode = [&](glm::vec3 pos) -> UUID {
+        return actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = pos,
+                               .compDef = inpDef,
+                           })
+            .valueOr(UUID::null);
+    };
+
+    const UUID idA = addNode({0.f, 0.f, 0.f});
+    const UUID idB = addNode({160.f, 0.f, 0.f});
+    const UUID idC = addNode({360.f, 0.f, 0.f});
+    ASSERT_NE(idA, UUID::null);
+    ASSERT_NE(idB, UUID::null);
+    ASSERT_NE(idC, UUID::null);
+
+    // 1. Group A and B into G1.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(idA));
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(idB));
+    ASSERT_TRUE(actions.canExecute("scene.add_group", execCtx));
+    const UUID g1Id =
+        actions.executeAction("scene.add_group", execCtx).valueOr(UUID::null);
+    ASSERT_NE(g1Id, UUID::null);
+
+    // 2. Select G1, A, B, and C (simulating box selection) -> scene.add_group
+    // creates outer group G2 containing {G1, C} while keeping G1 = {A, B}.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(g1Id));
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(idA));
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(idB));
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(idC));
+    ASSERT_TRUE(actions.canExecute("scene.add_group", execCtx));
+    const UUID g2Id =
+        actions.executeAction("scene.add_group", execCtx).valueOr(UUID::null);
+    ASSERT_NE(g2Id, UUID::null);
+
+    const entt::entity g1Ent = state.findEntity(g1Id);
+    const entt::entity g2Ent = state.findEntity(g2Id);
+    const auto &g1 = reg.get<ECS::Comps::GroupNode>(g1Ent);
+    const auto &g2 = reg.get<ECS::Comps::GroupNode>(g2Ent);
+    EXPECT_EQ(g1.memberIds.size(), 2u);
+    EXPECT_TRUE(g1.memberIds.contains(idA));
+    EXPECT_TRUE(g1.memberIds.contains(idB));
+    EXPECT_EQ(g2.memberIds.size(), 2u);
+    EXPECT_TRUE(g2.memberIds.contains(g1Id));
+    EXPECT_TRUE(g2.memberIds.contains(idC));
+
+    EXPECT_EQ(Canvas::Groups::computeGroupDepth(state, reg, g2Id), 0);
+    EXPECT_EQ(Canvas::Groups::computeGroupDepth(state, reg, g1Id), 1);
+
+    // 3. Cycle guard: trying to nest G2 inside G1 (or G1 inside G1) must be
+    // rejected without mutating G1 or G2.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.set_group_style",
+                                   execCtx,
+                                   Actions::SetGroupStylePayload{
+                                       .entityId = g1Id,
+                                       .addMembers = std::vector<UUID>{g2Id,
+                                                                       g1Id},
+                                   })
+                    .ok);
+    EXPECT_FALSE(reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.contains(g2Id));
+    EXPECT_FALSE(reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.contains(g1Id));
+    EXPECT_TRUE(reg.get<ECS::Comps::GroupNode>(g2Ent).memberIds.contains(g1Id));
+
+    // 4. Bottom-up bounds update: move A far left and run updateAllGroupBounds
+    // once -> G2 strictly encloses G1's updated bounds in the same pass.
+    reg.get<ECS::Comps::Transform>(state.findEntity(idA)).position.x = -200.f;
+    Canvas::Groups::updateAllGroupBounds(state, reg);
+    const auto &g1Tf = reg.get<ECS::Comps::Transform>(g1Ent);
+    const auto &g2Tf = reg.get<ECS::Comps::Transform>(g2Ent);
+    EXPECT_LT(g2Tf.position.x - (g2Tf.scale.x * 0.5f),
+              g1Tf.position.x - (g1Tf.scale.x * 0.5f));
+    EXPECT_GT(g2Tf.position.x + (g2Tf.scale.x * 0.5f),
+              g1Tf.position.x + (g1Tf.scale.x * 0.5f));
+    EXPECT_LT(g2Tf.position.y - (g2Tf.scale.y * 0.5f),
+              g1Tf.position.y - (g1Tf.scale.y * 0.5f));
+    EXPECT_GT(g2Tf.position.y + (g2Tf.scale.y * 0.5f),
+              g1Tf.position.y + (g1Tf.scale.y * 0.5f));
+
+    // 5. Z-order: outer group G2 stays strictly behind inner group G1 EVEN when
+    // G2 is selected and G1 is not.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(g2Ent);
+    scene->updateDrawOrder(true);
+    EXPECT_LT(scene->getEntityDrawZ(g2Ent), scene->getEntityDrawZ(g1Ent));
+
+    // 6. Transitive members of G2 includes G1, A, B, and C (for nested drag).
+    Bess::OrderedSet<UUID> transitive;
+    Canvas::Groups::collectTransitiveMembers(state, reg, g2Id, transitive);
+    EXPECT_EQ(transitive.size(), 4u);
+    EXPECT_TRUE(transitive.contains(g1Id));
+    EXPECT_TRUE(transitive.contains(idA));
+    EXPECT_TRUE(transitive.contains(idB));
+    EXPECT_TRUE(transitive.contains(idC));
+
+    // 7. Sub-grouping inside an existing group: select {A, B} inside G1 without
+    // selecting G1 -> creates G0 nested inside G1 (depth 2).
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(idA));
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(idB));
+    const UUID g0Id =
+        actions.executeAction("scene.add_group", execCtx).valueOr(UUID::null);
+    ASSERT_NE(g0Id, UUID::null);
+    EXPECT_EQ(Canvas::Groups::computeGroupDepth(state, reg, g0Id), 2);
+    EXPECT_TRUE(reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.contains(g0Id));
+    EXPECT_FALSE(reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.contains(idA));
+    EXPECT_FALSE(reg.get<ECS::Comps::GroupNode>(g1Ent).memberIds.contains(idB));
+
+    // 8. Ungrouping middle group G1 promotes G0 up into G2 and removes G1 from
+    // G2 cleanly, and Undo restores the exact 3-level hierarchy.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(g1Ent);
+    ASSERT_TRUE(actions.executeAction("scene.ungroup", execCtx).ok);
+    EXPECT_TRUE(state.findEntity(g1Id) == entt::null);
+    const auto &g2AfterUngroup = reg.get<ECS::Comps::GroupNode>(g2Ent);
+    EXPECT_FALSE(g2AfterUngroup.memberIds.contains(g1Id));
+    EXPECT_TRUE(g2AfterUngroup.memberIds.contains(g0Id));
+    EXPECT_TRUE(g2AfterUngroup.memberIds.contains(idC));
+    EXPECT_EQ(Canvas::Groups::computeGroupDepth(state, reg, g0Id), 1);
+
+    txn->undo();
+    const entt::entity g1Restored = state.findEntity(g1Id);
+    ASSERT_TRUE(g1Restored != entt::null);
+    EXPECT_TRUE(reg.get<ECS::Comps::GroupNode>(g2Ent).memberIds.contains(g1Id));
+    EXPECT_FALSE(
+        reg.get<ECS::Comps::GroupNode>(g2Ent).memberIds.contains(g0Id));
+    EXPECT_EQ(Canvas::Groups::computeGroupDepth(state, reg, g0Id), 2);
+}
+
+TEST_F(SceneSimSyncTest, ConnectionPreviewDoesNotAutoAlignOrLoopOnStartSlot) {
+    namespace Connections = Bess::Core::Canvas::Connections;
+
+    Connections::WireRouteInput routeIn;
+    routeIn.mode = ECS::Comps::WireRouteMode::orthogonal;
+    routeIn.startPos = {100.f, 50.f};
+    routeIn.startParentPos = {60.f, 50.f};
+    routeIn.startParentSize = {80.f, 50.f};
+    routeIn.hasStartBounds = true;
+
+    std::vector<glm::vec2> pts;
+
+    // 1. Cursor sitting on the start slot (< 2px) draws no preview wire.
+    routeIn.endPos = {100.8f, 50.4f};
+    EXPECT_FALSE(Connections::computeConnectionPreviewRoute(
+        routeIn, false, routeIn.startPos, routeIn.endPos, pts));
+    EXPECT_TRUE(pts.empty());
+
+    // 2. Free cursor near or behind the start slot (no hovered target) draws a
+    // direct 2-point line straight to the cursor without looping around the
+    // start gate or auto-aligning a horizontal stub.
+    for (const glm::vec2 cursor : {glm::vec2{112.f, 58.f},
+                                   glm::vec2{85.f, 65.f},
+                                   glm::vec2{100.f, 90.f}}) {
+        routeIn.endPos = cursor;
+        ASSERT_TRUE(Connections::computeConnectionPreviewRoute(
+            routeIn, false, routeIn.startPos, cursor, pts));
+        ASSERT_EQ(pts.size(), 2u);
+        EXPECT_FLOAT_EQ(pts[0].x, routeIn.startPos.x);
+        EXPECT_FLOAT_EQ(pts[0].y, routeIn.startPos.y);
+        EXPECT_FLOAT_EQ(pts[1].x, cursor.x);
+        EXPECT_FLOAT_EQ(pts[1].y, cursor.y);
+    }
+
+    // 3. Once snapped to a real target endpoint, preview shows the full routed
+    // orthogonal wire path.
+    routeIn.endPos = {260.f, 130.f};
+    routeIn.endParentPos = {300.f, 130.f};
+    routeIn.endParentSize = {80.f, 50.f};
+    routeIn.hasEndBounds = true;
+    ASSERT_TRUE(Connections::computeConnectionPreviewRoute(
+        routeIn, true, routeIn.startPos, routeIn.endPos, pts));
+    EXPECT_GE(pts.size(), 4u);
+    EXPECT_FLOAT_EQ(pts.front().x, routeIn.startPos.x);
+    EXPECT_FLOAT_EQ(pts.front().y, routeIn.startPos.y);
+    EXPECT_FLOAT_EQ(pts.back().x, routeIn.endPos.x);
+    EXPECT_FLOAT_EQ(pts.back().y, routeIn.endPos.y);
 }

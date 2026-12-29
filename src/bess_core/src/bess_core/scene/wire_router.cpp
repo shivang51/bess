@@ -295,6 +295,25 @@ namespace Bess::Core::Canvas::Connections {
         simplifyCollinear(outPoints);
     }
 
+    bool computeConnectionPreviewRoute(const WireRouteInput &routeIn,
+                                       bool hasHoverTarget,
+                                       const glm::vec2 &startWorldPos,
+                                       const glm::vec2 &endWorldPos,
+                                       std::vector<glm::vec2> &outPoints) {
+        outPoints.clear();
+        if (glm::distance(startWorldPos, endWorldPos) < 2.f) {
+            return false;
+        }
+        if (!hasHoverTarget) {
+            outPoints.reserve(2);
+            outPoints.push_back(startWorldPos);
+            outPoints.push_back(endWorldPos);
+            return true;
+        }
+        computeWireRoute(routeIn, outPoints);
+        return outPoints.size() >= 2;
+    }
+
     bool getWireSegmentOrientation(const std::vector<glm::vec2> &points,
                                    ECS::Comps::WireRouteMode mode,
                                    uint32_t segIdx,

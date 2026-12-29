@@ -3,6 +3,7 @@
 #include "bess_core/project_session/project_transaction.h"
 #include "bess_core/scene/connection_ops.h"
 #include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/group_ops.h"
 #include "bess_core/scene/layout_ops.h"
 #include "bess_core/scene/module_ops.h"
 #include "bess_core/scene/monitor_ops.h"
@@ -19,8 +20,9 @@
 
 namespace Bess::Core::ActionSystem {
     namespace {
-        constexpr float kDefaultGroupPad = 18.f;
-        constexpr float kGroupHeaderExtra = 22.f;
+        using Canvas::Groups::computeGroupFrameBounds;
+        using Canvas::Groups::kDefaultGroupPad;
+        using Canvas::Groups::kGroupHeaderExtra;
 
         bool sameUuidSet(const OrderedSet<UUID> &a, const OrderedSet<UUID> &b) {
             if (a.size() != b.size()) {
@@ -32,41 +34,6 @@ namespace Bess::Core::ActionSystem {
                 }
             }
             return true;
-        }
-
-        std::pair<glm::vec2, glm::vec2>
-        computeGroupFrameBounds(const Canvas::ISceneState &sceneState,
-                                const entt::registry &reg,
-                                const OrderedSet<UUID> &members,
-                                float pad,
-                                const glm::vec2 &fallbackPos = {0.f, 0.f}) {
-            glm::vec2 minP{std::numeric_limits<float>::max()};
-            glm::vec2 maxP{std::numeric_limits<float>::lowest()};
-            bool anyBounds = false;
-            for (const UUID &mId : members) {
-                const entt::entity mEnt = sceneState.findEntity(mId);
-                if (mEnt == entt::null || !reg.valid(mEnt)) {
-                    continue;
-                }
-                if (const auto *tf =
-                        reg.try_get<Canvas::ECS::Comps::Transform>(mEnt)) {
-                    const glm::vec2 half = tf->scale * 0.5f;
-                    minP.x = std::min(minP.x, tf->position.x - half.x);
-                    minP.y = std::min(minP.y, tf->position.y - half.y);
-                    maxP.x = std::max(maxP.x, tf->position.x + half.x);
-                    maxP.y = std::max(maxP.y, tf->position.y + half.y);
-                    anyBounds = true;
-                }
-            }
-            if (!anyBounds) {
-                return {fallbackPos, {240.f, 160.f}};
-            }
-            minP.x -= pad;
-            minP.y -= (pad + kGroupHeaderExtra);
-            maxP.x += pad;
-            maxP.y += pad;
-            return {(minP + maxP) * 0.5f,
-                    glm::max(maxP - minP, glm::vec2(80.f, 60.f))};
         }
 
         void collectEntityWithChildren(Canvas::ISceneState &sceneState,
@@ -2378,11 +2345,7 @@ namespace Bess::Core::ActionSystem {
                     const auto &reg = ctx.sceneCtx.state->getRegistry();
                     auto selView = reg.view<Canvas::ECS::Comps::Selected>();
                     for (const auto ent : selView) {
-                        if (!reg.any_of<Canvas::ECS::Comps::Port,
-                                        Canvas::ECS::Comps::Parent,
-                                        Canvas::ECS::Comps::Connection,
-                                        Canvas::ECS::Comps::ConnectionJoint,
-                                        Canvas::ECS::Comps::GroupNode>(ent)) {
+                        if (Canvas::Groups::isGroupableEntity(reg, ent)) {
                             return true;
                         }
                     }
@@ -2416,14 +2379,7 @@ namespace Bess::Core::ActionSystem {
                     OrderedSet<UUID> members;
                     auto tryAddMember = [&](const UUID &mId) {
                         const entt::entity mEnt = sceneState.findEntity(mId);
-                        if (mEnt == entt::null || !reg.valid(mEnt)) {
-                            return;
-                        }
-                        if (reg.any_of<Canvas::ECS::Comps::Port,
-                                       Canvas::ECS::Comps::Parent,
-                                       Canvas::ECS::Comps::Connection,
-                                       Canvas::ECS::Comps::ConnectionJoint,
-                                       Canvas::ECS::Comps::GroupNode>(mEnt)) {
+                        if (!Canvas::Groups::isGroupableEntity(reg, mEnt)) {
                             return;
                         }
                         members.insert(mId);
@@ -2442,6 +2398,33 @@ namespace Bess::Core::ActionSystem {
                             });
                     }
 
+                    members = Canvas::Groups::pruneRedundantDescendants(
+                        sceneState, reg, members);
+
+                    // If every member belongs to the same existing parent group
+                    // (and that parent is not itself being grouped), place the
+                    // new sub-group inside that parent group.
+                    UUID commonParentId = UUID::null;
+                    if (!members.empty()) {
+                        bool first = true;
+                        for (const UUID &mId : members) {
+                            const UUID pId = Canvas::Groups::findParentGroup(
+                                sceneState, reg, mId);
+                            if (first) {
+                                commonParentId = pId;
+                                first = false;
+                            } else if (pId != commonParentId) {
+                                commonParentId = UUID::null;
+                                break;
+                            }
+                        }
+                        if (commonParentId != UUID::null &&
+                            members.contains(commonParentId)) {
+                            commonParentId = UUID::null;
+                        }
+                    }
+
+                    Canvas::Groups::updateAllGroupBounds(sceneState, reg);
                     const auto [framePos, frameScale] = computeGroupFrameBounds(
                         sceneState,
                         reg,
@@ -2452,8 +2435,13 @@ namespace Bess::Core::ActionSystem {
                     auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
                     auto &txnCtx = txnScope.ctx();
 
+                    const entt::entity ent = reg.create();
+                    auto &idComp = reg.emplace<Canvas::ECS::Comps::Id>(ent);
+                    const UUID entId = idComp.id;
+
                     // Keep single-folder membership by removing newly grouped
-                    // members from any existing group inside the same undo step.
+                    // members from any existing group inside the same undo step
+                    // (and linking into commonParentId if sub-grouping).
                     if (!members.empty()) {
                         reg.view<Canvas::ECS::Comps::Id,
                                  Canvas::ECS::Comps::GroupNode>()
@@ -2476,14 +2464,14 @@ namespace Bess::Core::ActionSystem {
                                 for (const UUID &mId : members) {
                                     existing.memberIds.erase(mId);
                                 }
+                                if (gId.id == commonParentId) {
+                                    existing.memberIds.insert(entId);
+                                }
                                 ch.valPtr = &existing;
                                 txnCtx.submitChange(ch);
                             });
                     }
 
-                    const entt::entity ent = reg.create();
-                    auto &idComp = reg.emplace<Canvas::ECS::Comps::Id>(ent);
-                    const UUID entId = idComp.id;
                     auto &lblComp = reg.emplace<Canvas::ECS::Comps::Label>(
                         ent, payload.name);
                     auto &dragComp =
@@ -3080,7 +3068,83 @@ namespace Bess::Core::ActionSystem {
                         }
                     }
 
+                    // Promote direct members of dissolved nested groups up into
+                    // any surviving parent group and prune destroyed group IDs.
                     if (!groupsToDestroy.empty()) {
+                        std::vector<UUID> survivingParentIds;
+                        reg.view<Canvas::ECS::Comps::Id,
+                                 Canvas::ECS::Comps::GroupNode>()
+                            .each([&](entt::entity,
+                                      const Canvas::ECS::Comps::Id &gId,
+                                      const Canvas::ECS::Comps::GroupNode &grp) {
+                                if (groupsToDestroy.contains(gId.id)) {
+                                    return;
+                                }
+                                for (const UUID &dId : groupsToDestroy) {
+                                    if (grp.memberIds.contains(dId)) {
+                                        survivingParentIds.push_back(gId.id);
+                                        break;
+                                    }
+                                }
+                            });
+
+                        for (const UUID &parentId : survivingParentIds) {
+                            const entt::entity pEnt =
+                                sceneState.findEntity(parentId);
+                            if (pEnt == entt::null || !reg.valid(pEnt)) {
+                                continue;
+                            }
+                            auto &parentGrp =
+                                reg.get<Canvas::ECS::Comps::GroupNode>(pEnt);
+                            auto ch = txnCtx.initChange<
+                                Canvas::ECS::Comps::GroupNode>(
+                                parentId, ChangeType::update);
+
+                            HashSet<UUID> expanded;
+                            bool changed = true;
+                            while (changed) {
+                                changed = false;
+                                std::vector<UUID> toExpand;
+                                for (const UUID &mId : parentGrp.memberIds) {
+                                    if (groupsToDestroy.contains(mId)) {
+                                        toExpand.push_back(mId);
+                                    }
+                                }
+                                for (const UUID &dId : toExpand) {
+                                    parentGrp.memberIds.erase(dId);
+                                    changed = true;
+                                    if (!expanded.insert(dId).second) {
+                                        continue;
+                                    }
+                                    const entt::entity dEnt =
+                                        sceneState.findEntity(dId);
+                                    if (dEnt == entt::null || !reg.valid(dEnt)) {
+                                        continue;
+                                    }
+                                    const auto *dGrp = reg.try_get<
+                                        Canvas::ECS::Comps::GroupNode>(dEnt);
+                                    if (!dGrp) {
+                                        continue;
+                                    }
+                                    for (const UUID &childId : dGrp->memberIds) {
+                                        if (childId == parentId ||
+                                            selectedMembers.contains(childId)) {
+                                            continue;
+                                        }
+                                        const entt::entity cEnt =
+                                            sceneState.findEntity(childId);
+                                        if (cEnt != entt::null &&
+                                            reg.valid(cEnt)) {
+                                            parentGrp.memberIds.insert(childId);
+                                        }
+                                    }
+                                }
+                            }
+
+                            ch.valPtr = &parentGrp;
+                            txnCtx.submitChange(ch);
+                        }
+
                         Canvas::Connections::detachAndDestroyEntities(
                             sceneState, reg, groupsToDestroy, &txnCtx);
                     }
@@ -3169,21 +3233,29 @@ namespace Bess::Core::ActionSystem {
                     }
                     std::vector<UUID> addedIds;
                     if (data->addMembers.has_value()) {
+                        OrderedSet<UUID> candidates;
                         for (const UUID &mId : *data->addMembers) {
                             if (mId == data->entityId) {
                                 continue;
                             }
                             const entt::entity mEnt = sceneState.findEntity(mId);
-                            if (mEnt != entt::null && reg.valid(mEnt) &&
-                                !reg.any_of<Canvas::ECS::Comps::Port,
-                                            Canvas::ECS::Comps::Parent,
-                                            Canvas::ECS::Comps::Connection,
-                                            Canvas::ECS::Comps::ConnectionJoint,
-                                            Canvas::ECS::Comps::GroupNode>(
-                                    mEnt)) {
-                                group.memberIds.insert(mId);
-                                addedIds.push_back(mId);
+                            if (!Canvas::Groups::isGroupableEntity(reg, mEnt)) {
+                                continue;
                             }
+                            // Reject self-nesting or ancestor-into-descendant
+                            // cycles.
+                            if (Canvas::Groups::isGroupOrDescendant(
+                                    sceneState, reg, mId, data->entityId)) {
+                                continue;
+                            }
+                            candidates.insert(mId);
+                        }
+                        const OrderedSet<UUID> accepted =
+                            Canvas::Groups::pruneRedundantDescendants(
+                                sceneState, reg, candidates);
+                        for (const UUID &mId : accepted) {
+                            group.memberIds.insert(mId);
+                            addedIds.push_back(mId);
                         }
                     }
                     ch.valPtr = &group;

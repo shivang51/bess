@@ -2,6 +2,7 @@
 #include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
 #include "bess_core/scene/connection_ops.h"
 #include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/group_ops.h"
 #include "bess_core/scene/monitor_ops.h"
 #include "bess_core/scene/scene_ui_system.h"
 #include "bess_core/scene/schematic_scene.h"
@@ -1357,14 +1358,22 @@ namespace Bess::Core {
                                      Canvas::ECS::Comps::Dragable>();
             for (const auto &ent : selView) {
                 draggedEnts.insert(ent);
-                if (const auto *group =
-                        reg.try_get<Canvas::ECS::Comps::GroupNode>(ent)) {
-                    for (const UUID &mId : group->memberIds) {
-                        const entt::entity mEnt = sceneState->findEntity(mId);
-                        if (mEnt != entt::null && reg.valid(mEnt) &&
-                            reg.all_of<Canvas::ECS::Comps::Transform,
-                                       Canvas::ECS::Comps::Dragable>(mEnt)) {
-                            draggedEnts.insert(mEnt);
+                if (reg.all_of<Canvas::ECS::Comps::GroupNode>(ent)) {
+                    if (const auto *idComp =
+                            reg.try_get<Canvas::ECS::Comps::Id>(ent);
+                        idComp && idComp->id != UUID::null) {
+                        OrderedSet<UUID> transitiveIds;
+                        Canvas::Groups::collectTransitiveMembers(
+                            *sceneState, reg, idComp->id, transitiveIds);
+                        for (const UUID &mId : transitiveIds) {
+                            const entt::entity mEnt =
+                                sceneState->findEntity(mId);
+                            if (mEnt != entt::null && reg.valid(mEnt) &&
+                                reg.all_of<Canvas::ECS::Comps::Transform,
+                                           Canvas::ECS::Comps::Dragable>(
+                                    mEnt)) {
+                                draggedEnts.insert(mEnt);
+                            }
                         }
                     }
                 }
@@ -1590,6 +1599,8 @@ namespace Bess::Core {
                     }
                 }
 
+                const bool isSchematic =
+                    ctx.viewportCtx && ctx.viewportCtx->isSchematicMode();
                 const entt::entity targetPortEnt =
                     resolvePortEntity(*sceneState,
                                       reg,
@@ -1597,7 +1608,8 @@ namespace Bess::Core {
                                       mouseWorld,
                                       startPortId,
                                       snapRadius,
-                                      preferredDir);
+                                      preferredDir,
+                                      isSchematic);
                 if (targetPortEnt != entt::null) {
                     Canvas::Connections::ConnectPortsUserData userData;
                     userData.portAId = startPortId;
@@ -1666,13 +1678,17 @@ namespace Bess::Core {
                     return;
                 }
 
+                const bool isSchematic =
+                    ctx.viewportCtx && ctx.viewportCtx->isSchematicMode();
                 const entt::entity clickedAnyPort =
                     resolvePortEntity(*sceneState,
                                       reg,
                                       pickingId,
                                       mouseWorld,
                                       UUID::null,
-                                      getStartPortHitRadius());
+                                      getStartPortHitRadius(),
+                                      std::nullopt,
+                                      isSchematic);
                 const entt::entity clickedAnyJoint =
                     resolveJointEntity(*sceneState,
                                        reg,
@@ -1832,13 +1848,17 @@ namespace Bess::Core {
                 return;
             }
 
+            const bool isSchematic =
+                ctx.viewportCtx && ctx.viewportCtx->isSchematicMode();
             const entt::entity startPortEnt =
                 resolvePortEntity(*sceneState,
                                   reg,
                                   pickingId,
                                   mouseWorld,
                                   UUID::null,
-                                  getStartPortHitRadius());
+                                  getStartPortHitRadius(),
+                                  std::nullopt,
+                                  isSchematic);
             if (startPortEnt != entt::null) {
                 const UUID clickedPortId =
                     reg.get<Canvas::ECS::Comps::Id>(startPortEnt).id;

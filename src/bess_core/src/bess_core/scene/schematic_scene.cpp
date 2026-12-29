@@ -2,6 +2,7 @@
 #include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
 #include "bess_core/scene/connection_ops.h"
 #include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/group_ops.h"
 #include "bess_core/scene/monitor_ops.h"
 #include "bess_core/scene/schematic_symbol_registry.h"
 #include "bess_core/scene/slot_ops.h"
@@ -777,6 +778,7 @@ namespace Bess::Core::Canvas {
             float storedZ = 0.f;
             float area = 0.f;
             uint64_t order = 0;
+            int groupDepth = 0;
             bool isSelected = false;
         };
 
@@ -788,6 +790,7 @@ namespace Bess::Core::Canvas {
         for (const entt::entity entity : rootView) {
             const auto &tf = rootView.get<ECS::Comps::Transform>(entity);
             const UUID &id = rootView.get<ECS::Comps::Id>(entity).id;
+            const bool isGroup = reg.all_of<ECS::Comps::GroupNode>(entity);
             OrderEntry entry{
                 .entity = entity,
                 .id = id,
@@ -796,10 +799,13 @@ namespace Bess::Core::Canvas {
                 .storedZ = tf.position.z,
                 .area = std::max(0.f, tf.scale.x) * std::max(0.f, tf.scale.y),
                 .order = m_drawOrder[id],
+                .groupDepth = isGroup ? Groups::computeGroupDepth(
+                                            *m_sceneState, reg, id)
+                                      : 0,
                 .isSelected = allowSelectionBoost &&
                               reg.all_of<ECS::Comps::Selected>(entity),
             };
-            if (reg.all_of<ECS::Comps::GroupNode>(entity)) {
+            if (isGroup) {
                 groups.push_back(entry);
             } else if (reg.all_of<ECS::Comps::ImageNode>(entity)) {
                 images.push_back(entry);
@@ -808,13 +814,17 @@ namespace Bess::Core::Canvas {
             }
         }
 
+        // Outer groups always render behind inner nested groups even when
+        // selected so child groups remain visible and pickable.
         std::ranges::sort(groups, [](const OrderEntry &a, const OrderEntry &b) {
-            return std::tuple(a.isSelected ? 1 : 0,
+            return std::tuple(a.groupDepth,
                               -a.area,
+                              a.isSelected ? 1 : 0,
                               a.order,
                               static_cast<uint64_t>(a.id)) <
-                   std::tuple(b.isSelected ? 1 : 0,
+                   std::tuple(b.groupDepth,
                               -b.area,
+                              b.isSelected ? 1 : 0,
                               b.order,
                               static_cast<uint64_t>(b.id));
         });
@@ -915,6 +925,8 @@ namespace Bess::Core::Canvas {
             MonitorOps::syncMonitors(*m_sceneState, *view.simEngine);
         }
 
+        Groups::updateAllGroupBounds(*m_sceneState,
+                                     m_sceneState->getRegistry());
         updateDrawOrder(view.viewportCtx != nullptr);
         ++m_schematicFrameSeq;
         if (m_schematicFrameSeq == 0) {
@@ -1740,7 +1752,12 @@ namespace Bess::Core::Canvas {
         routeIn.mode = ECS::Comps::WireRouteMode::orthogonal;
 
         std::vector<glm::vec2> previewPoints;
-        Connections::computeWireRoute(routeIn, previewPoints);
+        const bool hasPreviewWire = Connections::computeConnectionPreviewRoute(
+            routeIn,
+            connCtx.hasHoverTarget,
+            connCtx.startWorldPos,
+            connCtx.endWorldPos,
+            previewPoints);
 
         Renderer::Color color = ViewportTheme::colors.ghostWire;
         if (connCtx.hasHoverTarget) {
@@ -1750,13 +1767,15 @@ namespace Bess::Core::Canvas {
                         : ViewportTheme::colors.error.withAlpha(0.85f);
         }
 
-        Connections::drawWirePath(view.renderer,
-                                    previewPoints,
-                                    routeIn.mode,
-                                    color,
-                                    1.8f,
-                                    kGhostWireZ,
-                                    PickingId::invalid());
+        if (hasPreviewWire) {
+            Connections::drawWirePath(view.renderer,
+                                      previewPoints,
+                                      routeIn.mode,
+                                      color,
+                                      1.8f,
+                                      kGhostWireZ,
+                                      PickingId::invalid());
+        }
 
         if (connCtx.isHoveringWireForJoint) {
             Core::Renderer::CircleProps previewDot;

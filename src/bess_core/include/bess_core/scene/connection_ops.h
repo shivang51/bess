@@ -219,6 +219,17 @@ namespace Bess::Core::Canvas::Connections {
     BESS_API void computeWireRoute(const WireRouteInput &input,
                                    std::vector<glm::vec2> &outPoints);
 
+    // Computes preview wire waypoints while dragging a new connection. Suppresses
+    // zero-length previews on the start slot, draws a direct line to free cursor
+    // positions without auto-aligning or looping around the start node, and uses
+    // the full routed wire once snapped to a target endpoint.
+    BESS_API bool
+    computeConnectionPreviewRoute(const WireRouteInput &routeIn,
+                                  bool hasHoverTarget,
+                                  const glm::vec2 &startWorldPos,
+                                  const glm::vec2 &endWorldPos,
+                                  std::vector<glm::vec2> &outPoints);
+
     // Queries whether segment `segIdx` of an orthogonal wire is vertical or
     // horizontal. Returns true for ALL orthogonal segments (head, interior, and
     // tail) and false for bezier or out-of-range indices.

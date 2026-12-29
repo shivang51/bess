@@ -3,6 +3,7 @@
 #include "bess_core/scene/component_extension_registry.h"
 #include "bess_core/scene/connection_ops.h"
 #include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/group_ops.h"
 #include "bess_core/scene/monitor_ops.h"
 #include "bess_core/scene/scene_base.h"
 #include "bess_core/scene/slot_ops.h"
@@ -368,45 +369,9 @@ namespace Bess::Core::Canvas {
                 };
             }
 
-            // Wrap non-empty GroupNode frames tightly around their members.
-            constexpr float kGroupHeaderExtra = 22.f;
-            auto groupView =
-                reg.view<ECS::Comps::GroupNode, ECS::Comps::Transform>();
-            for (const entt::entity entity : groupView) {
-                const auto &group =
-                    groupView.get<ECS::Comps::GroupNode>(entity);
-                if (group.memberIds.empty()) {
-                    continue;
-                }
-                glm::vec2 minP{std::numeric_limits<float>::max()};
-                glm::vec2 maxP{std::numeric_limits<float>::lowest()};
-                bool anyBounds = false;
-                for (const UUID &mId : group.memberIds) {
-                    const entt::entity mEnt = sceneState.findEntity(mId);
-                    if (mEnt == entt::null || !reg.valid(mEnt)) {
-                        continue;
-                    }
-                    if (const auto *mTf =
-                            reg.try_get<ECS::Comps::Transform>(mEnt)) {
-                        const glm::vec2 half = mTf->scale * 0.5f;
-                        minP.x = std::min(minP.x, mTf->position.x - half.x);
-                        minP.y = std::min(minP.y, mTf->position.y - half.y);
-                        maxP.x = std::max(maxP.x, mTf->position.x + half.x);
-                        maxP.y = std::max(maxP.y, mTf->position.y + half.y);
-                        anyBounds = true;
-                    }
-                }
-                if (anyBounds) {
-                    minP.x -= group.padding;
-                    minP.y -= (group.padding + kGroupHeaderExtra);
-                    maxP.x += group.padding;
-                    maxP.y += group.padding;
-                    auto &tf = groupView.get<ECS::Comps::Transform>(entity);
-                    const glm::vec2 center = (minP + maxP) * 0.5f;
-                    tf.position = {center.x, center.y, tf.position.z};
-                    tf.scale = glm::max(maxP - minP, glm::vec2(80.f, 60.f));
-                }
-            }
+            // Wrap non-empty GroupNode frames bottom-up so nested groups stay
+            // tightly enclosed without frame lag.
+            Groups::updateAllGroupBounds(sceneState, reg);
         }
 
         void drawGroupNode(entt::registry &reg,
@@ -1187,6 +1152,7 @@ namespace Bess::Core::Canvas {
             float storedZ = 0.f;
             float area = 0.f;
             uint64_t order = 0;
+            int groupDepth = 0;
             bool isSelected = false;
         };
 
@@ -1198,6 +1164,7 @@ namespace Bess::Core::Canvas {
         for (const entt::entity entity : rootView) {
             const auto &tf = rootView.get<ECS::Comps::Transform>(entity);
             const UUID &id = rootView.get<ECS::Comps::Id>(entity).id;
+            const bool isGroup = reg.all_of<ECS::Comps::GroupNode>(entity);
             OrderEntry entry{
                 .entity = entity,
                 .id = id,
@@ -1206,10 +1173,13 @@ namespace Bess::Core::Canvas {
                 .storedZ = tf.position.z,
                 .area = std::max(0.f, tf.scale.x) * std::max(0.f, tf.scale.y),
                 .order = m_drawOrder[id],
+                .groupDepth = isGroup ? Groups::computeGroupDepth(
+                                            *m_sceneState, reg, id)
+                                      : 0,
                 .isSelected = allowSelectionBoost &&
                               reg.all_of<ECS::Comps::Selected>(entity),
             };
-            if (reg.all_of<ECS::Comps::GroupNode>(entity)) {
+            if (isGroup) {
                 groups.push_back(entry);
             } else if (reg.all_of<ECS::Comps::ImageNode>(entity)) {
                 images.push_back(entry);
@@ -1218,13 +1188,17 @@ namespace Bess::Core::Canvas {
             }
         }
 
+        // Outer groups always render behind inner nested groups even when
+        // selected so child groups remain visible and pickable.
         std::ranges::sort(groups, [](const OrderEntry &a, const OrderEntry &b) {
-            return std::tuple(a.isSelected ? 1 : 0,
+            return std::tuple(a.groupDepth,
                               -a.area,
+                              a.isSelected ? 1 : 0,
                               a.order,
                               static_cast<uint64_t>(a.id)) <
-                   std::tuple(b.isSelected ? 1 : 0,
+                   std::tuple(b.groupDepth,
                               -b.area,
+                              b.isSelected ? 1 : 0,
                               b.order,
                               static_cast<uint64_t>(b.id));
         });
@@ -1623,7 +1597,12 @@ namespace Bess::Core::Canvas {
         routeIn.mode = ECS::Comps::WireRouteMode::orthogonal;
 
         std::vector<glm::vec2> previewPoints;
-        Connections::computeWireRoute(routeIn, previewPoints);
+        const bool hasPreviewWire = Connections::computeConnectionPreviewRoute(
+            routeIn,
+            connCtx.hasHoverTarget,
+            connCtx.startWorldPos,
+            connCtx.endWorldPos,
+            previewPoints);
 
         Renderer::Color color = ViewportTheme::colors.ghostWire;
         if (connCtx.hasHoverTarget) {
@@ -1634,13 +1613,15 @@ namespace Bess::Core::Canvas {
 
         // Keep ghost preview below connected wires, joints, and components so
         // GPU picking always hits the target port, joint, or wire segment.
-        Connections::drawWirePath(view.renderer,
-                                    previewPoints,
-                                    routeIn.mode,
-                                    color,
-                                    2.5f,
-                                    kGhostWireZ,
-                                    PickingId::invalid());
+        if (hasPreviewWire) {
+            Connections::drawWirePath(view.renderer,
+                                      previewPoints,
+                                      routeIn.mode,
+                                      color,
+                                      2.5f,
+                                      kGhostWireZ,
+                                      PickingId::invalid());
+        }
 
         if (connCtx.isHoveringWireForJoint) {
             constexpr float kJointDiamondRotRad = 0.7853981633974483f;

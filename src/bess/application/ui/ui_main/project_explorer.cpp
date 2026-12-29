@@ -57,7 +57,10 @@ namespace Bess::UI {
             std::string searchText;
             bool isSelected = false;
             bool nameMatches = true;
+            bool hasVisibleContent = false;
             std::vector<UUID> memberIds;
+            std::vector<UUID> childGroupIds;
+            std::vector<UUID> visibleChildGroupIds;
             std::vector<UUID> visibleMemberIds;
         };
 
@@ -192,7 +195,8 @@ namespace Bess::UI {
         size_t totalComponents = 0;
         size_t totalSelected = 0;
         HashMap<UUID, ExplorerRow> itemRows;
-        std::vector<GroupRow> groupRows;
+        HashMap<UUID, GroupRow> groupRowsById;
+        std::vector<UUID> topLevelGroupIds;
         std::vector<UUID> ungroupedRowIds;
         std::vector<UUID> selectedGroupableIds;
     };
@@ -308,7 +312,8 @@ namespace Bess::UI {
                 Common::Helpers::toLowerCase(m_searchQuery);
 
             cache.itemRows.clear();
-            cache.groupRows.clear();
+            cache.groupRowsById.clear();
+            cache.topLevelGroupIds.clear();
             cache.ungroupedRowIds.clear();
             cache.selectedGroupableIds.clear();
             cache.totalComponents = 0;
@@ -332,6 +337,9 @@ namespace Bess::UI {
                 if (const auto *groupNode =
                         reg.try_get<ECS::Comps::GroupNode>(ent)) {
                     ++cache.totalComponents;
+                    if (isSelected) {
+                        cache.selectedGroupableIds.push_back(id);
+                    }
                     const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
                     const std::string baseName =
                         (lbl && !lbl->text.empty()) ? lbl->text : "Group";
@@ -349,13 +357,16 @@ namespace Bess::UI {
                              lowerName.contains(lowerQuery)),
                     };
                     for (const UUID &mId : groupNode->memberIds) {
+                        if (mId == id) {
+                            continue;
+                        }
                         const entt::entity mEnt = sceneState->findEntity(mId);
                         if (mEnt != entt::null && reg.valid(mEnt)) {
                             gr.memberIds.push_back(mId);
                             groupedMemberIds.insert(mId);
                         }
                     }
-                    cache.groupRows.push_back(std::move(gr));
+                    cache.groupRowsById.emplace(id, std::move(gr));
                 } else if (const auto *handle =
                                reg.try_get<ECS::Comps::SimEngineHandle>(ent)) {
                     ++cache.totalComponents;
@@ -586,28 +597,91 @@ namespace Bess::UI {
                 });
             };
 
-            std::ranges::sort(
-                cache.groupRows, [](const GroupRow &a, const GroupRow &b) {
+            auto sortGroupIds = [&](std::vector<UUID> &ids) {
+                std::ranges::sort(ids, [&](const UUID &idA, const UUID &idB) {
+                    const auto &a = cache.groupRowsById.at(idA);
+                    const auto &b = cache.groupRowsById.at(idB);
                     if (a.searchText != b.searchText) {
                         return a.searchText < b.searchText;
                     }
                     return static_cast<uint64_t>(a.id) <
                            static_cast<uint64_t>(b.id);
                 });
+            };
 
-            for (auto &grp : cache.groupRows) {
-                grp.visibleMemberIds.reserve(grp.memberIds.size());
+            for (auto &[gId, grp] : cache.groupRowsById) {
                 for (const UUID &mId : grp.memberIds) {
-                    const auto it = cache.itemRows.find(mId);
-                    if (it == cache.itemRows.end()) {
+                    if (mId == gId) {
                         continue;
                     }
-                    if (it->second.matchesFilter ||
-                        (grp.nameMatches && !lowerQuery.empty())) {
+                    if (cache.groupRowsById.contains(mId)) {
+                        grp.childGroupIds.push_back(mId);
+                    }
+                }
+                sortGroupIds(grp.childGroupIds);
+            }
+
+            // Compute recursive visibility bottom-up with cycle protection so
+            // parent folders remain visible when any nested item matches.
+            auto computeGroupVisibility =
+                [&](auto &self,
+                    const UUID &gId,
+                    bool ancestorNameMatched,
+                    HashSet<UUID> &visiting) -> bool {
+                if (!visiting.insert(gId).second) {
+                    return false;
+                }
+                auto it = cache.groupRowsById.find(gId);
+                if (it == cache.groupRowsById.end()) {
+                    return false;
+                }
+                auto &grp = it->second;
+                const bool inheritedNameMatch =
+                    ancestorNameMatched ||
+                    (grp.nameMatches && !lowerQuery.empty());
+
+                grp.visibleMemberIds.clear();
+                grp.visibleMemberIds.reserve(grp.memberIds.size());
+                for (const UUID &mId : grp.memberIds) {
+                    const auto itemIt = cache.itemRows.find(mId);
+                    if (itemIt == cache.itemRows.end()) {
+                        continue;
+                    }
+                    if (itemIt->second.matchesFilter || inheritedNameMatch) {
                         grp.visibleMemberIds.push_back(mId);
                     }
                 }
                 sortRowIds(grp.visibleMemberIds);
+
+                grp.visibleChildGroupIds.clear();
+                grp.visibleChildGroupIds.reserve(grp.childGroupIds.size());
+                for (const UUID &childGroupId : grp.childGroupIds) {
+                    if (self(self, childGroupId, inheritedNameMatch, visiting)) {
+                        grp.visibleChildGroupIds.push_back(childGroupId);
+                    }
+                }
+
+                visiting.erase(gId);
+                grp.hasVisibleContent =
+                    grp.nameMatches || inheritedNameMatch ||
+                    !grp.visibleChildGroupIds.empty() ||
+                    !grp.visibleMemberIds.empty();
+                return grp.hasVisibleContent;
+            };
+
+            for (const auto &[gId, _] : cache.groupRowsById) {
+                if (!groupedMemberIds.contains(gId)) {
+                    cache.topLevelGroupIds.push_back(gId);
+                }
+            }
+            sortGroupIds(cache.topLevelGroupIds);
+
+            {
+                HashSet<UUID> visiting;
+                for (const UUID &gId : cache.topLevelGroupIds) {
+                    computeGroupVisibility(
+                        computeGroupVisibility, gId, false, visiting);
+                }
             }
 
             cache.ungroupedRowIds.reserve(cache.itemRows.size());
@@ -631,7 +705,7 @@ namespace Bess::UI {
         m_isMultiSelected = totalSelected > 1;
         const std::vector<UUID> prevDisplayedOrder = m_lastDisplayedOrder;
         std::vector<UUID> displayedOrder;
-        displayedOrder.reserve(cache.groupRows.size() +
+        displayedOrder.reserve(cache.groupRowsById.size() +
                                cache.ungroupedRowIds.size());
 
         struct PendingGroupDrop {
@@ -789,9 +863,21 @@ namespace Bess::UI {
                 ctxForHeight.FontSize +
                 (ctxForHeight.Style.FramePadding.y * 2.f);
 
-            for (const auto &grp : cache.groupRows) {
-                if (!grp.nameMatches && grp.visibleMemberIds.empty()) {
-                    continue;
+            auto drawGroupTree = [&](auto &self,
+                                     const UUID &groupId,
+                                     HashSet<UUID> &visiting) -> void {
+                if (!visiting.insert(groupId).second) {
+                    return;
+                }
+                const auto grpIt = cache.groupRowsById.find(groupId);
+                if (grpIt == cache.groupRowsById.end()) {
+                    visiting.erase(groupId);
+                    return;
+                }
+                const auto &grp = grpIt->second;
+                if (!grp.hasVisibleContent) {
+                    visiting.erase(groupId);
+                    return;
                 }
 
                 displayedOrder.push_back(grp.id);
@@ -827,6 +913,28 @@ namespace Bess::UI {
                     pendingRenames.emplace_back(grp.id, editableName);
                 }
 
+                if (ImGui::BeginDragDropSource()) {
+                    std::vector<uint64_t> payloadData;
+                    if (grp.isSelected && !cache.selectedGroupableIds.empty()) {
+                        payloadData.reserve(cache.selectedGroupableIds.size());
+                        for (const UUID &selId : cache.selectedGroupableIds) {
+                            payloadData.push_back(static_cast<uint64_t>(selId));
+                        }
+                    } else {
+                        payloadData.push_back(rawGroupId);
+                    }
+                    ImGui::SetDragDropPayload(
+                        "TREE_NODE_PAYLOAD",
+                        payloadData.data(),
+                        payloadData.size() * sizeof(uint64_t));
+                    if (payloadData.size() == 1) {
+                        ImGui::Text("%s %s", folderIcon, grp.baseName.c_str());
+                    } else {
+                        ImGui::Text("Dragging %zu items", payloadData.size());
+                    }
+                    ImGui::EndDragDropSource();
+                }
+
                 if (auto dropped = acceptDroppedNodeIds(); !dropped.empty()) {
                     pendingDrops.push_back(PendingGroupDrop{
                         .targetGroupId = grp.id,
@@ -839,34 +947,49 @@ namespace Bess::UI {
                 }
 
                 if (isOpen) {
-                    const size_t memberBaseKey = m_nodesKeyCounter;
-                    const int32_t memberBaseIdx =
-                        static_cast<int32_t>(displayedOrder.size());
-                    displayedOrder.insert(displayedOrder.end(),
-                                          grp.visibleMemberIds.begin(),
-                                          grp.visibleMemberIds.end());
+                    for (const UUID &childGroupId : grp.visibleChildGroupIds) {
+                        self(self, childGroupId, visiting);
+                    }
 
-                    ImGuiListClipper memberClipper;
-                    memberClipper.Begin(
-                        static_cast<int>(grp.visibleMemberIds.size()),
-                        leafRowHeight);
-                    while (memberClipper.Step()) {
-                        for (int i = memberClipper.DisplayStart;
-                             i < memberClipper.DisplayEnd;
-                             ++i) {
-                            const auto it =
-                                cache.itemRows.find(grp.visibleMemberIds[i]);
-                            if (it != cache.itemRows.end()) {
-                                drawItemRow(it->second,
-                                            memberBaseKey +
-                                                static_cast<size_t>(i),
-                                            memberBaseIdx + i);
+                    if (!grp.visibleMemberIds.empty()) {
+                        const size_t memberBaseKey = m_nodesKeyCounter;
+                        const int32_t memberBaseIdx =
+                            static_cast<int32_t>(displayedOrder.size());
+                        displayedOrder.insert(displayedOrder.end(),
+                                              grp.visibleMemberIds.begin(),
+                                              grp.visibleMemberIds.end());
+
+                        ImGuiListClipper memberClipper;
+                        memberClipper.Begin(
+                            static_cast<int>(grp.visibleMemberIds.size()),
+                            leafRowHeight);
+                        while (memberClipper.Step()) {
+                            for (int i = memberClipper.DisplayStart;
+                                 i < memberClipper.DisplayEnd;
+                                 ++i) {
+                                const auto it = cache.itemRows.find(
+                                    grp.visibleMemberIds[i]);
+                                if (it != cache.itemRows.end()) {
+                                    drawItemRow(it->second,
+                                                memberBaseKey +
+                                                    static_cast<size_t>(i),
+                                                memberBaseIdx + i);
+                                }
                             }
                         }
+                        m_nodesKeyCounter =
+                            memberBaseKey + grp.visibleMemberIds.size();
                     }
-                    m_nodesKeyCounter =
-                        memberBaseKey + grp.visibleMemberIds.size();
                     ImGui::TreePop();
+                }
+
+                visiting.erase(groupId);
+            };
+
+            {
+                HashSet<UUID> visiting;
+                for (const UUID &groupId : cache.topLevelGroupIds) {
+                    drawGroupTree(drawGroupTree, groupId, visiting);
                 }
             }
 

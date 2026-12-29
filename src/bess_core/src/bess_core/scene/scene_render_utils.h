@@ -329,8 +329,12 @@ namespace Bess::Core::Canvas::SceneRenderUtils {
                 reg.all_of<ECS::Comps::Selected>(entity)) {
                 flags |= 1u;
             }
-            if (reg.all_of<ECS::Comps::GroupNode>(entity)) {
+            if (const auto *grp = reg.try_get<ECS::Comps::GroupNode>(entity)) {
                 flags |= 2u;
+                hashCombine(entryHash, grp->memberIds.size());
+                for (const UUID &mId : grp->memberIds) {
+                    hashCombine(entryHash, static_cast<uint64_t>(mId));
+                }
             }
             if (reg.all_of<ECS::Comps::ImageNode>(entity)) {
                 flags |= 4u;
