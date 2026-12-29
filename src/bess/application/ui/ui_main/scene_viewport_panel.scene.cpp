@@ -1,18 +1,10 @@
 #include "scene_viewport_panel.h"
 #include "bess_core/g_app_context.h"
-#include "bess_core/scene/scene.h"
-#include "bess_core/scene_driver.h"
+#include "bess_core/project_session/project_session.h"
 #include "bess_core/scene_v2/schematic_scene.h"
-#include "bess_core/sub_systems/input_sub_system.h"
-#include "common/helpers.h"
-#include "common/types.h"
 #include "imgui_internal.h"
 #include "pages/main_page/main_page.h"
-#include "bess_core/project_session/project_session.h"
 #include "sub_systems/renderer_context.h"
-#include "ui/icons/CodIcons_Remapped.h"
-#include "ui/icons/FontAwesomeIcons_Remapped.h"
-#include "ui/project_api.h"
 #include <GLFW/glfw3.h>
 #include <algorithm>
 #include <cstdint>
@@ -25,10 +17,6 @@ namespace Bess::UI {
         bool isValidExtent(const glm::vec2 &size) {
             return size.x > kViewportInsetPx * 2.f &&
                    size.y > kViewportInsetPx * 2.f;
-        }
-
-        uint32_t positiveDimension(float value) {
-            return value > 1.f ? static_cast<uint32_t>(value) : 1u;
         }
 
         Core::Renderer::TextureHandle textureHandle(
@@ -46,45 +34,6 @@ namespace Bess::UI {
                                   ? Core::Viewport::ViewportMode::normal
                                   : Core::Viewport::ViewportMode::schematic;
         return m_viewportCtx->mode == Core::Viewport::ViewportMode::schematic;
-    }
-
-    void SceneViewportPanel::updateScene(TimeMs ts) {
-        (void)ts;
-        if (!m_attachedScene || !m_camera) {
-            BESS_WARN("No scene or camera attached to the viewport panel");
-            return;
-        }
-
-        auto &appCtx = Bess::GAppContext::getInstance();
-        auto inputSystem = appCtx.getSubSystem<InputSubSystem>();
-
-        const auto &frameInputState = inputSystem->getFrameInpState();
-
-        const bool mouseMoved = frameInputState.hasMouseMoved;
-
-        if (frameInputState.hasMouseBtnEvent) {
-            const ImVec2 screenMouse = ImGui::GetMousePos();
-            MouseButtonState buttonState = frameInputState.mouseBtnState;
-            buttonState.pos = {screenMouse.x, screenMouse.y};
-            releaseMouseButtonOutsideViewport(buttonState);
-        }
-
-        auto &inpCtx = m_viewportCtx->inputCtx;
-        const bool shouldProcessPicking =
-            m_isViewportHovered ||
-            m_viewportCtx->pickingReadbackRequest.active ||
-            m_pendingSelectionReadback.active;
-
-        if (m_pickingTexture && shouldProcessPicking && !inpCtx.isDragging) {
-            updatePickingIds(mouseMoved && m_isViewportHovered);
-        }
-
-        if (m_isViewportHovered) {
-            applySceneCursor();
-        } else if (!hasMouseCapture()) {
-            inpCtx.pickingId = PickingId::invalid();
-            inpCtx.resetCursorRequest();
-        }
     }
 
     bool SceneViewportPanel::isInsideViewport(const glm::vec2 &pos) const {
@@ -207,34 +156,12 @@ namespace Bess::UI {
             setEdgePanCursorHidden(true);
         }
 
-        if (m_attachedScene) {
-            m_attachedScene->onMouseMove(
-                clampedScreen, m_camera, m_viewportCtx);
-        }
         m_viewportCtx->inputCtx.mousePos = {clampedScreen.x - origin.x,
                                             clampedScreen.y - origin.y};
     }
 
-    void SceneViewportPanel::releaseMouseButtonOutsideViewport(
-        const MouseButtonState &mouseBtnState) {
-        if (mouseBtnState.action != MouseButtonAction::release ||
-            isInsideViewport(mouseBtnState.pos)) {
-            return;
-        }
-
-        // The scene is only updated while the viewport is active. Release
-        // locally so drag/pan state cannot get stuck after leaving the panel.
-        if (mouseBtnState.button == MouseButton::left &&
-            m_viewportCtx->inputCtx.isLeftMousePressed) {
-            m_attachedScene->onLeftMouse(false, m_camera, m_viewportCtx);
-        } else if (mouseBtnState.button == MouseButton::middle &&
-                   m_viewportCtx->inputCtx.isMiddleMousePressed) {
-            m_attachedScene->onMiddleMouse(false, m_camera, m_viewportCtx);
-        }
-    }
-
     void SceneViewportPanel::applySceneCursor() {
-        if (!m_attachedScene) {
+        if (!m_attachedSceneV2) {
             return;
         }
 
@@ -299,14 +226,6 @@ namespace Bess::UI {
         auto session = appCtx.hasSubSystem<Bess::ProjectSession>()
                            ? appCtx.getSubSystem<Bess::ProjectSession>()
                            : nullptr;
-        if (session && session->hasSubSystem<SceneDriver>()) {
-            const auto sceneDriver = session->getSubSystem<SceneDriver>();
-            if (!m_attachedScene ||
-                sceneDriver->getSceneWithId(m_attachedScene->getSceneId()) !=
-                    m_attachedScene) {
-                setAttachedScene(sceneDriver->getActiveScene());
-            }
-        }
 
         if (!m_attachedSceneV2 || !m_sceneTexture || !m_pickingTexture ||
             !hasRenderableViewport()) {
@@ -348,112 +267,5 @@ namespace Bess::UI {
         }
 
         m_attachedSceneV2->draw(view);
-    }
-
-    void SceneViewportPanel::updatePickingIds(bool mouseMoved) {
-        if (!m_attachedScene || !m_pickingTexture) {
-            m_pendingSelectionReadback.clear();
-            return;
-        }
-
-        const auto &renderer = GAppContext::getInstance()
-                                   .getSubSystem<RendererContext>()
-                                   ->getRenderer();
-        if (!renderer) {
-            return;
-        }
-
-        const auto pickingHandle = textureHandle(m_pickingTexture);
-        if (pickingHandle == 0) {
-            return;
-        }
-
-        Core::Renderer::PickingReadbackResult pickingResult;
-        if (renderer->tryGetPickingIds(pickingHandle, pickingResult) &&
-            !pickingResult.empty()) {
-            const bool isSelectionResult =
-                m_pendingSelectionReadback.matches(pickingResult.x,
-                                                   pickingResult.y,
-                                                   pickingResult.width,
-                                                   pickingResult.height);
-
-            if (isSelectionResult) {
-                auto &sceneState = m_attachedScene->getState();
-
-                std::unordered_set<uint32_t> selectedRuntimeIds;
-                for (const auto &id : pickingResult.ids) {
-                    if (!id.isValid() || !id.isSelectable()) {
-                        continue;
-                    }
-                    if (!selectedRuntimeIds.insert(id.runtimeId).second) {
-                        continue;
-                    }
-
-                    const auto comp = sceneState.getComponentByPickingId(id);
-                    if (comp &&
-                        comp->getType() != Canvas::SceneComponentType::ui) {
-                        sceneState.addSelectedComponent(comp->getUuid());
-                    }
-                }
-
-                m_pendingSelectionReadback.clear();
-                m_viewportCtx->pickingReadbackRequest = {};
-                return;
-            }
-
-            if (!m_pendingSelectionReadback.active) {
-                m_viewportCtx->inputCtx.pickingId =
-                    pickingResult.firstOrInvalid();
-            }
-        }
-
-        if (m_pendingSelectionReadback.active) {
-            return;
-        }
-
-        const glm::vec2 mousePos = m_viewportCtx->inputCtx.mousePos;
-        const glm::vec2 textureSize = m_pickingTexture->getSize();
-        const uint32_t width = positiveDimension(textureSize.x);
-        const uint32_t height = positiveDimension(textureSize.y);
-
-        const auto &selectionRequest = m_viewportCtx->pickingReadbackRequest;
-        if (selectionRequest.active) {
-            if (selectionRequest.width == 0 || selectionRequest.height == 0) {
-                m_viewportCtx->pickingReadbackRequest = {};
-                return;
-            }
-
-            m_pendingSelectionReadback = {
-                .x = selectionRequest.x,
-                .y = selectionRequest.y,
-                .width = selectionRequest.width,
-                .height = selectionRequest.height,
-                .active = true,
-            };
-
-            renderer->requestPickingIds(
-                {.texture = pickingHandle,
-                 .x = m_pendingSelectionReadback.x,
-                 .y = m_pendingSelectionReadback.y,
-                 .width = m_pendingSelectionReadback.width,
-                 .height = m_pendingSelectionReadback.height});
-            m_viewportCtx->pickingReadbackRequest = {};
-            return;
-        }
-
-        if (!mouseMoved) {
-            return;
-        }
-
-        if (mousePos.x < 0.f || mousePos.y < 0.f ||
-            mousePos.x >= static_cast<float>(width) ||
-            mousePos.y >= static_cast<float>(height)) {
-            m_viewportCtx->inputCtx.pickingId = PickingId::invalid();
-            return;
-        }
-
-        renderer->requestPickingId(pickingHandle,
-                                   static_cast<uint32_t>(mousePos.x),
-                                   static_cast<uint32_t>(mousePos.y));
     }
 } // namespace Bess::UI

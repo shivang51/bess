@@ -78,8 +78,8 @@ namespace Bess::Wgpu {
         constexpr uint32_t kBitmapTextAtlasSize = 2048;
         constexpr float kPathRotationEpsilon = 0.0001f;
         constexpr uint64_t kPathCacheMaxIdleFrames = 240;
-        constexpr std::size_t kPathCachePruneThreshold = 512;
-        constexpr std::size_t kPathCacheHardLimit = 2048;
+        constexpr std::size_t kPathCachePruneThreshold = 4096;
+        constexpr std::size_t kPathCacheHardLimit = 8192;
 
         bool sameColor(const Color &a, const Color &b) noexcept {
             return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;

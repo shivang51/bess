@@ -1,6 +1,7 @@
 #pragma once
 
 #include "bess_core/animator/animator.h"
+#include "bess_core/renderer/renderer_path.h"
 #include "bess_core/renderer/texture.h"
 #include "bess_core/sub_systems/input_sub_system_types.h"
 #include "bess_core/utils/buffer.h"
@@ -245,8 +246,8 @@ namespace Bess::Core::Canvas::ECS::Comps {
         OrderedSet<UUID> branchConnections;
     };
 
-    // Runtime-only cached wire waypoints; recomputed only when endpoint or
-    // parent geometry changes.
+    // Runtime-only cached wire waypoints, AABB, persistent Path2D, and entity
+    // handles; recomputed only when endpoint or parent geometry changes.
     struct ConnectionRouteCache {
         glm::vec2 cachedStart{0.f};
         glm::vec2 cachedEnd{0.f};
@@ -260,6 +261,20 @@ namespace Bess::Core::Canvas::ECS::Comps {
         float cachedBaseZ = 0.f;
         bool valid = false;
         std::vector<glm::vec2> points;
+
+        glm::vec2 boundsMin{0.f};
+        glm::vec2 boundsMax{0.f};
+        uint64_t routeVersion = 0;
+
+        std::shared_ptr<Core::Renderer::Path2D> cachedPath;
+        uint64_t cachedPathVersion = 0;
+        PickingId cachedPathPickId = PickingId::invalid();
+        int32_t cachedPathHoveredSeg = -1;
+        float cachedPathThickness = 0.f;
+
+        entt::entity cachedStartEnt = entt::null;
+        entt::entity cachedEndEnt = entt::null;
+        entt::entity cachedSourceEnt = entt::null;
     };
 
     struct NodePins {

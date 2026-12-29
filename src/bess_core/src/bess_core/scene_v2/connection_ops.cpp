@@ -111,6 +111,55 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
 
             return jointId;
         }
+        entt::entity resolveCachedEntity(const ISceneState &state,
+                                         const entt::registry &reg,
+                                         const UUID &id,
+                                         entt::entity &cached) {
+            if (id == UUID::null) {
+                cached = entt::null;
+                return entt::null;
+            }
+            if (cached != entt::null && reg.valid(cached)) {
+                if (const auto *idComp = reg.try_get<ECS::Comps::Id>(cached);
+                    idComp && idComp->id == id) {
+                    return cached;
+                }
+            }
+            cached = state.findEntity(id);
+            return cached;
+        }
+
+        entt::entity resolveParentEntity(const ISceneState &state,
+                                         const entt::registry &reg,
+                                         const ECS::Comps::Parent &parent) {
+            if (parent.entId != entt::null && reg.valid(parent.entId)) {
+                if (const auto *idComp =
+                        reg.try_get<ECS::Comps::Id>(parent.entId);
+                    idComp && idComp->id == parent.parentId) {
+                    return parent.entId;
+                }
+            }
+            return state.findEntity(parent.parentId);
+        }
+
+        void computePointsBounds(const std::vector<glm::vec2> &points,
+                                 glm::vec2 &outMin,
+                                 glm::vec2 &outMax) {
+            if (points.empty()) {
+                outMin = {0.f, 0.f};
+                outMax = {0.f, 0.f};
+                return;
+            }
+            glm::vec2 mn = points.front();
+            glm::vec2 mx = points.front();
+            for (size_t i = 1; i < points.size(); ++i) {
+                mn = glm::min(mn, points[i]);
+                mx = glm::max(mx, points[i]);
+            }
+            constexpr float kBoundsPad = 12.f;
+            outMin = mn - glm::vec2(kBoundsPad);
+            outMax = mx + glm::vec2(kBoundsPad);
+        }
     } // namespace
 
     glm::vec3 getEntityWorldPos(const ISceneState &state,
@@ -126,7 +175,7 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
             if (!parent || parent->parentId == UUID::null) {
                 break;
             }
-            ent = state.findEntity(parent->parentId);
+            ent = resolveParentEntity(state, reg, *parent);
         }
         return pos;
     }
@@ -143,7 +192,8 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
         if (!parent || parent->parentId == UUID::null) {
             return false;
         }
-        const entt::entity parentEnt = state.findEntity(parent->parentId);
+        const entt::entity parentEnt =
+            resolveParentEntity(state, reg, *parent);
         if (parentEnt == entt::null || !reg.valid(parentEnt)) {
             return false;
         }
@@ -190,8 +240,12 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
             return false;
         }
 
-        const entt::entity startEnt = state.findEntity(conn->startPortId);
-        const entt::entity endEnt = state.findEntity(conn->endPortId);
+        auto &cache =
+            reg.get_or_emplace<ECS::Comps::ConnectionRouteCache>(connEnt);
+        const entt::entity startEnt = resolveCachedEntity(
+            state, reg, conn->startPortId, cache.cachedStartEnt);
+        const entt::entity endEnt = resolveCachedEntity(
+            state, reg, conn->endPortId, cache.cachedEndEnt);
         if (startEnt == entt::null || endEnt == entt::null ||
             !reg.valid(startEnt) || !reg.valid(endEnt)) {
             return false;
@@ -215,23 +269,27 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
             getPortParentBounds(
                 state, reg, endEnt, endParentPos, endParentSize);
 
-        auto &cache =
-            reg.get_or_emplace<ECS::Comps::ConnectionRouteCache>(connEnt);
-        cache.cachedBaseZ = std::min(0.f, std::min(startWorld3.z, endWorld3.z));
+        // Re-fetch cache reference after recursive getEndpointWorldPos calls
+        // that may have emplaced ConnectionRouteCache on host connections.
+        auto &liveCache = reg.get<ECS::Comps::ConnectionRouteCache>(connEnt);
+        liveCache.cachedBaseZ =
+            std::min(0.f, std::min(startWorld3.z, endWorld3.z));
 
         constexpr float kDirtyEps = 0.01f;
         const bool dirty =
-            !cache.valid || cache.cachedMode != conn->routeMode ||
-            cache.cachedHasCustomSegments != conn->hasCustomSegments ||
-            cache.cachedSegments != conn->segments ||
-            glm::length(cache.cachedStart - startPos) > kDirtyEps ||
-            glm::length(cache.cachedEnd - endPos) > kDirtyEps ||
-            glm::length(cache.cachedStartParentPos - startParentPos) >
+            !liveCache.valid || liveCache.cachedMode != conn->routeMode ||
+            liveCache.cachedHasCustomSegments != conn->hasCustomSegments ||
+            liveCache.cachedSegments != conn->segments ||
+            glm::length(liveCache.cachedStart - startPos) > kDirtyEps ||
+            glm::length(liveCache.cachedEnd - endPos) > kDirtyEps ||
+            glm::length(liveCache.cachedStartParentPos - startParentPos) >
                 kDirtyEps ||
-            glm::length(cache.cachedEndParentPos - endParentPos) > kDirtyEps ||
-            glm::length(cache.cachedStartParentSize - startParentSize) >
+            glm::length(liveCache.cachedEndParentPos - endParentPos) >
                 kDirtyEps ||
-            glm::length(cache.cachedEndParentSize - endParentSize) > kDirtyEps;
+            glm::length(liveCache.cachedStartParentSize - startParentSize) >
+                kDirtyEps ||
+            glm::length(liveCache.cachedEndParentSize - endParentSize) >
+                kDirtyEps;
 
         if (dirty) {
             WireRouteInput routeIn;
@@ -246,21 +304,24 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
             routeIn.hasEndBounds = hasEndBounds;
             routeIn.hasCustomSegments = conn->hasCustomSegments;
             routeIn.segments = conn->segments;
-            computeWireRoute(routeIn, cache.points);
+            computeWireRoute(routeIn, liveCache.points);
+            computePointsBounds(
+                liveCache.points, liveCache.boundsMin, liveCache.boundsMax);
 
-            cache.cachedStart = startPos;
-            cache.cachedEnd = endPos;
-            cache.cachedStartParentPos = startParentPos;
-            cache.cachedEndParentPos = endParentPos;
-            cache.cachedStartParentSize = startParentSize;
-            cache.cachedEndParentSize = endParentSize;
-            cache.cachedMode = conn->routeMode;
-            cache.cachedHasCustomSegments = conn->hasCustomSegments;
-            cache.cachedSegments = conn->segments;
-            cache.valid = true;
+            liveCache.cachedStart = startPos;
+            liveCache.cachedEnd = endPos;
+            liveCache.cachedStartParentPos = startParentPos;
+            liveCache.cachedEndParentPos = endParentPos;
+            liveCache.cachedStartParentSize = startParentSize;
+            liveCache.cachedEndParentSize = endParentSize;
+            liveCache.cachedMode = conn->routeMode;
+            liveCache.cachedHasCustomSegments = conn->hasCustomSegments;
+            liveCache.cachedSegments = conn->segments;
+            liveCache.valid = true;
+            ++liveCache.routeVersion;
         }
 
-        return !cache.points.empty();
+        return !liveCache.points.empty();
     }
 
     glm::vec3 getJointWorldPos(const ISceneState &state,

@@ -2489,6 +2489,346 @@ namespace Bess::Core::ActionSystem {
         };
         registerAction(std::move(addGroupAction));
 
+        ActionDesc groupOnNetsAction{
+            .name = "scene.group_on_nets",
+            .description =
+                "Groups connected simulation components into net groups",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    if (!ctx.sceneCtx.state || !ctx.resolveSession()) {
+                        return false;
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    auto connView = reg.view<Canvas::ECS::Comps::Connection>();
+                    return connView.begin() != connView.end();
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    if (!ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context for scene.group_on_nets");
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+
+                    OrderedSet<UUID> candidateNodes;
+                    auto simView = reg.view<Canvas::ECS::Comps::Id,
+                                            Canvas::ECS::Comps::SimEngineHandle>(
+                        entt::exclude<Canvas::ECS::Comps::Parent,
+                                      Canvas::ECS::Comps::ModuleBoundary>);
+                    for (const entt::entity ent : simView) {
+                        candidateNodes.insert(
+                            simView.get<Canvas::ECS::Comps::Id>(ent).id);
+                    }
+                    if (candidateNodes.size() < 2) {
+                        return ActionResult::success(static_cast<size_t>(0));
+                    }
+
+                    auto ownerNodeOfPort = [&](const UUID &portId) -> UUID {
+                        const entt::entity pEnt = sceneState.findEntity(portId);
+                        if (pEnt == entt::null || !reg.valid(pEnt)) {
+                            return UUID::null;
+                        }
+                        if (const auto *par =
+                                reg.try_get<Canvas::ECS::Comps::Parent>(pEnt);
+                            par && candidateNodes.contains(par->parentId)) {
+                            return par->parentId;
+                        }
+                        return UUID::null;
+                    };
+
+                    HashMap<UUID, std::vector<UUID>> adjacency;
+                    reg.view<Canvas::ECS::Comps::Connection>().each(
+                        [&](entt::entity,
+                            const Canvas::ECS::Comps::Connection &conn) {
+                            const UUID srcPortId =
+                                conn.sourcePortId != UUID::null
+                                    ? conn.sourcePortId
+                                    : conn.startPortId;
+                            const UUID a = ownerNodeOfPort(srcPortId);
+                            const UUID b = ownerNodeOfPort(conn.endPortId);
+                            if (a != UUID::null && b != UUID::null && a != b) {
+                                adjacency[a].push_back(b);
+                                adjacency[b].push_back(a);
+                            }
+                        });
+
+                    // Partition connected simulation nodes into deterministic
+                    // nets (connected components of size >= 2).
+                    std::vector<UUID> sortedCandidates(candidateNodes.begin(),
+                                                       candidateNodes.end());
+                    std::ranges::sort(
+                        sortedCandidates, [](const UUID &a, const UUID &b) {
+                            return static_cast<uint64_t>(a) <
+                                   static_cast<uint64_t>(b);
+                        });
+
+                    OrderedSet<UUID> visited;
+                    std::vector<OrderedSet<UUID>> nets;
+                    OrderedSet<UUID> allAssignedMembers;
+
+                    for (const UUID &startId : sortedCandidates) {
+                        if (visited.contains(startId) ||
+                            !adjacency.contains(startId)) {
+                            continue;
+                        }
+
+                        std::vector<UUID> queue{startId};
+                        visited.insert(startId);
+                        std::vector<UUID> compMembers;
+                        for (size_t q = 0; q < queue.size(); ++q) {
+                            const UUID cur = queue[q];
+                            compMembers.push_back(cur);
+                            if (const auto it = adjacency.find(cur);
+                                it != adjacency.end()) {
+                                for (const UUID &nbr : it->second) {
+                                    if (!visited.contains(nbr)) {
+                                        visited.insert(nbr);
+                                        queue.push_back(nbr);
+                                    }
+                                }
+                            }
+                        }
+
+                        if (compMembers.size() < 2) {
+                            continue;
+                        }
+
+                        std::ranges::sort(
+                            compMembers, [](const UUID &a, const UUID &b) {
+                                return static_cast<uint64_t>(a) <
+                                       static_cast<uint64_t>(b);
+                            });
+                        OrderedSet<UUID> memberSet;
+                        for (const UUID &mId : compMembers) {
+                            memberSet.insert(mId);
+                            allAssignedMembers.insert(mId);
+                        }
+                        nets.push_back(std::move(memberSet));
+                    }
+
+                    if (nets.empty()) {
+                        return ActionResult::success(static_cast<size_t>(0));
+                    }
+
+                    constexpr float kDefaultPad = 18.f;
+                    constexpr float kHeaderExtra = 22.f;
+
+                    auto computeGroupFrame =
+                        [&](const OrderedSet<UUID> &members,
+                            float pad) -> std::pair<glm::vec2, glm::vec2> {
+                        glm::vec2 minP{std::numeric_limits<float>::max()};
+                        glm::vec2 maxP{std::numeric_limits<float>::lowest()};
+                        bool anyBounds = false;
+                        for (const UUID &mId : members) {
+                            const entt::entity mEnt =
+                                sceneState.findEntity(mId);
+                            if (mEnt == entt::null || !reg.valid(mEnt)) {
+                                continue;
+                            }
+                            if (const auto *tf =
+                                    reg.try_get<Canvas::ECS::Comps::Transform>(
+                                        mEnt)) {
+                                const glm::vec2 half = tf->scale * 0.5f;
+                                minP.x =
+                                    std::min(minP.x, tf->position.x - half.x);
+                                minP.y =
+                                    std::min(minP.y, tf->position.y - half.y);
+                                maxP.x =
+                                    std::max(maxP.x, tf->position.x + half.x);
+                                maxP.y =
+                                    std::max(maxP.y, tf->position.y + half.y);
+                                anyBounds = true;
+                            }
+                        }
+                        if (!anyBounds) {
+                            return {{0.f, 0.f}, {240.f, 160.f}};
+                        }
+                        minP.x -= pad;
+                        minP.y -= (pad + kHeaderExtra);
+                        maxP.x += pad;
+                        maxP.y += pad;
+                        return {(minP + maxP) * 0.5f,
+                                glm::max(maxP - minP, glm::vec2(80.f, 60.f))};
+                    };
+
+                    // Inspect existing groups so we can strip reassigned
+                    // members and reuse groups that become (or already are)
+                    // empty, updating each group at most once in ProjectTxV2.
+                    struct ExistingGroupPlan {
+                        entt::entity ent = entt::null;
+                        UUID id = UUID::null;
+                        OrderedSet<UUID> remainingMembers;
+                        bool hadAssignedMember = false;
+                        bool reusable = false;
+                    };
+
+                    std::vector<ExistingGroupPlan> existingGroups;
+                    reg.view<Canvas::ECS::Comps::Id,
+                             Canvas::ECS::Comps::GroupNode>()
+                        .each([&](entt::entity gEnt,
+                                  const Canvas::ECS::Comps::Id &gId,
+                                  const Canvas::ECS::Comps::GroupNode &grp) {
+                            ExistingGroupPlan plan;
+                            plan.ent = gEnt;
+                            plan.id = gId.id;
+                            for (const UUID &mId : grp.memberIds) {
+                                if (allAssignedMembers.contains(mId)) {
+                                    plan.hadAssignedMember = true;
+                                } else if (const entt::entity mEnt =
+                                               sceneState.findEntity(mId);
+                                           mEnt != entt::null &&
+                                           reg.valid(mEnt)) {
+                                    plan.remainingMembers.insert(mId);
+                                }
+                            }
+                            plan.reusable = plan.remainingMembers.empty();
+                            existingGroups.push_back(std::move(plan));
+                        });
+
+                    std::ranges::sort(
+                        existingGroups,
+                        [](const ExistingGroupPlan &a,
+                           const ExistingGroupPlan &b) {
+                            return static_cast<uint64_t>(a.id) <
+                                   static_cast<uint64_t>(b.id);
+                        });
+
+                    std::vector<size_t> reusableIndices;
+                    for (size_t idx = 0; idx < existingGroups.size(); ++idx) {
+                        if (existingGroups[idx].reusable) {
+                            reusableIndices.push_back(idx);
+                        }
+                    }
+
+                    auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                    auto &txnCtx = txnScope.ctx();
+
+                    std::vector<bool> reusedFlags(existingGroups.size(), false);
+                    size_t reuseCursor = 0;
+                    for (size_t netIdx = 0; netIdx < nets.size(); ++netIdx) {
+                        const std::string netName =
+                            std::format("Net {}", netIdx + 1);
+                        if (reuseCursor < reusableIndices.size()) {
+                            const size_t gIdx = reusableIndices[reuseCursor++];
+                            reusedFlags[gIdx] = true;
+                            const auto &plan = existingGroups[gIdx];
+                            auto &grp =
+                                reg.get<Canvas::ECS::Comps::GroupNode>(plan.ent);
+                            const auto [framePos, frameScale] =
+                                computeGroupFrame(nets[netIdx], grp.padding);
+
+                            auto grpCh =
+                                txnCtx.initChange<Canvas::ECS::Comps::GroupNode>(
+                                    plan.id, ChangeType::update);
+                            grp.memberIds = nets[netIdx];
+                            grpCh.valPtr = &grp;
+                            txnCtx.submitChange(grpCh);
+
+                            if (auto *lbl =
+                                    reg.try_get<Canvas::ECS::Comps::Label>(
+                                        plan.ent)) {
+                                auto lblCh =
+                                    txnCtx.initChange<Canvas::ECS::Comps::Label>(
+                                        plan.id, ChangeType::update);
+                                lbl->text = netName;
+                                lblCh.valPtr = lbl;
+                                txnCtx.submitChange(lblCh);
+                            } else {
+                                auto &newLbl =
+                                    reg.emplace<Canvas::ECS::Comps::Label>(
+                                        plan.ent, netName);
+                                auto lblCh =
+                                    txnCtx.initChange<Canvas::ECS::Comps::Label>(
+                                        plan.id, ChangeType::create);
+                                lblCh.valPtr = &newLbl;
+                                txnCtx.submitChange(lblCh);
+                            }
+
+                            if (auto *tf =
+                                    reg.try_get<Canvas::ECS::Comps::Transform>(
+                                        plan.ent)) {
+                                auto tfCh = txnCtx.initChange<
+                                    Canvas::ECS::Comps::Transform>(
+                                    plan.id, ChangeType::update);
+                                tf->position = {
+                                    framePos.x, framePos.y, tf->position.z};
+                                tf->scale = frameScale;
+                                tfCh.valPtr = tf;
+                                txnCtx.submitChange(tfCh);
+                            }
+                        } else {
+                            const auto [framePos, frameScale] =
+                                computeGroupFrame(nets[netIdx], kDefaultPad);
+                            const entt::entity ent = reg.create();
+                            auto &idComp =
+                                reg.emplace<Canvas::ECS::Comps::Id>(ent);
+                            const UUID entId = idComp.id;
+                            auto &lblComp =
+                                reg.emplace<Canvas::ECS::Comps::Label>(ent,
+                                                                       netName);
+                            auto &dragComp =
+                                reg.emplace<Canvas::ECS::Comps::Dragable>(ent);
+                            auto &tfComp =
+                                reg.emplace<Canvas::ECS::Comps::Transform>(
+                                    ent,
+                                    frameScale,
+                                    glm::vec3(framePos.x, framePos.y, -0.70f),
+                                    0.f);
+                            auto &groupComp =
+                                reg.emplace<Canvas::ECS::Comps::GroupNode>(
+                                    ent,
+                                    Canvas::ECS::Comps::GroupNode{
+                                        .padding = kDefaultPad,
+                                        .memberIds = nets[netIdx],
+                                    });
+
+                            auto recordCreate = [&]<typename TComp>(TComp &c) {
+                                auto ch = txnCtx.initChange<TComp>(
+                                    entId, ChangeType::create);
+                                ch.valPtr = &c;
+                                txnCtx.submitChange(ch);
+                            };
+                            recordCreate(idComp);
+                            recordCreate(lblComp);
+                            recordCreate(dragComp);
+                            recordCreate(tfComp);
+                            recordCreate(groupComp);
+                        }
+                    }
+
+                    // Update any non-reused existing group that lost members.
+                    for (size_t idx = 0; idx < existingGroups.size(); ++idx) {
+                        if (reusedFlags[idx] ||
+                            !existingGroups[idx].hadAssignedMember) {
+                            continue;
+                        }
+                        const auto &plan = existingGroups[idx];
+                        auto &grp =
+                            reg.get<Canvas::ECS::Comps::GroupNode>(plan.ent);
+                        auto grpCh =
+                            txnCtx.initChange<Canvas::ECS::Comps::GroupNode>(
+                                plan.id, ChangeType::update);
+                        grp.memberIds = plan.remainingMembers;
+                        grpCh.valPtr = &grp;
+                        txnCtx.submitChange(grpCh);
+                    }
+
+                    txnScope.commit();
+                    return ActionResult::success(nets.size());
+                },
+        };
+        registerAction(std::move(groupOnNetsAction));
+
         ActionDesc ungroupAction{
             .name = "scene.ungroup",
             .description =

@@ -78,6 +78,15 @@ namespace Bess::Wgpu {
             return instance;
         }
 
+        bool samePathInstance(const PathInstance &a,
+                              const PathInstance &b) noexcept {
+            return a.position[0] == b.position[0] &&
+                   a.position[1] == b.position[1] &&
+                   a.position[2] == b.position[2] &&
+                   a.scale[0] == b.scale[0] && a.scale[1] == b.scale[1] &&
+                   a.rotation == b.rotation && a.flags == b.flags;
+        }
+
         float pathObjectScale(const PathProps &props) {
             return std::max(std::abs(props.scale.x), std::abs(props.scale.y));
         }
@@ -2357,16 +2366,37 @@ namespace Bess::Wgpu {
             return;
         }
 
+        const PathInstance instance = makePathInstance(props);
+        if (!m_drawRanges.empty()) {
+            PathStrokeDrawRange &last = m_drawRanges.back();
+            const bool consecutive =
+                (submitOrder == 0 && last.lastSubmitOrder == 0) ||
+                (submitOrder == last.lastSubmitOrder + 1);
+            if (consecutive && last.zIndex == props.zIndex &&
+                last.scissor == scissor &&
+                last.writePicking == props.writePicking &&
+                last.firstVertex + last.vertexCount ==
+                    static_cast<uint32_t>(m_vertices.size()) &&
+                samePathInstance(m_instances[last.firstInstance], instance)) {
+                m_vertices.insert(
+                    m_vertices.end(), vertices.begin(), vertices.end());
+                last.vertexCount += static_cast<uint32_t>(vertices.size());
+                last.lastSubmitOrder = submitOrder;
+                return;
+            }
+        }
+
         PathStrokeDrawRange range{};
         range.firstVertex = static_cast<uint32_t>(m_vertices.size());
         range.vertexCount = static_cast<uint32_t>(vertices.size());
         range.firstInstance = static_cast<uint32_t>(m_instances.size());
         range.zIndex = props.zIndex;
         range.submitOrder = submitOrder;
+        range.lastSubmitOrder = submitOrder;
         range.scissor = scissor;
         range.writePicking = props.writePicking;
         m_vertices.insert(m_vertices.end(), vertices.begin(), vertices.end());
-        m_instances.push_back(makePathInstance(props));
+        m_instances.push_back(instance);
         m_drawRanges.push_back(range);
     }
 

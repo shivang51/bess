@@ -8,12 +8,20 @@
 
 #include "bess_core/scene_v2/scene_base.h"
 #include "common/types.h"
+#include <memory>
 
 namespace Bess::Core::Canvas {
+    namespace SceneRenderUtils {
+        class TextMetricCache;
+    }
+
     class BESS_API ComponentsScene : public ISceneBase {
       public:
         static constexpr float kNodeZBase = 0.0f;
         static constexpr float kEntityZStride = 0.10f;
+
+        ComponentsScene();
+        ~ComponentsScene() override;
 
         void init() override;
         void destroy() override;
@@ -84,6 +92,10 @@ namespace Bess::Core::Canvas {
         float m_groupSliceStride = 0.05f;
         float m_imageSliceStride = 0.05f;
         float m_topEntityZ = 0.f;
+        uint64_t m_lastDrawOrderFp = 0;
+        size_t m_lastDrawOrderCount = 0;
+        bool m_hasDrawOrderCache = false;
+        std::unique_ptr<SceneRenderUtils::TextMetricCache> m_textCache;
         static uint32_t s_nodeShader;
         static uint32_t s_gridShader;
         bool m_loadShaders =

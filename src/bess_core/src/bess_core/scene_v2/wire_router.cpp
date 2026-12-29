@@ -590,4 +590,112 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
 
         r->endPath();
     }
+
+    void drawCachedWirePath(const std::shared_ptr<Renderer::IRenderer2D> &r,
+                            ECS::Comps::ConnectionRouteCache &cache,
+                            ECS::Comps::WireRouteMode mode,
+                            const Renderer::Color &color,
+                            float thickness,
+                            float zIndex,
+                            PickingId pickingId,
+                            int32_t hoveredSegIdx,
+                            bool drawGlow) {
+        if (!r || cache.points.size() < 2) {
+            return;
+        }
+
+        if (drawGlow) {
+            Renderer::PathProps glowProps;
+            glowProps.strokeColor = color.withAlpha(0.22f);
+            glowProps.strokeSize = thickness + 4.0f;
+            glowProps.jointRadius =
+                mode == ECS::Comps::WireRouteMode::orthogonal ? kJointRadius
+                                                              : 0.f;
+            glowProps.renderFill = false;
+            glowProps.closePath = false;
+            glowProps.zIndex = zIndex - 0.01f;
+            glowProps.id = PickingId::invalid();
+            glowProps.writePicking = false;
+            glowProps.lineCap = Renderer::PathLineCap::Round;
+            glowProps.lineJoin = Renderer::PathLineJoin::Round;
+
+            r->beginPath(glowProps);
+            r->pathMoveTo(cache.points.front());
+            if (mode == ECS::Comps::WireRouteMode::bezier &&
+                cache.points.size() == 4) {
+                r->pathCubicTo(cache.points[1],
+                               cache.points[2],
+                               cache.points[3],
+                               glowProps.strokeSize,
+                               PickingId::invalid());
+            } else {
+                for (size_t i = 1; i < cache.points.size(); ++i) {
+                    r->pathLineTo(cache.points[i],
+                                  glowProps.strokeSize,
+                                  PickingId::invalid());
+                }
+            }
+            r->endPath();
+        }
+
+        const bool pickChanged =
+            cache.cachedPathPickId.runtimeId != pickingId.runtimeId ||
+            cache.cachedPathPickId.info != pickingId.info;
+        const bool needRebuild =
+            !cache.cachedPath || cache.cachedPathVersion != cache.routeVersion ||
+            pickChanged || cache.cachedPathHoveredSeg != hoveredSegIdx ||
+            cache.cachedPathThickness != thickness;
+
+        if (needRebuild) {
+            if (!cache.cachedPath) {
+                cache.cachedPath = std::make_shared<Renderer::Path2D>();
+            }
+            auto &path = *cache.cachedPath;
+            path.clear();
+            path.reserve(cache.points.size());
+            path.moveTo(cache.points.front());
+
+            if (mode == ECS::Comps::WireRouteMode::bezier &&
+                cache.points.size() == 4) {
+                path.cubicTo(cache.points[1],
+                             cache.points[2],
+                             cache.points[3],
+                             thickness,
+                             pickingId);
+            } else {
+                for (size_t i = 1; i < cache.points.size(); ++i) {
+                    const uint32_t segIdx = static_cast<uint32_t>(i - 1);
+                    PickingId segPick = pickingId;
+                    if (pickingId.isValid()) {
+                        segPick.info = segIdx;
+                    }
+                    const float segWidth =
+                        hoveredSegIdx == static_cast<int32_t>(segIdx)
+                            ? thickness + 1.3f
+                            : thickness;
+                    path.lineTo(cache.points[i], segWidth, segPick);
+                }
+            }
+
+            cache.cachedPathVersion = cache.routeVersion;
+            cache.cachedPathPickId = pickingId;
+            cache.cachedPathHoveredSeg = hoveredSegIdx;
+            cache.cachedPathThickness = thickness;
+        }
+
+        Renderer::PathProps pathProps;
+        pathProps.strokeColor = color;
+        pathProps.strokeSize = thickness;
+        pathProps.jointRadius =
+            mode == ECS::Comps::WireRouteMode::orthogonal ? kJointRadius : 0.f;
+        pathProps.renderFill = false;
+        pathProps.closePath = false;
+        pathProps.zIndex = zIndex;
+        pathProps.id = pickingId;
+        pathProps.writePicking = pickingId.isValid();
+        pathProps.lineCap = Renderer::PathLineCap::Round;
+        pathProps.lineJoin = Renderer::PathLineJoin::Round;
+
+        r->drawPath(*cache.cachedPath, pathProps);
+    }
 } // namespace Bess::Core::Canvas::ConnectionsV2

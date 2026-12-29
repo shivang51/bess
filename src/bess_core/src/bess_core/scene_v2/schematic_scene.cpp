@@ -6,6 +6,7 @@
 #include "bess_core/scene_v2/schematic_symbol_registry.h"
 #include "bess_core/scene_v2/slot_ops.h"
 #include "bess_core/settings/viewport_theme.h"
+#include "scene_render_utils.h"
 #include "shaders.h"
 
 #include <algorithm>
@@ -695,6 +696,7 @@ namespace Bess::Core::Canvas {
             m_sceneState->init();
         }
         m_simSyncSystem.reset();
+        m_hasDrawOrderCache = false;
     }
 
     void SchematicScene::destroy() {
@@ -705,7 +707,10 @@ namespace Bess::Core::Canvas {
         m_prevSelected.clear();
         m_entityBaseZ.clear();
         m_orderedRoots.clear();
-        m_schematicWirePoints.clear();
+        m_schematicWireCaches.clear();
+        m_schematicWireCheckedFrame.clear();
+        m_schematicFrameSeq = 0;
+        m_hasDrawOrderCache = false;
         m_nextDrawOrder = 1;
         m_groupSliceStride = 0.05f;
         m_imageSliceStride = 0.05f;
@@ -720,23 +725,36 @@ namespace Bess::Core::Canvas {
     }
 
     void SchematicScene::updateDrawOrder(bool allowSelectionBoost) {
+        if (!m_sceneState) {
+            m_entityBaseZ.clear();
+            m_orderedRoots.clear();
+            m_topEntityZ = 0.f;
+            m_hasDrawOrderCache = false;
+            return;
+        }
+
+        auto &reg = m_sceneState->getRegistry();
+        size_t rootCount = 0;
+        const uint64_t fp = SceneRenderUtils::computeDrawOrderFingerprint(
+            reg, allowSelectionBoost, rootCount);
+        if (m_hasDrawOrderCache && fp == m_lastDrawOrderFp &&
+            rootCount == m_lastDrawOrderCount) {
+            return;
+        }
+
         m_entityBaseZ.clear();
         m_orderedRoots.clear();
         m_topEntityZ = 0.f;
         m_groupSliceStride = 0.05f;
         m_imageSliceStride = 0.05f;
 
-        if (!m_sceneState) {
-            return;
-        }
-
-        auto &reg = m_sceneState->getRegistry();
         auto rootView = reg.view<ECS::Comps::Transform, ECS::Comps::Id>(
             entt::exclude<ECS::Comps::Parent,
                           ECS::Comps::Connection,
                           ECS::Comps::ConnectionJoint>);
 
         OrderedSet<UUID> liveIds;
+        liveIds.reserve(rootCount);
         std::vector<UUID> newlySelected;
         OrderedSet<UUID> currentSelected;
 
@@ -776,6 +794,8 @@ namespace Bess::Core::Canvas {
         struct OrderEntry {
             entt::entity entity = entt::null;
             UUID id = UUID::null;
+            glm::vec2 pos{0.f};
+            glm::vec2 scale{0.f};
             float storedZ = 0.f;
             float area = 0.f;
             uint64_t order = 0;
@@ -785,6 +805,7 @@ namespace Bess::Core::Canvas {
         std::vector<OrderEntry> groups;
         std::vector<OrderEntry> images;
         std::vector<OrderEntry> foreground;
+        foreground.reserve(rootCount);
 
         for (const entt::entity entity : rootView) {
             const auto &tf = rootView.get<ECS::Comps::Transform>(entity);
@@ -792,6 +813,8 @@ namespace Bess::Core::Canvas {
             OrderEntry entry{
                 .entity = entity,
                 .id = id,
+                .pos = {tf.position.x, tf.position.y},
+                .scale = tf.scale,
                 .storedZ = tf.position.z,
                 .area = std::max(0.f, tf.scale.x) * std::max(0.f, tf.scale.y),
                 .order = m_drawOrder[id],
@@ -834,6 +857,8 @@ namespace Bess::Core::Canvas {
 
         m_orderedRoots.reserve(groups.size() + images.size() +
                                foreground.size());
+        m_entityBaseZ.reserve(groups.size() + images.size() +
+                              foreground.size());
 
         if (!groups.empty()) {
             m_groupSliceStride = std::min(
@@ -857,13 +882,37 @@ namespace Bess::Core::Canvas {
             }
         }
 
-        for (size_t i = 0; i < foreground.size(); ++i) {
-            const float z =
-                kNodeZBase + (static_cast<float>(i) * kEntityZStride);
-            m_entityBaseZ[foreground[i].entity] = z;
-            m_orderedRoots.emplace_back(foreground[i].entity, z);
-            m_topEntityZ = std::max(m_topEntityZ, z + kEntityZStride);
+        if (!foreground.empty()) {
+            constexpr float kSchematicOverlapPad = 26.f;
+            std::vector<SceneRenderUtils::OverlapBox> boxes;
+            std::vector<uint8_t> selectedFlags;
+            boxes.reserve(foreground.size());
+            selectedFlags.reserve(foreground.size());
+            for (const auto &entry : foreground) {
+                const glm::vec2 half =
+                    glm::max(glm::abs(entry.scale) * 0.5f,
+                             glm::vec2(24.f, 14.f)) +
+                    glm::vec2(kSchematicOverlapPad);
+                boxes.push_back(
+                    {.min = entry.pos - half, .max = entry.pos + half});
+                selectedFlags.push_back(entry.isSelected ? 1u : 0u);
+            }
+
+            const std::vector<uint32_t> layers =
+                SceneRenderUtils::assignOverlapLayers(
+                    boxes, selectedFlags, allowSelectionBoost);
+            for (size_t i = 0; i < foreground.size(); ++i) {
+                const float z =
+                    kNodeZBase + (static_cast<float>(layers[i]) * kEntityZStride);
+                m_entityBaseZ[foreground[i].entity] = z;
+                m_orderedRoots.emplace_back(foreground[i].entity, z);
+                m_topEntityZ = std::max(m_topEntityZ, z + kEntityZStride);
+            }
         }
+
+        m_lastDrawOrderFp = fp;
+        m_lastDrawOrderCount = rootCount;
+        m_hasDrawOrderCache = true;
     }
 
     float SchematicScene::getEntityDrawZ(entt::entity entity) const {
@@ -889,7 +938,11 @@ namespace Bess::Core::Canvas {
         }
 
         updateDrawOrder(view.viewportCtx != nullptr);
-        m_schematicWirePoints.clear();
+        ++m_schematicFrameSeq;
+        if (m_schematicFrameSeq == 0) {
+            m_schematicWireCheckedFrame.clear();
+            m_schematicFrameSeq = 1;
+        }
 
         view.beginFrame(ViewportTheme::colors.background);
 
@@ -939,12 +992,19 @@ namespace Bess::Core::Canvas {
     }
 
     void SchematicScene::drawReg(entt::registry &reg, View2D &view) {
+        const auto frustum =
+            SceneRenderUtils::WorldFrustum2D::fromCamera(view.camera);
         for (const auto &[entity, baseZ] : m_orderedRoots) {
             if (!reg.valid(entity) ||
                 !reg.all_of<ECS::Comps::Transform>(entity)) {
                 continue;
             }
             const auto &tf = reg.get<ECS::Comps::Transform>(entity);
+            if (!reg.all_of<ECS::Comps::PortProbe>(entity) &&
+                !frustum.intersectsCenterSize({tf.position.x, tf.position.y},
+                                              tf.scale + glm::vec2(40.f))) {
+                continue;
+            }
             const bool isSelected =
                 view.viewportCtx != nullptr &&
                 reg.all_of<ECS::Comps::Selected>(entity);
@@ -1278,13 +1338,15 @@ namespace Bess::Core::Canvas {
                 m_sceneState->findEntity(joint->hostConnectionId);
             if (hostEnt != entt::null && reg.valid(hostEnt) &&
                 ensureSchematicRoute(reg, hostEnt, depth + 1)) {
-                const auto it = m_schematicWirePoints.find(hostEnt);
+                const auto it = m_schematicWireCaches.find(hostEnt);
                 const auto *hostConn =
                     reg.try_get<ECS::Comps::Connection>(hostEnt);
-                if (it != m_schematicWirePoints.end() &&
-                    it->second.size() >= 2 && hostConn) {
-                    return ConnectionsV2::evalRoutePoint(
-                        it->second, hostConn->routeMode, joint->segIdx, joint->t);
+                if (it != m_schematicWireCaches.end() &&
+                    it->second.points.size() >= 2 && hostConn) {
+                    return ConnectionsV2::evalRoutePoint(it->second.points,
+                                                         hostConn->routeMode,
+                                                         joint->segIdx,
+                                                         joint->t);
                 }
             }
             const glm::vec3 fallback = ConnectionsV2::getJointWorldPos(
@@ -1303,9 +1365,12 @@ namespace Bess::Core::Canvas {
             !reg.valid(connEnt)) {
             return false;
         }
-        if (const auto it = m_schematicWirePoints.find(connEnt);
-            it != m_schematicWirePoints.end()) {
-            return it->second.size() >= 2;
+        if (const auto checkedIt = m_schematicWireCheckedFrame.find(connEnt);
+            checkedIt != m_schematicWireCheckedFrame.end() &&
+            checkedIt->second == m_schematicFrameSeq) {
+            const auto cacheIt = m_schematicWireCaches.find(connEnt);
+            return cacheIt != m_schematicWireCaches.end() &&
+                   cacheIt->second.points.size() >= 2;
         }
 
         const auto *conn = reg.try_get<ECS::Comps::Connection>(connEnt);
@@ -1358,11 +1423,50 @@ namespace Bess::Core::Canvas {
                 resolveEndpointSchematicPos(reg, endEnt, depth + 1);
         }
 
-        std::vector<glm::vec2> pts;
-        ConnectionsV2::computeWireRoute(routeIn, pts);
-        const bool ok = pts.size() >= 2;
-        m_schematicWirePoints[connEnt] = std::move(pts);
-        return ok;
+        auto &cache = m_schematicWireCaches[connEnt];
+        constexpr float kDirtyEps = 0.01f;
+        const bool dirty =
+            !cache.valid || cache.cachedMode != conn->routeMode ||
+            cache.cachedHasCustomSegments != conn->hasCustomSegments ||
+            cache.cachedSegments != conn->segments ||
+            glm::length(cache.cachedStart - routeIn.startPos) > kDirtyEps ||
+            glm::length(cache.cachedEnd - routeIn.endPos) > kDirtyEps ||
+            glm::length(cache.cachedStartParentPos - routeIn.startParentPos) >
+                kDirtyEps ||
+            glm::length(cache.cachedEndParentPos - routeIn.endParentPos) >
+                kDirtyEps ||
+            glm::length(cache.cachedStartParentSize - routeIn.startParentSize) >
+                kDirtyEps ||
+            glm::length(cache.cachedEndParentSize - routeIn.endParentSize) >
+                kDirtyEps;
+
+        if (dirty) {
+            ConnectionsV2::computeWireRoute(routeIn, cache.points);
+            if (!cache.points.empty()) {
+                glm::vec2 mn = cache.points.front();
+                glm::vec2 mx = cache.points.front();
+                for (size_t i = 1; i < cache.points.size(); ++i) {
+                    mn = glm::min(mn, cache.points[i]);
+                    mx = glm::max(mx, cache.points[i]);
+                }
+                cache.boundsMin = mn - glm::vec2(12.f);
+                cache.boundsMax = mx + glm::vec2(12.f);
+            }
+            cache.cachedStart = routeIn.startPos;
+            cache.cachedEnd = routeIn.endPos;
+            cache.cachedStartParentPos = routeIn.startParentPos;
+            cache.cachedEndParentPos = routeIn.endParentPos;
+            cache.cachedStartParentSize = routeIn.startParentSize;
+            cache.cachedEndParentSize = routeIn.endParentSize;
+            cache.cachedMode = conn->routeMode;
+            cache.cachedHasCustomSegments = conn->hasCustomSegments;
+            cache.cachedSegments = conn->segments;
+            cache.valid = true;
+            ++cache.routeVersion;
+        }
+
+        m_schematicWireCheckedFrame[connEnt] = m_schematicFrameSeq;
+        return cache.points.size() >= 2;
     }
 
     void SchematicScene::drawConnections(entt::registry &reg, View2D &view) {
@@ -1370,19 +1474,37 @@ namespace Bess::Core::Canvas {
             return;
         }
 
+        const auto frustum =
+            SceneRenderUtils::WorldFrustum2D::fromCamera(view.camera);
         auto connView = reg.view<ECS::Comps::Id, ECS::Comps::Connection>();
         for (const auto entity : connView) {
             if (!ensureSchematicRoute(reg, entity)) {
                 continue;
             }
-            const auto &pts = m_schematicWirePoints[entity];
+            auto &cache = m_schematicWireCaches[entity];
+            if (!frustum.intersectsAabb(cache.boundsMin, cache.boundsMax)) {
+                continue;
+            }
             const auto &conn = connView.get<ECS::Comps::Connection>(entity);
 
             const UUID sourcePortId = conn.sourcePortId != UUID::null
                                           ? conn.sourcePortId
                                           : conn.startPortId;
-            const entt::entity sourceEnt =
-                m_sceneState->findEntity(sourcePortId);
+            entt::entity sourceEnt = entt::null;
+            if (sourcePortId != UUID::null) {
+                if (cache.cachedSourceEnt != entt::null &&
+                    reg.valid(cache.cachedSourceEnt)) {
+                    if (const auto *srcId =
+                            reg.try_get<ECS::Comps::Id>(cache.cachedSourceEnt);
+                        srcId && srcId->id == sourcePortId) {
+                        sourceEnt = cache.cachedSourceEnt;
+                    }
+                }
+                if (sourceEnt == entt::null) {
+                    sourceEnt = m_sceneState->findEntity(sourcePortId);
+                    cache.cachedSourceEnt = sourceEnt;
+                }
+            }
 
             const bool isSelected =
                 view.viewportCtx != nullptr &&
@@ -1407,9 +1529,9 @@ namespace Bess::Core::Canvas {
             const float thickness = isSelected ? 2.4f : 1.6f;
             const float zIndex =
                 (isSelected || isHovered) ? kWireHighlightZ : kWireZ;
-            ConnectionsV2::drawWirePath(
+            ConnectionsV2::drawCachedWirePath(
                 view.renderer,
-                pts,
+                cache,
                 conn.routeMode,
                 color,
                 thickness,
@@ -1418,6 +1540,19 @@ namespace Bess::Core::Canvas {
                 hoveredSegIdx,
                 isSelected || isHovered);
         }
+
+        if (m_schematicWireCaches.size() > connView.size_hint() + 64) {
+            for (auto it = m_schematicWireCaches.begin();
+                 it != m_schematicWireCaches.end();) {
+                if (!reg.valid(it->first) ||
+                    !reg.all_of<ECS::Comps::Connection>(it->first)) {
+                    m_schematicWireCheckedFrame.erase(it->first);
+                    m_schematicWireCaches.erase(it++);
+                } else {
+                    ++it;
+                }
+            }
+        }
     }
 
     void SchematicScene::drawJoints(entt::registry &reg, View2D &view) {
@@ -1425,6 +1560,8 @@ namespace Bess::Core::Canvas {
             return;
         }
 
+        const auto frustum =
+            SceneRenderUtils::WorldFrustum2D::fromCamera(view.camera);
         auto jointView =
             reg.view<ECS::Comps::Id, ECS::Comps::ConnectionJoint>();
         for (const auto entity : jointView) {
@@ -1432,6 +1569,9 @@ namespace Bess::Core::Canvas {
                 jointView.get<ECS::Comps::ConnectionJoint>(entity);
             const glm::vec2 worldPos =
                 resolveEndpointSchematicPos(reg, entity, 0);
+            if (!frustum.containsPoint(worldPos, 16.f)) {
+                continue;
+            }
 
             const bool isSelected =
                 view.viewportCtx != nullptr &&

@@ -42,6 +42,7 @@ namespace Bess::UI {
             UUID id = UUID::null;
             entt::entity ent = entt::null;
             ExplorerKind kind = ExplorerKind::simComp;
+            std::string baseName;
             std::string displayLabel;
             std::string searchText;
             bool isSelected = false;
@@ -55,8 +56,84 @@ namespace Bess::UI {
             std::string baseName;
             std::string searchText;
             bool isSelected = false;
+            bool nameMatches = true;
             std::vector<UUID> memberIds;
+            std::vector<UUID> visibleMemberIds;
         };
+
+        uint64_t hashStringView(std::string_view sv) noexcept {
+            uint64_t h = 14695981039346656037ULL;
+            for (const unsigned char c : sv) {
+                h ^= c;
+                h *= 1099511628211ULL;
+            }
+            return h;
+        }
+
+        void hashCombine(uint64_t &seed, uint64_t value) noexcept {
+            seed ^= value + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2);
+        }
+
+        uint64_t computeExplorerFingerprint(const entt::registry &reg) {
+            uint64_t fp = 0x517cc1b727220a95ULL;
+            size_t count = 0;
+            auto rootView =
+                reg.view<ECS::Comps::Id>(entt::exclude<ECS::Comps::Parent>);
+            for (const auto ent : rootView) {
+                if (reg.all_of<ECS::Comps::ConnectionJoint>(ent)) {
+                    continue;
+                }
+                ++count;
+                uint64_t eHash =
+                    static_cast<uint64_t>(rootView.get<ECS::Comps::Id>(ent).id);
+                hashCombine(eHash, static_cast<uint64_t>(ent));
+
+                uint64_t flags = 0;
+                if (reg.all_of<ECS::Comps::Selected>(ent)) {
+                    flags |= 1u;
+                }
+                if (reg.all_of<ECS::Comps::Module>(ent)) {
+                    flags |= 2u;
+                }
+                if (const auto *lbl = reg.try_get<ECS::Comps::Label>(ent)) {
+                    hashCombine(eHash, hashStringView(lbl->text));
+                }
+                if (const auto *grp = reg.try_get<ECS::Comps::GroupNode>(ent)) {
+                    flags |= 4u;
+                    hashCombine(eHash, grp->memberIds.size());
+                    for (const UUID &mId : grp->memberIds) {
+                        hashCombine(eHash, static_cast<uint64_t>(mId));
+                    }
+                } else if (const auto *handle =
+                               reg.try_get<ECS::Comps::SimEngineHandle>(ent)) {
+                    flags |= 8u;
+                    hashCombine(eHash,
+                                reinterpret_cast<uintptr_t>(handle->def.get()));
+                } else if (const auto *probe =
+                               reg.try_get<ECS::Comps::PortProbe>(ent)) {
+                    flags |= 16u;
+                    hashCombine(eHash, static_cast<uint64_t>(probe->probedPortId));
+                } else if (const auto *mon =
+                               reg.try_get<ECS::Comps::MonitorNode>(ent)) {
+                    flags |= 32u;
+                    hashCombine(eHash, mon->probedPortIds.size());
+                } else if (const auto *txt =
+                               reg.try_get<ECS::Comps::TextNode>(ent)) {
+                    flags |= 64u;
+                    hashCombine(eHash, hashStringView(txt->text));
+                } else if (reg.all_of<ECS::Comps::ImageNode>(ent)) {
+                    flags |= 128u;
+                } else if (reg.all_of<ECS::Comps::Connection>(ent)) {
+                    flags |= 256u;
+                }
+                hashCombine(eHash, flags);
+
+                fp ^= eHash;
+                fp += eHash * 0x9e3779b97f4a7c15ULL;
+            }
+            hashCombine(fp, static_cast<uint64_t>(count));
+            return fp;
+        }
 
         std::vector<UUID> acceptDroppedNodeIds() {
             std::vector<UUID> ids;
@@ -105,10 +182,29 @@ namespace Bess::UI {
         }
     } // namespace
 
-    ProjectExplorer::ProjectExplorer() : Panel(std::string(windowName.data())) {
+    struct ProjectExplorer::ExplorerCache {
+        UUID sceneId = UUID::null;
+        std::string searchQuery;
+        uint8_t filterMask = 0;
+        uint64_t fingerprint = 0;
+        bool valid = false;
+
+        size_t totalComponents = 0;
+        size_t totalSelected = 0;
+        HashMap<UUID, ExplorerRow> itemRows;
+        std::vector<GroupRow> groupRows;
+        std::vector<UUID> ungroupedRowIds;
+        std::vector<UUID> selectedGroupableIds;
+    };
+
+    ProjectExplorer::ProjectExplorer()
+        : Panel(std::string(windowName.data())),
+          m_cache(std::make_unique<ExplorerCache>()) {
         m_defaultDock = Dock::left;
         m_visible = true;
     }
+
+    ProjectExplorer::~ProjectExplorer() = default;
 
     void ProjectExplorer::onBeforeDraw() {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.f, 2.f));
@@ -194,306 +290,349 @@ namespace Bess::UI {
 
         const bool anyTypeFilter = m_filterInputs || m_filterOutputs ||
                                    m_filterProbes || m_filterConnections;
-        const std::string lowerQuery = Common::Helpers::toLowerCase(m_searchQuery);
+        const uint8_t filterMask =
+            static_cast<uint8_t>((m_filterInputs ? 1u : 0u) |
+                                 (m_filterOutputs ? 2u : 0u) |
+                                 (m_filterProbes ? 4u : 0u) |
+                                 (m_filterConnections ? 8u : 0u));
+        const uint64_t fingerprint = computeExplorerFingerprint(reg);
 
-        HashMap<UUID, ExplorerRow> itemRows;
-        std::vector<GroupRow> groupRows;
-        OrderedSet<UUID> groupedMemberIds;
-        std::vector<UUID> selectedGroupableIds;
-        size_t totalComponents = 0;
-        size_t totalSelected = 0;
+        auto &cache = *m_cache;
+        const bool needsRebuild = !cache.valid || cache.sceneId != sceneId ||
+                                  cache.filterMask != filterMask ||
+                                  cache.searchQuery != m_searchQuery ||
+                                  cache.fingerprint != fingerprint;
 
-        auto rootView =
-            reg.view<ECS::Comps::Id>(entt::exclude<ECS::Comps::Parent>);
-        for (const auto ent : rootView) {
-            if (reg.all_of<ECS::Comps::ConnectionJoint>(ent)) {
-                continue;
-            }
+        if (needsRebuild) {
+            const std::string lowerQuery =
+                Common::Helpers::toLowerCase(m_searchQuery);
 
-            const UUID id = rootView.get<ECS::Comps::Id>(ent).id;
-            const bool isSelected = reg.all_of<ECS::Comps::Selected>(ent);
-            if (isSelected) {
-                ++totalSelected;
-            }
+            cache.itemRows.clear();
+            cache.groupRows.clear();
+            cache.ungroupedRowIds.clear();
+            cache.selectedGroupableIds.clear();
+            cache.totalComponents = 0;
+            cache.totalSelected = 0;
 
-            if (const auto *groupNode =
-                    reg.try_get<ECS::Comps::GroupNode>(ent)) {
-                ++totalComponents;
-                const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
-                const std::string baseName =
-                    (lbl && !lbl->text.empty()) ? lbl->text : "Group";
-                GroupRow gr{
-                    .id = id,
-                    .ent = ent,
-                    .baseName = baseName,
-                    .searchText = Common::Helpers::toLowerCase(baseName),
-                    .isSelected = isSelected,
-                };
-                for (const UUID &mId : groupNode->memberIds) {
-                    const entt::entity mEnt = sceneState->findEntity(mId);
-                    if (mEnt != entt::null && reg.valid(mEnt)) {
-                        gr.memberIds.push_back(mId);
-                        groupedMemberIds.insert(mId);
-                    }
+            OrderedSet<UUID> groupedMemberIds;
+
+            auto rootView =
+                reg.view<ECS::Comps::Id>(entt::exclude<ECS::Comps::Parent>);
+            for (const auto ent : rootView) {
+                if (reg.all_of<ECS::Comps::ConnectionJoint>(ent)) {
+                    continue;
                 }
-                groupRows.push_back(std::move(gr));
-            } else if (const auto *handle =
-                           reg.try_get<ECS::Comps::SimEngineHandle>(ent)) {
-                ++totalComponents;
+
+                const UUID id = rootView.get<ECS::Comps::Id>(ent).id;
+                const bool isSelected = reg.all_of<ECS::Comps::Selected>(ent);
                 if (isSelected) {
-                    selectedGroupableIds.push_back(id);
-                }
-                const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
-                const std::string baseName =
-                    (lbl && !lbl->text.empty())
-                        ? lbl->text
-                        : (handle->def ? handle->def->getName() : "Component");
-
-                const bool isInput =
-                    handle->def && handle->def->getBehaviorType() ==
-                                       SimEngine::ComponentBehaviorType::input;
-                const bool isOutput =
-                    handle->def && handle->def->getBehaviorType() ==
-                                       SimEngine::ComponentBehaviorType::output;
-
-                const std::string lowerName =
-                    Common::Helpers::toLowerCase(baseName);
-                bool matches = true;
-                if (anyTypeFilter) {
-                    matches =
-                        (m_filterInputs && isInput) ||
-                        (m_filterOutputs && isOutput);
-                }
-                if (matches && !lowerQuery.empty() &&
-                    !lowerName.contains(lowerQuery)) {
-                    matches = false;
+                    ++cache.totalSelected;
                 }
 
-                itemRows.emplace(
-                    id,
-                    ExplorerRow{
+                if (const auto *groupNode =
+                        reg.try_get<ECS::Comps::GroupNode>(ent)) {
+                    ++cache.totalComponents;
+                    const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
+                    const std::string baseName =
+                        (lbl && !lbl->text.empty()) ? lbl->text : "Group";
+                    const std::string lowerName =
+                        Common::Helpers::toLowerCase(baseName);
+                    GroupRow gr{
                         .id = id,
                         .ent = ent,
-                        .kind = ExplorerKind::simComp,
-                        .displayLabel = std::format(
-                            " {}   {}",
-                            resolveSimIcon(reg, ent, *handle),
-                            baseName),
+                        .baseName = baseName,
                         .searchText = lowerName,
                         .isSelected = isSelected,
-                        .matchesFilter = matches,
-                        .isGroupable = true,
-                    });
-            } else if (const auto *probe =
-                           reg.try_get<ECS::Comps::PortProbe>(ent)) {
-                ++totalComponents;
-                if (isSelected) {
-                    selectedGroupableIds.push_back(id);
-                }
-                const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
-                const std::string baseName =
-                    (lbl && !lbl->text.empty()) ? lbl->text : "Probe";
-                const std::string lowerName =
-                    Common::Helpers::toLowerCase(baseName);
-                bool matches = !anyTypeFilter || m_filterProbes;
-                if (matches && !lowerQuery.empty() &&
-                    !lowerName.contains(lowerQuery)) {
-                    matches = false;
-                }
-
-                std::string badge = "--";
-                if (probe->probedPortId != UUID::null) {
-                    const entt::entity pEnt =
-                        sceneState->findEntity(probe->probedPortId);
-                    if (pEnt != entt::null && reg.valid(pEnt)) {
-                        if (const auto *cache =
-                                reg.try_get<ECS::Comps::PortStateCache>(pEnt)) {
-                            badge = Core::Canvas::formatPortState(
-                                cache->state,
-                                Core::Canvas::PortStateFormat::compact);
+                        .nameMatches =
+                            !anyTypeFilter &&
+                            (lowerQuery.empty() ||
+                             lowerName.contains(lowerQuery)),
+                    };
+                    for (const UUID &mId : groupNode->memberIds) {
+                        const entt::entity mEnt = sceneState->findEntity(mId);
+                        if (mEnt != entt::null && reg.valid(mEnt)) {
+                            gr.memberIds.push_back(mId);
+                            groupedMemberIds.insert(mId);
                         }
                     }
-                }
+                    cache.groupRows.push_back(std::move(gr));
+                } else if (const auto *handle =
+                               reg.try_get<ECS::Comps::SimEngineHandle>(ent)) {
+                    ++cache.totalComponents;
+                    if (isSelected) {
+                        cache.selectedGroupableIds.push_back(id);
+                    }
+                    const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
+                    const std::string baseName =
+                        (lbl && !lbl->text.empty())
+                            ? lbl->text
+                            : (handle->def ? handle->def->getName()
+                                           : "Component");
 
-                itemRows.emplace(
-                    id,
-                    ExplorerRow{
-                        .id = id,
-                        .ent = ent,
-                        .kind = ExplorerKind::probe,
-                        .displayLabel = std::format(
-                            " {}   {} [{}]",
-                            Icons::FontAwesomeIcons::FA_CROSSHAIRS,
-                            baseName,
-                            badge),
-                        .searchText = lowerName,
-                        .isSelected = isSelected,
-                        .matchesFilter = matches,
-                        .isGroupable = true,
-                    });
-            } else if (const auto *monNode =
-                           reg.try_get<ECS::Comps::MonitorNode>(ent)) {
-                ++totalComponents;
-                if (isSelected) {
-                    selectedGroupableIds.push_back(id);
+                    const bool isInput =
+                        handle->def &&
+                        handle->def->getBehaviorType() ==
+                            SimEngine::ComponentBehaviorType::input;
+                    const bool isOutput =
+                        handle->def &&
+                        handle->def->getBehaviorType() ==
+                            SimEngine::ComponentBehaviorType::output;
+
+                    const std::string lowerName =
+                        Common::Helpers::toLowerCase(baseName);
+                    bool matches = true;
+                    if (anyTypeFilter) {
+                        matches = (m_filterInputs && isInput) ||
+                                  (m_filterOutputs && isOutput);
+                    }
+                    if (matches && !lowerQuery.empty() &&
+                        !lowerName.contains(lowerQuery)) {
+                        matches = false;
+                    }
+
+                    cache.itemRows.emplace(
+                        id,
+                        ExplorerRow{
+                            .id = id,
+                            .ent = ent,
+                            .kind = ExplorerKind::simComp,
+                            .baseName = baseName,
+                            .displayLabel = std::format(
+                                " {}   {}",
+                                resolveSimIcon(reg, ent, *handle),
+                                baseName),
+                            .searchText = lowerName,
+                            .isSelected = isSelected,
+                            .matchesFilter = matches,
+                            .isGroupable = true,
+                        });
+                } else if (reg.all_of<ECS::Comps::PortProbe>(ent)) {
+                    ++cache.totalComponents;
+                    if (isSelected) {
+                        cache.selectedGroupableIds.push_back(id);
+                    }
+                    const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
+                    const std::string baseName =
+                        (lbl && !lbl->text.empty()) ? lbl->text : "Probe";
+                    const std::string lowerName =
+                        Common::Helpers::toLowerCase(baseName);
+                    bool matches = !anyTypeFilter || m_filterProbes;
+                    if (matches && !lowerQuery.empty() &&
+                        !lowerName.contains(lowerQuery)) {
+                        matches = false;
+                    }
+
+                    cache.itemRows.emplace(
+                        id,
+                        ExplorerRow{
+                            .id = id,
+                            .ent = ent,
+                            .kind = ExplorerKind::probe,
+                            .baseName = baseName,
+                            .displayLabel = {},
+                            .searchText = lowerName,
+                            .isSelected = isSelected,
+                            .matchesFilter = matches,
+                            .isGroupable = true,
+                        });
+                } else if (const auto *monNode =
+                               reg.try_get<ECS::Comps::MonitorNode>(ent)) {
+                    ++cache.totalComponents;
+                    if (isSelected) {
+                        cache.selectedGroupableIds.push_back(id);
+                    }
+                    const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
+                    const std::string baseName =
+                        (lbl && !lbl->text.empty()) ? lbl->text : "Monitor Node";
+                    const std::string lowerName =
+                        Common::Helpers::toLowerCase(baseName);
+                    bool matches = !anyTypeFilter || m_filterProbes;
+                    if (matches && !lowerQuery.empty() &&
+                        !lowerName.contains(lowerQuery)) {
+                        matches = false;
+                    }
+                    cache.itemRows.emplace(
+                        id,
+                        ExplorerRow{
+                            .id = id,
+                            .ent = ent,
+                            .kind = ExplorerKind::monitorNode,
+                            .baseName = baseName,
+                            .displayLabel = std::format(
+                                " {}   {} [{}]",
+                                Icons::FontAwesomeIcons::FA_DISPLAY,
+                                baseName,
+                                monNode->probedPortIds.size()),
+                            .searchText = lowerName,
+                            .isSelected = isSelected,
+                            .matchesFilter = matches,
+                            .isGroupable = true,
+                        });
+                } else if (const auto *textNode =
+                               reg.try_get<ECS::Comps::TextNode>(ent)) {
+                    ++cache.totalComponents;
+                    if (isSelected) {
+                        cache.selectedGroupableIds.push_back(id);
+                    }
+                    const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
+                    const std::string baseName =
+                        (lbl && !lbl->text.empty())
+                            ? lbl->text
+                            : (!textNode->text.empty() ? textNode->text
+                                                       : "Text");
+                    const std::string lowerName =
+                        Common::Helpers::toLowerCase(baseName);
+                    bool matches = !anyTypeFilter;
+                    if (matches && !lowerQuery.empty() &&
+                        !lowerName.contains(lowerQuery)) {
+                        matches = false;
+                    }
+                    cache.itemRows.emplace(
+                        id,
+                        ExplorerRow{
+                            .id = id,
+                            .ent = ent,
+                            .kind = ExplorerKind::textNode,
+                            .baseName = baseName,
+                            .displayLabel = std::format(
+                                " {}   {}",
+                                Icons::FontAwesomeIcons::FA_FONT,
+                                baseName),
+                            .searchText = lowerName,
+                            .isSelected = isSelected,
+                            .matchesFilter = matches,
+                            .isGroupable = true,
+                        });
+                } else if (reg.all_of<ECS::Comps::ImageNode>(ent)) {
+                    ++cache.totalComponents;
+                    if (isSelected) {
+                        cache.selectedGroupableIds.push_back(id);
+                    }
+                    const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
+                    const std::string baseName =
+                        (lbl && !lbl->text.empty()) ? lbl->text : "Image";
+                    const std::string lowerName =
+                        Common::Helpers::toLowerCase(baseName);
+                    bool matches = !anyTypeFilter;
+                    if (matches && !lowerQuery.empty() &&
+                        !lowerName.contains(lowerQuery)) {
+                        matches = false;
+                    }
+                    cache.itemRows.emplace(
+                        id,
+                        ExplorerRow{
+                            .id = id,
+                            .ent = ent,
+                            .kind = ExplorerKind::imageNode,
+                            .baseName = baseName,
+                            .displayLabel = std::format(
+                                " {}   {}",
+                                Icons::FontAwesomeIcons::FA_IMAGE,
+                                baseName),
+                            .searchText = lowerName,
+                            .isSelected = isSelected,
+                            .matchesFilter = matches,
+                            .isGroupable = true,
+                        });
+                } else if (reg.all_of<ECS::Comps::Connection>(ent)) {
+                    if (!m_filterConnections) {
+                        continue;
+                    }
+                    const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
+                    const std::string baseName =
+                        (lbl && !lbl->text.empty())
+                            ? lbl->text
+                            : std::format(
+                                  "Wire {}",
+                                  static_cast<uint64_t>(id) & 0xFFFFu);
+                    const std::string lowerName =
+                        Common::Helpers::toLowerCase(baseName);
+                    if (!lowerQuery.empty() &&
+                        !lowerName.contains(lowerQuery)) {
+                        continue;
+                    }
+                    cache.itemRows.emplace(
+                        id,
+                        ExplorerRow{
+                            .id = id,
+                            .ent = ent,
+                            .kind = ExplorerKind::connection,
+                            .baseName = baseName,
+                            .displayLabel = std::format(
+                                " {}   {}",
+                                Icons::FontAwesomeIcons::FA_LINK,
+                                baseName),
+                            .searchText = lowerName,
+                            .isSelected = isSelected,
+                            .matchesFilter = true,
+                            .isGroupable = false,
+                        });
                 }
-                const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
-                const std::string baseName =
-                    (lbl && !lbl->text.empty()) ? lbl->text : "Monitor Node";
-                const std::string lowerName =
-                    Common::Helpers::toLowerCase(baseName);
-                bool matches = !anyTypeFilter || m_filterProbes;
-                if (matches && !lowerQuery.empty() &&
-                    !lowerName.contains(lowerQuery)) {
-                    matches = false;
-                }
-                itemRows.emplace(
-                    id,
-                    ExplorerRow{
-                        .id = id,
-                        .ent = ent,
-                        .kind = ExplorerKind::monitorNode,
-                        .displayLabel = std::format(
-                            " {}   {} [{}]",
-                            Icons::FontAwesomeIcons::FA_DISPLAY,
-                            baseName,
-                            monNode->probedPortIds.size()),
-                        .searchText = lowerName,
-                        .isSelected = isSelected,
-                        .matchesFilter = matches,
-                        .isGroupable = true,
-                    });
-            } else if (const auto *textNode =
-                           reg.try_get<ECS::Comps::TextNode>(ent)) {
-                ++totalComponents;
-                if (isSelected) {
-                    selectedGroupableIds.push_back(id);
-                }
-                const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
-                const std::string baseName =
-                    (lbl && !lbl->text.empty())
-                        ? lbl->text
-                        : (!textNode->text.empty() ? textNode->text : "Text");
-                const std::string lowerName =
-                    Common::Helpers::toLowerCase(baseName);
-                bool matches = !anyTypeFilter;
-                if (matches && !lowerQuery.empty() &&
-                    !lowerName.contains(lowerQuery)) {
-                    matches = false;
-                }
-                itemRows.emplace(
-                    id,
-                    ExplorerRow{
-                        .id = id,
-                        .ent = ent,
-                        .kind = ExplorerKind::textNode,
-                        .displayLabel = std::format(
-                            " {}   {}",
-                            Icons::FontAwesomeIcons::FA_FONT,
-                            baseName),
-                        .searchText = lowerName,
-                        .isSelected = isSelected,
-                        .matchesFilter = matches,
-                        .isGroupable = true,
-                    });
-            } else if (reg.all_of<ECS::Comps::ImageNode>(ent)) {
-                ++totalComponents;
-                if (isSelected) {
-                    selectedGroupableIds.push_back(id);
-                }
-                const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
-                const std::string baseName =
-                    (lbl && !lbl->text.empty()) ? lbl->text : "Image";
-                const std::string lowerName =
-                    Common::Helpers::toLowerCase(baseName);
-                bool matches = !anyTypeFilter;
-                if (matches && !lowerQuery.empty() &&
-                    !lowerName.contains(lowerQuery)) {
-                    matches = false;
-                }
-                itemRows.emplace(
-                    id,
-                    ExplorerRow{
-                        .id = id,
-                        .ent = ent,
-                        .kind = ExplorerKind::imageNode,
-                        .displayLabel = std::format(
-                            " {}   {}",
-                            Icons::FontAwesomeIcons::FA_IMAGE,
-                            baseName),
-                        .searchText = lowerName,
-                        .isSelected = isSelected,
-                        .matchesFilter = matches,
-                        .isGroupable = true,
-                    });
-            } else if (reg.all_of<ECS::Comps::Connection>(ent)) {
-                if (!m_filterConnections) {
-                    continue;
-                }
-                const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
-                const std::string baseName =
-                    (lbl && !lbl->text.empty())
-                        ? lbl->text
-                        : std::format("Wire {}",
-                                      static_cast<uint64_t>(id) & 0xFFFFu);
-                const std::string lowerName =
-                    Common::Helpers::toLowerCase(baseName);
-                if (!lowerQuery.empty() && !lowerName.contains(lowerQuery)) {
-                    continue;
-                }
-                itemRows.emplace(
-                    id,
-                    ExplorerRow{
-                        .id = id,
-                        .ent = ent,
-                        .kind = ExplorerKind::connection,
-                        .displayLabel = std::format(
-                            " {}   {}",
-                            Icons::FontAwesomeIcons::FA_LINK,
-                            baseName),
-                        .searchText = lowerName,
-                        .isSelected = isSelected,
-                        .matchesFilter = true,
-                        .isGroupable = false,
-                    });
             }
-        }
 
-        auto sortRows = [](std::vector<const ExplorerRow *> &list) {
-            std::ranges::sort(
-                list, [](const ExplorerRow *a, const ExplorerRow *b) {
-                    if (a->kind != b->kind) {
-                        return static_cast<uint8_t>(a->kind) <
-                               static_cast<uint8_t>(b->kind);
+            auto sortRowIds = [&](std::vector<UUID> &ids) {
+                std::ranges::sort(ids, [&](const UUID &idA, const UUID &idB) {
+                    const auto &a = cache.itemRows.at(idA);
+                    const auto &b = cache.itemRows.at(idB);
+                    if (a.kind != b.kind) {
+                        return static_cast<uint8_t>(a.kind) <
+                               static_cast<uint8_t>(b.kind);
                     }
-                    if (a->searchText != b->searchText) {
-                        return a->searchText < b->searchText;
+                    if (a.searchText != b.searchText) {
+                        return a.searchText < b.searchText;
                     }
-                    return static_cast<uint64_t>(a->id) <
-                           static_cast<uint64_t>(b->id);
+                    return static_cast<uint64_t>(a.id) <
+                           static_cast<uint64_t>(b.id);
                 });
-        };
+            };
 
-        std::ranges::sort(groupRows, [](const GroupRow &a, const GroupRow &b) {
-            if (a.searchText != b.searchText) {
-                return a.searchText < b.searchText;
-            }
-            return static_cast<uint64_t>(a.id) < static_cast<uint64_t>(b.id);
-        });
+            std::ranges::sort(
+                cache.groupRows, [](const GroupRow &a, const GroupRow &b) {
+                    if (a.searchText != b.searchText) {
+                        return a.searchText < b.searchText;
+                    }
+                    return static_cast<uint64_t>(a.id) <
+                           static_cast<uint64_t>(b.id);
+                });
 
-        std::vector<const ExplorerRow *> ungroupedRows;
-        ungroupedRows.reserve(itemRows.size());
-        for (const auto &[id, row] : itemRows) {
-            if (!groupedMemberIds.contains(id) && row.matchesFilter) {
-                ungroupedRows.push_back(&row);
+            for (auto &grp : cache.groupRows) {
+                grp.visibleMemberIds.reserve(grp.memberIds.size());
+                for (const UUID &mId : grp.memberIds) {
+                    const auto it = cache.itemRows.find(mId);
+                    if (it == cache.itemRows.end()) {
+                        continue;
+                    }
+                    if (it->second.matchesFilter ||
+                        (grp.nameMatches && !lowerQuery.empty())) {
+                        grp.visibleMemberIds.push_back(mId);
+                    }
+                }
+                sortRowIds(grp.visibleMemberIds);
             }
+
+            cache.ungroupedRowIds.reserve(cache.itemRows.size());
+            for (const auto &[id, row] : cache.itemRows) {
+                if (!groupedMemberIds.contains(id) && row.matchesFilter) {
+                    cache.ungroupedRowIds.push_back(id);
+                }
+            }
+            sortRowIds(cache.ungroupedRowIds);
+
+            cache.sceneId = sceneId;
+            cache.searchQuery = m_searchQuery;
+            cache.filterMask = filterMask;
+            cache.fingerprint = fingerprint;
+            cache.valid = true;
         }
-        sortRows(ungroupedRows);
+
+        const size_t totalComponents = cache.totalComponents;
+        const size_t totalSelected = cache.totalSelected;
 
         m_isMultiSelected = totalSelected > 1;
         const std::vector<UUID> prevDisplayedOrder = m_lastDisplayedOrder;
         std::vector<UUID> displayedOrder;
-        displayedOrder.reserve(groupRows.size() + itemRows.size());
+        displayedOrder.reserve(cache.groupRows.size() +
+                               cache.ungroupedRowIds.size());
 
         struct PendingGroupDrop {
             UUID targetGroupId = UUID::null; // null = ungroup to root
@@ -547,11 +686,9 @@ namespace Bess::UI {
             }
         };
 
-        auto drawItemRow = [&](const ExplorerRow &row) {
-            displayedOrder.push_back(row.id);
-            const int32_t currentIndex =
-                static_cast<int32_t>(displayedOrder.size() - 1);
-
+        auto drawItemRow = [&](const ExplorerRow &row,
+                               size_t rowKey,
+                               int32_t currentIndex) {
             const bool isModule =
                 reg.valid(row.ent) && reg.all_of<ECS::Comps::Module>(row.ent);
             if (isModule) {
@@ -560,10 +697,39 @@ namespace Bess::UI {
                     ImGuiCol_Text, ImVec4(mc.r, mc.g, mc.b, mc.a));
             }
 
+            std::string dynamicLabel;
+            const char *labelCStr = row.displayLabel.c_str();
+            if (row.kind == ExplorerKind::probe) {
+                std::string badge = "--";
+                if (reg.valid(row.ent)) {
+                    if (const auto *probe =
+                            reg.try_get<ECS::Comps::PortProbe>(row.ent);
+                        probe && probe->probedPortId != UUID::null) {
+                        const entt::entity pEnt =
+                            sceneState->findEntity(probe->probedPortId);
+                        if (pEnt != entt::null && reg.valid(pEnt)) {
+                            if (const auto *stateCache =
+                                    reg.try_get<ECS::Comps::PortStateCache>(
+                                        pEnt)) {
+                                badge = Core::Canvas::formatPortState(
+                                    stateCache->state,
+                                    Core::Canvas::PortStateFormat::compact);
+                            }
+                        }
+                    }
+                }
+                dynamicLabel = std::format(
+                    " {}   {} [{}]",
+                    Icons::FontAwesomeIcons::FA_CROSSHAIRS,
+                    row.baseName,
+                    badge);
+                labelCStr = dynamicLabel.c_str();
+            }
+
             bool doubleClicked = false;
-            const bool clicked = drawLeafNode(m_nodesKeyCounter++,
+            const bool clicked = drawLeafNode(rowKey,
                                               row.id,
-                                              row.displayLabel.c_str(),
+                                              labelCStr,
                                               row.isSelected,
                                               totalSelected > 1,
                                               &doubleClicked);
@@ -573,9 +739,9 @@ namespace Bess::UI {
 
             if (row.isGroupable && ImGui::BeginDragDropSource()) {
                 std::vector<uint64_t> payloadData;
-                if (row.isSelected && !selectedGroupableIds.empty()) {
-                    payloadData.reserve(selectedGroupableIds.size());
-                    for (const UUID &selId : selectedGroupableIds) {
+                if (row.isSelected && !cache.selectedGroupableIds.empty()) {
+                    payloadData.reserve(cache.selectedGroupableIds.size());
+                    for (const UUID &selId : cache.selectedGroupableIds) {
                         payloadData.push_back(static_cast<uint64_t>(selId));
                     }
                 } else {
@@ -586,7 +752,7 @@ namespace Bess::UI {
                     payloadData.data(),
                     payloadData.size() * sizeof(uint64_t));
                 if (payloadData.size() == 1) {
-                    ImGui::TextUnformatted(row.displayLabel.c_str());
+                    ImGui::TextUnformatted(labelCStr);
                 } else {
                     ImGui::Text("Dragging %zu nodes", payloadData.size());
                 }
@@ -618,25 +784,13 @@ namespace Bess::UI {
                 ImGuiTreeNodeFlags_DrawLinesFull;
             m_nodesKeyCounter = 0;
 
-            for (const auto &grp : groupRows) {
-                const bool nameMatches =
-                    !anyTypeFilter &&
-                    (lowerQuery.empty() || grp.searchText.contains(lowerQuery));
-                std::vector<const ExplorerRow *> visibleMembers;
-                visibleMembers.reserve(grp.memberIds.size());
-                for (const UUID &mId : grp.memberIds) {
-                    const auto it = itemRows.find(mId);
-                    if (it == itemRows.end()) {
-                        continue;
-                    }
-                    if (it->second.matchesFilter ||
-                        (nameMatches && !lowerQuery.empty())) {
-                        visibleMembers.push_back(&it->second);
-                    }
-                }
-                sortRows(visibleMembers);
+            const ImGuiContext &ctxForHeight = *ImGui::GetCurrentContext();
+            const float leafRowHeight =
+                ctxForHeight.FontSize +
+                (ctxForHeight.Style.FramePadding.y * 2.f);
 
-                if (!nameMatches && visibleMembers.empty()) {
+            for (const auto &grp : cache.groupRows) {
+                if (!grp.nameMatches && grp.visibleMemberIds.empty()) {
                     continue;
                 }
 
@@ -685,15 +839,61 @@ namespace Bess::UI {
                 }
 
                 if (isOpen) {
-                    for (const ExplorerRow *member : visibleMembers) {
-                        drawItemRow(*member);
+                    const size_t memberBaseKey = m_nodesKeyCounter;
+                    const int32_t memberBaseIdx =
+                        static_cast<int32_t>(displayedOrder.size());
+                    displayedOrder.insert(displayedOrder.end(),
+                                          grp.visibleMemberIds.begin(),
+                                          grp.visibleMemberIds.end());
+
+                    ImGuiListClipper memberClipper;
+                    memberClipper.Begin(
+                        static_cast<int>(grp.visibleMemberIds.size()),
+                        leafRowHeight);
+                    while (memberClipper.Step()) {
+                        for (int i = memberClipper.DisplayStart;
+                             i < memberClipper.DisplayEnd;
+                             ++i) {
+                            const auto it =
+                                cache.itemRows.find(grp.visibleMemberIds[i]);
+                            if (it != cache.itemRows.end()) {
+                                drawItemRow(it->second,
+                                            memberBaseKey +
+                                                static_cast<size_t>(i),
+                                            memberBaseIdx + i);
+                            }
+                        }
                     }
+                    m_nodesKeyCounter =
+                        memberBaseKey + grp.visibleMemberIds.size();
                     ImGui::TreePop();
                 }
             }
 
-            for (const ExplorerRow *row : ungroupedRows) {
-                drawItemRow(*row);
+            if (!cache.ungroupedRowIds.empty()) {
+                const size_t baseKey = m_nodesKeyCounter;
+                const int32_t baseDisplayIdx =
+                    static_cast<int32_t>(displayedOrder.size());
+                displayedOrder.insert(displayedOrder.end(),
+                                      cache.ungroupedRowIds.begin(),
+                                      cache.ungroupedRowIds.end());
+
+                ImGuiListClipper clipper;
+                clipper.Begin(static_cast<int>(cache.ungroupedRowIds.size()),
+                              leafRowHeight);
+                while (clipper.Step()) {
+                    for (int i = clipper.DisplayStart; i < clipper.DisplayEnd;
+                         ++i) {
+                        const auto it =
+                            cache.itemRows.find(cache.ungroupedRowIds[i]);
+                        if (it != cache.itemRows.end()) {
+                            drawItemRow(it->second,
+                                        baseKey + static_cast<size_t>(i),
+                                        baseDisplayIdx + i);
+                        }
+                    }
+                }
+                m_nodesKeyCounter = baseKey + cache.ungroupedRowIds.size();
             }
 
             const ImGuiContext &g = *ImGui::GetCurrentContext();
@@ -895,6 +1095,10 @@ namespace Bess::UI {
                             .wrapSelectionIfEmpty = false,
                         });
                 }
+                if (actionSys->canExecute("scene.group_on_nets", sceneCtx) &&
+                    ImGui::MenuItem("Group by Nets")) {
+                    actionSys->executeAction("scene.group_on_nets", sceneCtx);
+                }
                 if (actionSys->canExecute("scene.create_module_from_selection",
                                           sceneCtx) &&
                     ImGui::MenuItem("Convert Selection to Module", "Ctrl+M")) {
@@ -1031,6 +1235,27 @@ namespace Bess::UI {
     }
 
     void ProjectExplorer::groupOnNets() {
-        BESS_TRACE("[ProjectExplorer] Net grouping is not yet migrated to Scene V2");
+        auto &appCtx = GAppContext::getInstance();
+        auto session = appCtx.hasSubSystem<ProjectSession>()
+                           ? appCtx.getSubSystem<ProjectSession>()
+                           : nullptr;
+        auto actionSys =
+            appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
+                ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
+                : nullptr;
+        auto driverV2 =
+            (session && session->hasSubSystem<Core::SceneDriverV2>())
+                ? session->getSubSystem<Core::SceneDriverV2>()
+                : nullptr;
+        auto activeScene = driverV2 ? driverV2->getActiveScene() : nullptr;
+        if (!actionSys || !activeScene || !activeScene->getSceneState()) {
+            return;
+        }
+        actionSys->executeAction(
+            "scene.group_on_nets",
+            Core::ActionSystem::ActionExecCtx::forScene(
+                session,
+                activeScene->getSceneState().get(),
+                activeScene->getSceneId()));
     }
 } // namespace Bess::UI

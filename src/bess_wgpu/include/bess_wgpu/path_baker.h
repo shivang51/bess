@@ -108,6 +108,7 @@ namespace Bess::Wgpu {
         uint32_t firstInstance = 0;
         float zIndex = 0.f;
         uint64_t submitOrder = 0;
+        uint64_t lastSubmitOrder = 0;
         Core::Renderer::RendererScissorState scissor{};
         bool writePicking = true;
     };

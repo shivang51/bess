@@ -265,4 +265,17 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
                                PickingId pickingId,
                                int32_t hoveredSegIdx = -1,
                                bool drawGlow = false);
+
+    // Draws a cached wire via a persistent Path2D stored on `cache` so the
+    // renderer reuses baked stroke geometry across frames.
+    BESS_API void
+    drawCachedWirePath(const std::shared_ptr<Renderer::IRenderer2D> &r,
+                       ECS::Comps::ConnectionRouteCache &cache,
+                       ECS::Comps::WireRouteMode mode,
+                       const Renderer::Color &color,
+                       float thickness,
+                       float zIndex,
+                       PickingId pickingId,
+                       int32_t hoveredSegIdx = -1,
+                       bool drawGlow = false);
 } // namespace Bess::Core::Canvas::ConnectionsV2

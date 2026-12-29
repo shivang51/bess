@@ -13,9 +13,6 @@
 #include "event_dispatcher.h"
 #include "math_sim_driver.h"
 #include "pages/main_page/main_page.h"
-#include "pages/main_page/project_model.h"
-#include "pages/main_page/services/connection_service.h"
-#include "pages/main_page/services/copy_paste_service.h"
 #include "services/plugin_service/plugin_service.h"
 #include "services/window_drop_service/window_drop_service.h"
 #include "sub_systems/renderer_context.h"
@@ -109,9 +106,6 @@ namespace Bess {
         }
 
         auto session = appCtx.addSubSystem<ProjectSession>();
-        session->addSubSystem<Svc::CopyPaste::Context>();
-        session->addSubSystem<Svc::SvcConnection>();
-        Pages::initProjectModel(*session);
 
         appCtx.init();
 
@@ -170,6 +164,28 @@ namespace Bess {
                 }
                 if (panel) {
                     panel->focusCameraOnSelected();
+                }
+                return ActionResult::success();
+            };
+            action_system->registerAction(std::move(desc));
+
+            desc = {};
+            desc.name = "app.toggle_schematic_mode";
+            desc.description =
+                "Toggles between components view and schematic view";
+            desc.scope = ActionScope::app;
+            desc.defaultTriggers = {
+                ActionTrigger::newTrigger()
+                    .withKey(KeyCode::tab)
+                    .withScope(ActionScope::app),
+            };
+            desc.executeCB = [](ActionExecCtx) -> ActionResult {
+                auto panel = UI::UIMain::getTargetSceneViewportPanel();
+                if (!panel) {
+                    panel = UI::UIMain::getActiveSceneViewportPanel();
+                }
+                if (panel) {
+                    panel->toggleSchematicMode();
                 }
                 return ActionResult::success();
             };

@@ -90,6 +90,16 @@ namespace Bess::Core::Canvas {
             const std::string &ownerPlugin = "",
             bool syncEveryFrame = false);
 
+        using ProviderList = std::vector<std::shared_ptr<const NodeUIProvider>>;
+
+        [[nodiscard]] std::shared_ptr<const ProviderList>
+        snapshotProviders() const;
+
+        [[nodiscard]] static std::shared_ptr<const NodeUIProvider>
+        resolveFromSnapshot(const ProviderList &providers,
+                            const entt::registry &reg,
+                            entt::entity entity);
+
         [[nodiscard]] std::shared_ptr<const NodeUIProvider>
         resolve(const entt::registry &reg, entt::entity entity) const;
 
@@ -103,8 +113,6 @@ namespace Bess::Core::Canvas {
 
       private:
         NodeUIRegistry();
-
-        using ProviderList = std::vector<std::shared_ptr<const NodeUIProvider>>;
 
         mutable std::mutex m_mutex;
         std::shared_ptr<const ProviderList> m_providers;

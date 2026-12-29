@@ -8147,3 +8147,337 @@ TEST_F(SceneV2SimSyncTest,
         EXPECT_FALSE(pastedMon.probedPortIds.contains(scalarPortId));
     }
 }
+
+TEST_F(SceneV2SimSyncTest,
+       NonOverlappingNodesShareZLayerAndWireRouteCacheMaintainsBounds) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace ConnectionsV2 = Bess::Core::Canvas::ConnectionsV2;
+    namespace ECS = Bess::Core::Canvas::ECS;
+    using Bess::Core::Canvas::ComponentsScene;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto digInpDef = catalog.getComponentDefinition("Digital Input");
+    auto digOutDef = catalog.getComponentDefinition("Digital Output");
+    ASSERT_NE(digInpDef, nullptr);
+    ASSERT_NE(digOutDef, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    const UUID sceneId = scene->getSceneId();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(session, &state, sceneId);
+
+    // Three widely spaced gates must share base layer 0 for GPU batching.
+    const UUID idA =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(0.f, 0.f, 0.f),
+                               .compDef = digInpDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID idB =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(400.f, 0.f, 0.f),
+                               .compDef = digOutDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID idC =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(800.f, 0.f, 0.f),
+                               .compDef = digOutDef,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(idA, UUID::null);
+    ASSERT_NE(idB, UUID::null);
+    ASSERT_NE(idC, UUID::null);
+
+    const entt::entity entA = state.findEntity(idA);
+    const entt::entity entB = state.findEntity(idB);
+    const entt::entity entC = state.findEntity(idC);
+    reg.clear<ECS::Comps::Selected>();
+
+    scene->updateDrawOrder(true);
+    EXPECT_FLOAT_EQ(scene->getEntityDrawZ(entA), ComponentsScene::kNodeZBase);
+    EXPECT_FLOAT_EQ(scene->getEntityDrawZ(entB), ComponentsScene::kNodeZBase);
+    EXPECT_FLOAT_EQ(scene->getEntityDrawZ(entC), ComponentsScene::kNodeZBase);
+
+    // Moving B onto A triggers automatic fingerprint invalidation and separates
+    // only the overlapping pair while keeping C batched on layer 0.
+    reg.get<ECS::Comps::Transform>(entB).position = {10.f, 5.f, 0.f};
+    scene->updateDrawOrder(true);
+    EXPECT_GE(
+        std::abs(scene->getEntityDrawZ(entA) - scene->getEntityDrawZ(entB)),
+        ComponentsScene::kEntityZStride - 1e-4f);
+    EXPECT_FLOAT_EQ(scene->getEntityDrawZ(entC), ComponentsScene::kNodeZBase);
+
+    // Selecting C elevates it above unselected entities even without overlap.
+    reg.emplace<ECS::Comps::Selected>(entC);
+    scene->updateDrawOrder(true);
+    EXPECT_GT(scene->getEntityDrawZ(entC), scene->getEntityDrawZ(entA));
+    EXPECT_GT(scene->getEntityDrawZ(entC), scene->getEntityDrawZ(entB));
+
+    // Verify ConnectionRouteCache maintains valid world AABB and routeVersion.
+    UUID outPortId = UUID::null;
+    UUID inPortId = UUID::null;
+    for (const UUID &cId : reg.get<ECS::Comps::Children>(entA).children) {
+        const entt::entity pEnt = state.findEntity(cId);
+        if (const auto *p = reg.try_get<ECS::Comps::Port>(pEnt);
+            p && !p->isResizeTrigger &&
+            p->dir == Bess::SimEngine::PortDirection::output) {
+            outPortId = cId;
+            break;
+        }
+    }
+    for (const UUID &cId : reg.get<ECS::Comps::Children>(entC).children) {
+        const entt::entity pEnt = state.findEntity(cId);
+        if (const auto *p = reg.try_get<ECS::Comps::Port>(pEnt);
+            p && !p->isResizeTrigger &&
+            p->dir == Bess::SimEngine::PortDirection::input) {
+            inPortId = cId;
+            break;
+        }
+    }
+    ASSERT_NE(outPortId, UUID::null);
+    ASSERT_NE(inPortId, UUID::null);
+
+    const UUID connId = ConnectionsV2::connectPortEntities(
+        *session, sceneId, outPortId, inPortId);
+    ASSERT_NE(connId, UUID::null);
+    const entt::entity connEnt = state.findEntity(connId);
+    ASSERT_TRUE(ConnectionsV2::ensureConnectionRoute(state, reg, connEnt));
+
+    const auto &cache = reg.get<ECS::Comps::ConnectionRouteCache>(connEnt);
+    EXPECT_GE(cache.points.size(), 2u);
+    EXPECT_LT(cache.boundsMin.x, cache.boundsMax.x);
+    EXPECT_LT(cache.boundsMin.y, cache.boundsMax.y);
+    const uint64_t initialVersion = cache.routeVersion;
+    EXPECT_GT(initialVersion, 0u);
+
+    // Unchanged endpoints keep routeVersion stable across repeated ensures.
+    ASSERT_TRUE(ConnectionsV2::ensureConnectionRoute(state, reg, connEnt));
+    EXPECT_EQ(reg.get<ECS::Comps::ConnectionRouteCache>(connEnt).routeVersion,
+              initialVersion);
+
+    // Moving destination node bumps routeVersion and expands bounds.
+    reg.get<ECS::Comps::Transform>(entC).position.x += 200.f;
+    ASSERT_TRUE(ConnectionsV2::ensureConnectionRoute(state, reg, connEnt));
+    EXPECT_GT(reg.get<ECS::Comps::ConnectionRouteCache>(connEnt).routeVersion,
+              initialVersion);
+}
+
+TEST_F(SceneV2SimSyncTest,
+       GroupOnNetsCreatesDeterministicNetGroupsAndSupportsUndoRedo) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace ConnV2 = Bess::Core::Canvas::ConnectionsV2;
+    namespace ECS = Bess::Core::Canvas::ECS;
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    auto txn = session->getSubSystem<Bess::ProjectTxV2>();
+    ASSERT_NE(txn, nullptr);
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    const UUID sceneId = scene->getSceneId();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(session, &state, sceneId);
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto digInpDef = catalog.getComponentDefinition("Digital Input");
+    auto digOutDef = catalog.getComponentDefinition("Digital Output");
+    auto andDef = makeDigitalDef("AND", 2, 1);
+    ASSERT_NE(digInpDef, nullptr);
+    ASSERT_NE(digOutDef, nullptr);
+    ASSERT_NE(andDef, nullptr);
+
+    auto spawn = [&](const auto &def, const glm::vec3 &pos) -> UUID {
+        return actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = pos,
+                               .compDef = def,
+                           })
+            .valueOr(UUID::null);
+    };
+
+    auto findPort = [&](UUID nodeId,
+                        Bess::SimEngine::PortDirection dir,
+                        int idx = 0) -> UUID {
+        const entt::entity ent = state.findEntity(nodeId);
+        if (ent == entt::null || !reg.all_of<ECS::Comps::Children>(ent)) {
+            return UUID::null;
+        }
+        for (const UUID &cId : reg.get<ECS::Comps::Children>(ent).children) {
+            const entt::entity pEnt = state.findEntity(cId);
+            if (pEnt == entt::null || !reg.valid(pEnt)) {
+                continue;
+            }
+            if (const auto *p = reg.try_get<ECS::Comps::Port>(pEnt);
+                p && !p->isResizeTrigger && p->dir == dir && p->idx == idx) {
+                return cId;
+            }
+        }
+        return UUID::null;
+    };
+
+    // Net A: in1 -> out1 (2 nodes)
+    const UUID in1 = spawn(digInpDef, {0.f, 0.f, 0.f});
+    const UUID out1 = spawn(digOutDef, {220.f, 0.f, 0.f});
+    // Net B: in2 -> gate -> out2 (3 nodes)
+    const UUID in2 = spawn(digInpDef, {0.f, 260.f, 0.f});
+    const UUID gate = spawn(andDef, {220.f, 260.f, 0.f});
+    const UUID out2 = spawn(digOutDef, {460.f, 260.f, 0.f});
+    // Unconnected singleton
+    const UUID singleton = spawn(digInpDef, {700.f, 0.f, 0.f});
+
+    ASSERT_NE(in1, UUID::null);
+    ASSERT_NE(out1, UUID::null);
+    ASSERT_NE(in2, UUID::null);
+    ASSERT_NE(gate, UUID::null);
+    ASSERT_NE(out2, UUID::null);
+    ASSERT_NE(singleton, UUID::null);
+
+    // No connections yet -> cannot group by nets.
+    EXPECT_FALSE(actions.canExecute("scene.group_on_nets", execCtx));
+
+    // Wire Net A and Net B.
+    ASSERT_NE(
+        actions
+            .executeAction(
+                "scene.connect_ports",
+                execCtx,
+                ConnV2::ConnectPortsUserData{
+                    .portAId =
+                        findPort(in1, Bess::SimEngine::PortDirection::output),
+                    .portBId =
+                        findPort(out1, Bess::SimEngine::PortDirection::input),
+                })
+            .valueOr(UUID::null),
+        UUID::null);
+    ASSERT_NE(
+        actions
+            .executeAction(
+                "scene.connect_ports",
+                execCtx,
+                ConnV2::ConnectPortsUserData{
+                    .portAId =
+                        findPort(in2, Bess::SimEngine::PortDirection::output),
+                    .portBId =
+                        findPort(gate, Bess::SimEngine::PortDirection::input, 0),
+                })
+            .valueOr(UUID::null),
+        UUID::null);
+    ASSERT_NE(
+        actions
+            .executeAction(
+                "scene.connect_ports",
+                execCtx,
+                ConnV2::ConnectPortsUserData{
+                    .portAId =
+                        findPort(gate, Bess::SimEngine::PortDirection::output),
+                    .portBId =
+                        findPort(out2, Bess::SimEngine::PortDirection::input),
+                })
+            .valueOr(UUID::null),
+        UUID::null);
+
+    // Pre-existing group holding {in1, singleton} plus an empty stale group.
+    const UUID mixedGroupId =
+        actions
+            .executeAction("scene.add_group",
+                           execCtx,
+                           Actions::AddGroupPayload{
+                               .pos = {0.f, 0.f, 0.f},
+                               .name = "Mixed",
+                               .memberIds = {in1, singleton},
+                               .wrapSelectionIfEmpty = false,
+                           })
+            .valueOr(UUID::null);
+    const UUID emptyGroupId =
+        actions
+            .executeAction("scene.add_group",
+                           execCtx,
+                           Actions::AddGroupPayload{
+                               .pos = {-200.f, -200.f, 0.f},
+                               .name = "EmptyStale",
+                               .memberIds = {},
+                               .wrapSelectionIfEmpty = false,
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(mixedGroupId, UUID::null);
+    ASSERT_NE(emptyGroupId, UUID::null);
+
+    EXPECT_TRUE(actions.canExecute("scene.group_on_nets", execCtx));
+
+    const auto groupRes = actions.executeAction("scene.group_on_nets", execCtx);
+    ASSERT_TRUE(groupRes.ok);
+
+    auto collectGroups = [&]() {
+        std::unordered_map<std::string, std::unordered_set<UUID>> byName;
+        auto view = reg.view<ECS::Comps::GroupNode, ECS::Comps::Label>();
+        for (const entt::entity gEnt : view) {
+            const auto &grp = view.get<ECS::Comps::GroupNode>(gEnt);
+            const auto &lbl = view.get<ECS::Comps::Label>(gEnt);
+            byName[lbl.text] = {grp.memberIds.begin(), grp.memberIds.end()};
+        }
+        return byName;
+    };
+
+    const auto afterGroups = collectGroups();
+    // Mixed (retains only singleton), Net 1 (reuses EmptyStale), Net 2 (new).
+    EXPECT_EQ(afterGroups.size(), 3u);
+    ASSERT_TRUE(afterGroups.contains("Mixed"));
+    ASSERT_TRUE(afterGroups.contains("Net 1"));
+    ASSERT_TRUE(afterGroups.contains("Net 2"));
+    EXPECT_FALSE(afterGroups.contains("EmptyStale"));
+
+    // Single-folder membership: in1 was stripped from Mixed; singleton stays.
+    EXPECT_EQ(afterGroups.at("Mixed"), (std::unordered_set<UUID>{singleton}));
+
+    const std::unordered_set<UUID> expectedNetA{in1, out1};
+    const std::unordered_set<UUID> expectedNetB{in2, gate, out2};
+    const bool matchesOrder1 = afterGroups.at("Net 1") == expectedNetA &&
+                               afterGroups.at("Net 2") == expectedNetB;
+    const bool matchesOrder2 = afterGroups.at("Net 1") == expectedNetB &&
+                               afterGroups.at("Net 2") == expectedNetA;
+    EXPECT_TRUE(matchesOrder1 || matchesOrder2);
+
+    // Every net group must have non-trivial bounds enclosing its members.
+    for (const entt::entity gEnt :
+         reg.view<ECS::Comps::GroupNode, ECS::Comps::Transform>()) {
+        const auto &tf = reg.get<ECS::Comps::Transform>(gEnt);
+        EXPECT_GT(tf.scale.x, 100.f);
+        EXPECT_GT(tf.scale.y, 40.f);
+    }
+
+    // Single atomic undo restores Mixed({in1, singleton}) and EmptyStale({}).
+    txn->undo();
+    const auto undoneGroups = collectGroups();
+    EXPECT_EQ(undoneGroups.size(), 2u);
+    ASSERT_TRUE(undoneGroups.contains("Mixed"));
+    ASSERT_TRUE(undoneGroups.contains("EmptyStale"));
+    EXPECT_EQ(undoneGroups.at("Mixed"),
+              (std::unordered_set<UUID>{in1, singleton}));
+    EXPECT_TRUE(undoneGroups.at("EmptyStale").empty());
+
+    // Single redo reapplies Net 1 and Net 2 cleanly.
+    txn->redo();
+    const auto redoneGroups = collectGroups();
+    EXPECT_EQ(redoneGroups.size(), 3u);
+    ASSERT_TRUE(redoneGroups.contains("Mixed"));
+    ASSERT_TRUE(redoneGroups.contains("Net 1"));
+    ASSERT_TRUE(redoneGroups.contains("Net 2"));
+    EXPECT_EQ(redoneGroups.at("Mixed"), (std::unordered_set<UUID>{singleton}));
+}

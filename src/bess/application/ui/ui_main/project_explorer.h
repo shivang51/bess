@@ -4,6 +4,7 @@
 #include "common/bess_uuid.h"
 #include "ui/ui_panel.h"
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -11,6 +12,7 @@ namespace Bess::UI {
     class BESS_API ProjectExplorer : public Panel {
       public:
         ProjectExplorer();
+        ~ProjectExplorer() override;
 
         void onDraw() override;
 
@@ -40,5 +42,8 @@ namespace Bess::UI {
         bool m_filterConnections = false;
         bool m_isMultiSelected = false;
         std::vector<UUID> m_lastDisplayedOrder;
+
+        struct ExplorerCache;
+        std::unique_ptr<ExplorerCache> m_cache;
     };
 } // namespace Bess::UI

@@ -1,7 +1,6 @@
 #include "ui/ui_main/ui_main.h"
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
-#include "bess_core/scene_driver.h"
 #include "bess_core/scene_v2/scene_driver.h"
 #include "bess_core/settings/viewport_theme.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
@@ -128,31 +127,15 @@ namespace Bess::UI {
             return panel;
         }
 
-        std::shared_ptr<SceneDriver> currentSceneDriver() {
-            auto &appCtx = Bess::GAppContext::getInstance();
-            auto projectCtx = appCtx.hasSubSystem<Bess::ProjectSession>()
-                                  ? appCtx.getSubSystem<Bess::ProjectSession>()
-                                  : nullptr;
-            return (projectCtx && projectCtx->hasSubSystem<SceneDriver>())
-                       ? projectCtx->getSubSystem<SceneDriver>()
-                       : nullptr;
-        }
-
         std::shared_ptr<Core::SceneDriverV2> currentSceneDriverV2() {
             auto &appCtx = Bess::GAppContext::getInstance();
             auto projectCtx = appCtx.hasSubSystem<Bess::ProjectSession>()
                                   ? appCtx.getSubSystem<Bess::ProjectSession>()
                                   : nullptr;
-            return (projectCtx && projectCtx->hasSubSystem<Core::SceneDriverV2>())
+            return (projectCtx &&
+                    projectCtx->hasSubSystem<Core::SceneDriverV2>())
                        ? projectCtx->getSubSystem<Core::SceneDriverV2>()
                        : nullptr;
-        }
-
-        bool
-        sceneBelongsToDriver(const std::shared_ptr<SceneDriver> &sceneDriver,
-                             const std::shared_ptr<Canvas::Scene> &scene) {
-            return sceneDriver && scene &&
-                   sceneDriver->getSceneWithId(scene->getSceneId()) == scene;
         }
 
         bool sceneBelongsToDriverV2(
@@ -165,10 +148,8 @@ namespace Bess::UI {
         bool isUsableSceneViewportPanel(
             const std::shared_ptr<SceneViewportPanel> &panel) {
             return panel && panel->getVisible() &&
-                   (sceneBelongsToDriverV2(currentSceneDriverV2(),
-                                           panel->getAttachedSceneV2()) ||
-                    sceneBelongsToDriver(currentSceneDriver(),
-                                         panel->getAttachedScene()));
+                   sceneBelongsToDriverV2(currentSceneDriverV2(),
+                                          panel->getAttachedSceneV2());
         }
 
         std::shared_ptr<SceneViewportPanel>
@@ -189,11 +170,6 @@ namespace Bess::UI {
                 }
             }
             return nullptr;
-        }
-
-        std::shared_ptr<Canvas::Scene> attachedSceneForPanel(
-            const std::shared_ptr<SceneViewportPanel> &panel) {
-            return panel ? panel->getAttachedScene() : nullptr;
         }
     } // namespace
 
@@ -499,25 +475,21 @@ namespace Bess::UI {
                     targetPanel->getCamera()->getPos();
             }
 
-            const bool canUndoV2 =
+            const bool canUndo =
                 actionSys && actionSys->canExecute("proj.undo", projCtx);
-            const bool canRedoV2 =
+            const bool canRedo =
                 actionSys && actionSys->canExecute("proj.redo", projCtx);
 
             if (ImGui::MenuItemEx("Undo",
                                   Icons::CodIcons::DISCARD,
                                   "Ctrl+Z",
                                   false,
-                                  canUndoV2 || session.canUndo())) {
-                if (canUndoV2) {
+                                  canUndo)) {
+                const auto result =
                     actionSys->executeAction("proj.undo", projCtx);
-                } else {
-                    const auto result = session.undo();
-                    if (!result) {
-                        getState()._internalData.statusMessage =
-                            std::format("Could not undo: {}",
-                                        result.status.msg());
-                    }
+                if (!result) {
+                    getState()._internalData.statusMessage =
+                        std::format("Could not undo: {}", result.message);
                 }
             }
 
@@ -525,16 +497,12 @@ namespace Bess::UI {
                                   Icons::CodIcons::REDO,
                                   "Ctrl+Shift+Z",
                                   false,
-                                  canRedoV2 || session.canRedo())) {
-                if (canRedoV2) {
+                                  canRedo)) {
+                const auto result =
                     actionSys->executeAction("proj.redo", projCtx);
-                } else {
-                    const auto result = session.redo();
-                    if (!result) {
-                        getState()._internalData.statusMessage =
-                            std::format("Could not redo: {}",
-                                        result.status.msg());
-                    }
+                if (!result) {
+                    getState()._internalData.statusMessage =
+                        std::format("Could not redo: {}", result.message);
                 }
             }
 
@@ -578,6 +546,9 @@ namespace Bess::UI {
             const bool canUngroupSel =
                 actionSys && v2State &&
                 actionSys->canExecute("scene.ungroup", sceneCtx);
+            const bool canGroupNets =
+                actionSys && v2State &&
+                actionSys->canExecute("scene.group_on_nets", sceneCtx);
             const bool canCreateMod =
                 actionSys && v2State &&
                 actionSys->canExecute("scene.create_module", sceneCtx);
@@ -592,6 +563,10 @@ namespace Bess::UI {
             if (ImGui::MenuItem(
                     "Ungroup", "Ctrl+Shift+G", false, canUngroupSel)) {
                 actionSys->executeAction("scene.ungroup", sceneCtx);
+            }
+            if (ImGui::MenuItem(
+                    "Group by Nets", nullptr, false, canGroupNets)) {
+                actionSys->executeAction("scene.group_on_nets", sceneCtx);
             }
             if (ImGui::MenuItem(
                     "Create Empty Module", nullptr, false, canCreateMod)) {
@@ -1329,14 +1304,11 @@ namespace Bess::UI {
     }
 
     void UIMain::refreshSceneViewportAttachments() {
-        const auto sceneDriver = currentSceneDriver();
-        const auto activeScene =
-            sceneDriver ? sceneDriver->getActiveScene() : nullptr;
         const auto driverV2 = currentSceneDriverV2();
         const auto activeSceneV2 =
             driverV2 ? driverV2->getActiveScene() : nullptr;
 
-        if (!activeSceneV2 && !activeScene) {
+        if (!activeSceneV2) {
             clearSceneViewportTargets();
             return;
         }
@@ -1361,14 +1333,9 @@ namespace Bess::UI {
                 preferredPanel = panel;
             }
 
-            if (activeSceneV2 &&
-                !sceneBelongsToDriverV2(driverV2,
+            if (!sceneBelongsToDriverV2(driverV2,
                                         panel->getAttachedSceneV2())) {
                 panel->setAttachedSceneV2(activeSceneV2);
-            }
-            if (activeScene &&
-                !sceneBelongsToDriver(sceneDriver, panel->getAttachedScene())) {
-                panel->setAttachedScene(activeScene);
             }
         }
 
@@ -1392,22 +1359,6 @@ namespace Bess::UI {
 
         targetSceneViewportPanelRef() = panel;
         activeSceneViewportPanelRef() = panel;
-    }
-
-    std::shared_ptr<Canvas::Scene> UIMain::getHoveredViewportScene() {
-        return attachedSceneForPanel(getHoveredSceneViewportPanel());
-    }
-
-    std::shared_ptr<Canvas::Scene> UIMain::getFocusedViewportScene() {
-        return attachedSceneForPanel(getFocusedSceneViewportPanel());
-    }
-
-    std::shared_ptr<Canvas::Scene> UIMain::getActiveViewportScene() {
-        return attachedSceneForPanel(getActiveSceneViewportPanel());
-    }
-
-    std::shared_ptr<Canvas::Scene> UIMain::getTargetViewportScene() {
-        return attachedSceneForPanel(getTargetSceneViewportPanel());
     }
 
     void UIMain::updateSceneViewportTargets() {

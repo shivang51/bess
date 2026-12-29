@@ -977,9 +977,31 @@ namespace Bess::Core::Canvas {
         provider.matches = [normalizedName](const entt::registry &reg,
                                             entt::entity ent) -> bool {
             const auto *handle = reg.try_get<ECS::Comps::SimEngineHandle>(ent);
-            return handle && handle->def &&
-                   normalizeRegistryKey(handle->def->getName()) ==
-                       normalizedName;
+            if (!handle || !handle->def) {
+                return false;
+            }
+            const std::string_view raw = handle->def->getName();
+            size_t start = 0;
+            while (start < raw.size() &&
+                   std::isspace(static_cast<unsigned char>(raw[start]))) {
+                ++start;
+            }
+            size_t end = raw.size();
+            while (end > start &&
+                   std::isspace(static_cast<unsigned char>(raw[end - 1]))) {
+                --end;
+            }
+            if ((end - start) != normalizedName.size()) {
+                return false;
+            }
+            for (size_t i = 0; i < normalizedName.size(); ++i) {
+                if (static_cast<char>(
+                        std::tolower(static_cast<unsigned char>(raw[start + i]))) !=
+                    normalizedName[i]) {
+                    return false;
+                }
+            }
+            return true;
         };
         provider.build = std::move(build);
         provider.sync = std::move(sync);
@@ -1048,24 +1070,33 @@ namespace Bess::Core::Canvas {
         return registerProvider(std::move(provider));
     }
 
+    std::shared_ptr<const NodeUIRegistry::ProviderList>
+    NodeUIRegistry::snapshotProviders() const {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_providers;
+    }
+
     std::shared_ptr<const NodeUIProvider>
-    NodeUIRegistry::resolve(const entt::registry &reg,
-                            entt::entity entity) const {
-        std::shared_ptr<const ProviderList> snapshot;
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            snapshot = m_providers;
-        }
-        if (!snapshot) {
-            return nullptr;
-        }
-        for (const auto &provider : *snapshot) {
+    NodeUIRegistry::resolveFromSnapshot(const ProviderList &providers,
+                                        const entt::registry &reg,
+                                        entt::entity entity) {
+        for (const auto &provider : providers) {
             if (provider && provider->matches &&
                 provider->matches(reg, entity)) {
                 return provider;
             }
         }
         return nullptr;
+    }
+
+    std::shared_ptr<const NodeUIProvider>
+    NodeUIRegistry::resolve(const entt::registry &reg,
+                            entt::entity entity) const {
+        const auto snapshot = snapshotProviders();
+        if (!snapshot) {
+            return nullptr;
+        }
+        return resolveFromSnapshot(*snapshot, reg, entity);
     }
 
     void NodeUIRegistry::registerBuiltinProviders() {

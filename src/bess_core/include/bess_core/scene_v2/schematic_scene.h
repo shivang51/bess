@@ -95,7 +95,13 @@ namespace Bess::Core::Canvas {
         uint64_t m_nextDrawOrder = 1;
         HashMap<entt::entity, float> m_entityBaseZ;
         std::vector<std::pair<entt::entity, float>> m_orderedRoots;
-        HashMap<entt::entity, std::vector<glm::vec2>> m_schematicWirePoints;
+        HashMap<entt::entity, ECS::Comps::ConnectionRouteCache>
+            m_schematicWireCaches;
+        HashMap<entt::entity, uint64_t> m_schematicWireCheckedFrame;
+        uint64_t m_schematicFrameSeq = 0;
+        uint64_t m_lastDrawOrderFp = 0;
+        size_t m_lastDrawOrderCount = 0;
+        bool m_hasDrawOrderCache = false;
         float m_groupSliceStride = 0.05f;
         float m_imageSliceStride = 0.05f;
         float m_topEntityZ = 0.f;

@@ -8,6 +8,7 @@
 #include "bess_core/scene_v2/slot_ops.h"
 #include "bess_core/settings/themes.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
+#include "scene_render_utils.h"
 
 #include <algorithm>
 
@@ -312,6 +313,8 @@ namespace Bess::Core::Canvas {
                            ? appCtx.getSubSystem<ProjectSession>()
                            : nullptr;
 
+        const auto providersSnapshot = registry.snapshotProviders();
+
         // Reconcile mounted EntityUI entries when providers change: only strip
         // entities whose resolved provider disappeared, switched, or was
         // re-registered with a new version.
@@ -320,7 +323,11 @@ namespace Bess::Core::Canvas {
             auto mountedView = reg.view<ECS::Comps::EntityUI>();
             for (const auto ent : mountedView) {
                 const auto &ui = mountedView.get<ECS::Comps::EntityUI>(ent);
-                const auto resolved = registry.resolve(reg, ent);
+                const auto resolved =
+                    providersSnapshot
+                        ? NodeUIRegistry::resolveFromSnapshot(
+                              *providersSnapshot, reg, ent)
+                        : nullptr;
                 if (!resolved || resolved->id != ui.providerId ||
                     resolved->registrationVersion != ui.providerVersion) {
                     toStrip.push_back(ent);
@@ -336,7 +343,11 @@ namespace Bess::Core::Canvas {
                 entt::exclude<ECS::Comps::Parent>);
 
         for (const auto ent : candidateView) {
-            const auto provider = registry.resolve(reg, ent);
+            const auto provider =
+                providersSnapshot
+                    ? NodeUIRegistry::resolveFromSnapshot(
+                          *providersSnapshot, reg, ent)
+                    : nullptr;
             auto *existingUI = reg.try_get<ECS::Comps::EntityUI>(ent);
 
             if (!provider) {
@@ -479,10 +490,18 @@ namespace Bess::Core::Canvas {
                     }
                 }
 
-                rootComp->getTransform().position = anchorPos;
-                node->setPos({anchorPos.x, anchorPos.y});
-                node->setZVal(anchorPos.z);
-                node->measure(*m_uiHostState.getUINodeRegistry(), UUID::null);
+                const glm::vec3 prevAnchor = rootComp->getTransform().position;
+                const bool anchorChanged =
+                    std::abs(prevAnchor.x - anchorPos.x) > 1e-3f ||
+                    std::abs(prevAnchor.y - anchorPos.y) > 1e-3f ||
+                    std::abs(prevAnchor.z - anchorPos.z) > 1e-5f;
+                if (rebuilt || subtreeDirty || anchorChanged) {
+                    rootComp->getTransform().position = anchorPos;
+                    node->setPos({anchorPos.x, anchorPos.y});
+                    node->setZVal(anchorPos.z);
+                    node->measure(*m_uiHostState.getUINodeRegistry(),
+                                  UUID::null);
+                }
             }
         }
     }
@@ -501,9 +520,17 @@ namespace Bess::Core::Canvas {
             .viewportCtx = view.viewportCtx,
         };
 
+        const auto frustum =
+            SceneRenderUtils::WorldFrustum2D::fromCamera(view.camera);
         auto &reg = sceneState.getRegistry();
         auto uiView = reg.view<ECS::Comps::EntityUI>();
         for (const auto ent : uiView) {
+            if (const auto *tf = reg.try_get<ECS::Comps::Transform>(ent);
+                tf &&
+                !frustum.intersectsCenterSize({tf->position.x, tf->position.y},
+                                              tf->scale)) {
+                continue;
+            }
             const auto &ui = uiView.get<ECS::Comps::EntityUI>(ent);
             auto *rootComp =
                 m_uiHostState.getComponentByUuid(ui.rootWidgetId);
