@@ -2,6 +2,7 @@
 #include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
 #include "bess_core/scene_v2/connection_ops.h"
 #include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/scene_v2/monitor_ops.h"
 #include "bess_core/scene_v2/schematic_symbol_registry.h"
 #include "bess_core/scene_v2/slot_ops.h"
 #include "bess_core/settings/viewport_theme.h"
@@ -289,10 +290,10 @@ namespace Bess::Core::Canvas {
                 const float handleSide = 8.f / zoom;
                 const glm::vec2 half = size * 0.5f;
                 const std::array<std::pair<glm::vec2, uint32_t>, 4> corners{{
-                    {{-half.x, -half.y}, ECS::PickingTags::kImageResizeTL},
-                    {{half.x, -half.y}, ECS::PickingTags::kImageResizeTR},
-                    {{half.x, half.y}, ECS::PickingTags::kImageResizeBR},
-                    {{-half.x, half.y}, ECS::PickingTags::kImageResizeBL},
+                    {{-half.x, -half.y}, ECS::PickingTags::kBoxResizeTL},
+                    {{half.x, -half.y}, ECS::PickingTags::kBoxResizeTR},
+                    {{half.x, half.y}, ECS::PickingTags::kBoxResizeBR},
+                    {{-half.x, half.y}, ECS::PickingTags::kBoxResizeBL},
                 }};
                 for (const auto &[offset, tag] : corners) {
                     Core::Renderer::QuadProps handle;
@@ -884,6 +885,7 @@ namespace Bess::Core::Canvas {
             m_simSyncSystem.sync(m_sceneState->getRegistry(),
                                  *view.simEngine,
                                  m_sceneState.get());
+            MonitorOps::syncMonitors(*m_sceneState, *view.simEngine);
         }
 
         updateDrawOrder(view.viewportCtx != nullptr);
@@ -970,6 +972,9 @@ namespace Bess::Core::Canvas {
                               baseZ,
                               m_imageSliceStride,
                               view);
+            } else if (reg.all_of<ECS::Comps::MonitorNode>(entity)) {
+                MonitorOps::drawMonitor(
+                    *m_sceneState, reg, entity, tf, isSelected, baseZ, view, false);
             }
         }
     }

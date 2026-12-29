@@ -5,12 +5,14 @@
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/layout_ops.h"
 #include "bess_core/scene_v2/module_ops.h"
+#include "bess_core/scene_v2/monitor_ops.h"
 #include "bess_core/scene_v2/scene_clipboard.h"
 #include "bess_core/scene_v2/slot_ops.h"
 #include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/logger.h"
 #include "dig_module_def.h"
+#include "json/json.h"
 
 namespace Bess::Core::ActionSystem {
     namespace {
@@ -3146,6 +3148,540 @@ namespace Bess::Core::ActionSystem {
         registerAction(std::move(autoLayoutAction));
 
         registerAction(Actions::AddCompAction());
+
+        ActionDesc updateCompDefAction{
+            .name = "sim.update_comp_def",
+            .description = "Commit CompDef property edits with undo/redo",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    const auto *payload =
+                        ctx.getPayload<Actions::UpdateCompDefPayload>();
+                    if (!payload || payload->entityId == UUID::null ||
+                        !ctx.sceneCtx.state || !ctx.resolveSession()) {
+                        return false;
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    const entt::entity ent =
+                        ctx.sceneCtx.state->findEntity(payload->entityId);
+                    if (ent == entt::null || !reg.valid(ent)) {
+                        return false;
+                    }
+                    const auto *handle =
+                        reg.try_get<Canvas::ECS::Comps::SimEngineHandle>(ent);
+                    return handle && handle->simId != UUID::null;
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                const auto *payload =
+                    ctx.getPayload<Actions::UpdateCompDefPayload>();
+                if (!payload || payload->entityId == UUID::null ||
+                    !ctx.sceneCtx.state) {
+                    return ActionResult::failure(
+                        "Invalid payload for sim.update_comp_def");
+                }
+
+                auto sess = ctx.resolveSession();
+                if (!sess) {
+                    return ActionResult::failure("No active project session");
+                }
+                auto txn = sess->getSubSystem<ProjectTxV2>();
+                if (!txn) {
+                    return ActionResult::failure(
+                        "ProjectTxV2 subsystem unavailable");
+                }
+
+                auto &sceneState = *ctx.sceneCtx.state;
+                auto &reg = sceneState.getRegistry();
+                const entt::entity ent =
+                    sceneState.findEntity(payload->entityId);
+                if (ent == entt::null || !reg.valid(ent)) {
+                    return ActionResult::failure("Target entity not found");
+                }
+                const auto *handle =
+                    reg.try_get<Canvas::ECS::Comps::SimEngineHandle>(ent);
+                if (!handle || handle->simId == UUID::null) {
+                    return ActionResult::failure(
+                        "Target entity has no SimEngineHandle");
+                }
+
+                auto liveDef =
+                    sess->sim().getComponentDefinition(handle->simId);
+                if (!liveDef) {
+                    return ActionResult::failure(
+                        "Simulation component definition not found");
+                }
+
+                auto serializeCompact = [](const Json::Value &val) {
+                    Json::StreamWriterBuilder writer;
+                    writer["indentation"] = "";
+                    return Json::writeString(writer, val);
+                };
+
+                std::string beforeStr = payload->beforeDefJson;
+                if (beforeStr.empty()) {
+                    beforeStr = serializeCompact(liveDef->toJson());
+                }
+
+                std::string afterStr = payload->afterDefJson;
+                if (payload->applyAfter && !afterStr.empty()) {
+                    Json::CharReaderBuilder readerBuilder;
+                    std::unique_ptr<Json::CharReader> reader(
+                        readerBuilder.newCharReader());
+                    Json::Value parsed;
+                    std::string errs;
+                    if (!reader->parse(afterStr.data(),
+                                       afterStr.data() + afterStr.size(),
+                                       &parsed,
+                                       &errs)) {
+                        return ActionResult::failure(
+                            "Invalid CompDef JSON: " + errs);
+                    }
+                    try {
+                        liveDef->loadJson(parsed);
+                    } catch (const std::exception &ex) {
+                        return ActionResult::failure(
+                            std::string("Failed to apply CompDef JSON: ") +
+                            ex.what());
+                    }
+                    afterStr = serializeCompact(liveDef->toJson());
+                } else if (afterStr.empty()) {
+                    afterStr = serializeCompact(liveDef->toJson());
+                }
+
+                if (beforeStr == afterStr) {
+                    return ActionResult::success(false);
+                }
+
+                auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                if (!payload->mergeKey.empty()) {
+                    txnScope.setMergeKey(payload->mergeKey);
+                }
+                txnScope.ctx().recordSimOp(SimTxnOp{
+                    .type = SimOpType::updateCompDef,
+                    .compId = handle->simId,
+                    .beforeDefJson = std::move(beforeStr),
+                    .afterDefJson = std::move(afterStr),
+                });
+                txnScope.commit();
+
+                if (auto *ui = reg.try_get<Canvas::ECS::Comps::EntityUI>(ent)) {
+                    ui->forceSync = true;
+                }
+                return ActionResult::success(true);
+            },
+        };
+        registerAction(std::move(updateCompDefAction));
+
+        auto isValidMonitorTargetPort = [](const Canvas::ISceneState &state,
+                                           const entt::registry &reg,
+                                           const UUID &portId) -> bool {
+            if (portId == UUID::null) {
+                return false;
+            }
+            const entt::entity portEnt = state.findEntity(portId);
+            if (portEnt == entt::null || !reg.valid(portEnt)) {
+                return false;
+            }
+            const auto *port = reg.try_get<Canvas::ECS::Comps::Port>(portEnt);
+            return port && !port->isResizeTrigger &&
+                   port->simId != UUID::null && port->idx >= 0;
+        };
+
+        ActionDesc addMonitorAction{
+            .name = "scene.add_monitor",
+            .description = "Adds an in-canvas MonitorNode oscilloscope entity",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    return ctx.sceneCtx.state != nullptr &&
+                           ctx.resolveSession() != nullptr;
+                },
+            .executeCB =
+                [isValidMonitorTargetPort](ActionExecCtx ctx) -> ActionResult {
+                    auto sess = ctx.resolveSession();
+                    if (!ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context for scene.add_monitor");
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+
+                    Actions::AddMonitorPayload payload;
+                    if (const auto *in =
+                            ctx.getPayload<Actions::AddMonitorPayload>()) {
+                        payload = *in;
+                    }
+                    if (payload.name.empty()) {
+                        payload.name = "Monitor Node";
+                    }
+                    const glm::vec2 scale{
+                        std::max(payload.scale.x,
+                                 Canvas::MonitorOps::kMinMonitorWidth),
+                        std::max(payload.scale.y,
+                                 Canvas::MonitorOps::kMinMonitorHeight),
+                    };
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+                    auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                    auto &txnCtx = txnScope.ctx();
+
+                    const entt::entity ent = reg.create();
+                    auto &idComp = reg.emplace<Canvas::ECS::Comps::Id>(ent);
+                    const UUID entId = idComp.id;
+                    auto &lblComp = reg.emplace<Canvas::ECS::Comps::Label>(
+                        ent, payload.name);
+                    auto &visComp =
+                        reg.emplace<Canvas::ECS::Comps::Visibility>(ent);
+                    auto &dragComp =
+                        reg.emplace<Canvas::ECS::Comps::Dragable>(ent);
+                    auto &tfComp = reg.emplace<Canvas::ECS::Comps::Transform>(
+                        ent,
+                        scale,
+                        glm::vec3(payload.pos.x, payload.pos.y, 0.f),
+                        0.f);
+                    auto &monComp =
+                        reg.emplace<Canvas::ECS::Comps::MonitorNode>(ent);
+                    for (const UUID &portId : payload.probedPortIds) {
+                        if (isValidMonitorTargetPort(sceneState, reg, portId)) {
+                            monComp.probedPortIds.insert(portId);
+                        }
+                    }
+                    (void)reg.emplace<Canvas::ECS::Comps::MonitorTraceCache>(
+                        ent);
+
+                    auto recordCreate = [&]<typename TComp>(TComp &comp) {
+                        auto ch = txnCtx.initChange<TComp>(entId,
+                                                           ChangeType::create);
+                        ch.valPtr = &comp;
+                        txnCtx.submitChange(ch);
+                    };
+                    recordCreate(idComp);
+                    recordCreate(lblComp);
+                    recordCreate(visComp);
+                    recordCreate(dragComp);
+                    recordCreate(tfComp);
+                    recordCreate(monComp);
+
+                    txnScope.commit();
+                    reg.clear<Canvas::ECS::Comps::Selected>();
+                    reg.emplace_or_replace<Canvas::ECS::Comps::Selected>(ent);
+                    return ActionResult::success(entId);
+                },
+        };
+        registerAction(std::move(addMonitorAction));
+
+        ActionDesc monitorAddPortAction{
+            .name = "scene.monitor_add_port",
+            .description = "Attaches a port trace to a MonitorNode",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [isValidMonitorTargetPort](const ActionExecCtx &ctx) {
+                    const auto *data =
+                        ctx.getPayload<Actions::MonitorPortPayload>();
+                    if (!data || !ctx.sceneCtx.state || !ctx.resolveSession() ||
+                        data->monitorId == UUID::null) {
+                        return false;
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    const entt::entity monEnt =
+                        ctx.sceneCtx.state->findEntity(data->monitorId);
+                    return monEnt != entt::null && reg.valid(monEnt) &&
+                           reg.all_of<Canvas::ECS::Comps::MonitorNode>(
+                               monEnt) &&
+                           isValidMonitorTargetPort(
+                               *ctx.sceneCtx.state, reg, data->portId);
+                },
+            .executeCB =
+                [isValidMonitorTargetPort](ActionExecCtx ctx) -> ActionResult {
+                    const auto *data =
+                        ctx.getPayload<Actions::MonitorPortPayload>();
+                    auto sess = ctx.resolveSession();
+                    if (!data || !ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for "
+                            "scene.monitor_add_port");
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+                    const entt::entity monEnt =
+                        sceneState.findEntity(data->monitorId);
+                    if (monEnt == entt::null || !reg.valid(monEnt) ||
+                        !reg.all_of<Canvas::ECS::Comps::MonitorNode>(monEnt)) {
+                        return ActionResult::failure("Monitor entity not found");
+                    }
+                    if (!isValidMonitorTargetPort(
+                            sceneState, reg, data->portId)) {
+                        return ActionResult::failure("Target port not valid");
+                    }
+
+                    auto &mon = reg.get<Canvas::ECS::Comps::MonitorNode>(monEnt);
+                    const bool alreadyProbed =
+                        mon.probedPortIds.contains(data->portId);
+                    const bool wasHidden =
+                        mon.hiddenPortIds.contains(data->portId);
+                    if (alreadyProbed && !wasHidden) {
+                        return ActionResult::success(data->monitorId);
+                    }
+
+                    auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                    auto &txnCtx = txnScope.ctx();
+                    auto ch = txnCtx.initChange<Canvas::ECS::Comps::MonitorNode>(
+                        data->monitorId, ChangeType::update);
+                    mon.probedPortIds.insert(data->portId);
+                    mon.hiddenPortIds.erase(data->portId);
+                    ch.valPtr = &mon;
+                    txnCtx.submitChange(ch);
+                    txnScope.commit();
+                    return ActionResult::success(data->monitorId);
+                },
+        };
+        registerAction(std::move(monitorAddPortAction));
+
+        ActionDesc monitorRemovePortAction{
+            .name = "scene.monitor_remove_port",
+            .description = "Removes a port trace from a MonitorNode",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    const auto *data =
+                        ctx.getPayload<Actions::MonitorPortPayload>();
+                    if (!data || !ctx.sceneCtx.state || !ctx.resolveSession() ||
+                        data->monitorId == UUID::null ||
+                        data->portId == UUID::null) {
+                        return false;
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    const entt::entity monEnt =
+                        ctx.sceneCtx.state->findEntity(data->monitorId);
+                    return monEnt != entt::null && reg.valid(monEnt) &&
+                           reg.all_of<Canvas::ECS::Comps::MonitorNode>(monEnt);
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    const auto *data =
+                        ctx.getPayload<Actions::MonitorPortPayload>();
+                    auto sess = ctx.resolveSession();
+                    if (!data || !ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for "
+                            "scene.monitor_remove_port");
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+                    const entt::entity monEnt =
+                        sceneState.findEntity(data->monitorId);
+                    if (monEnt == entt::null || !reg.valid(monEnt) ||
+                        !reg.all_of<Canvas::ECS::Comps::MonitorNode>(monEnt)) {
+                        return ActionResult::failure("Monitor entity not found");
+                    }
+
+                    auto &mon = reg.get<Canvas::ECS::Comps::MonitorNode>(monEnt);
+                    if (!mon.probedPortIds.contains(data->portId) &&
+                        !mon.hiddenPortIds.contains(data->portId)) {
+                        return ActionResult::success(data->monitorId);
+                    }
+
+                    auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                    auto &txnCtx = txnScope.ctx();
+                    auto ch = txnCtx.initChange<Canvas::ECS::Comps::MonitorNode>(
+                        data->monitorId, ChangeType::update);
+                    mon.probedPortIds.erase(data->portId);
+                    mon.hiddenPortIds.erase(data->portId);
+                    ch.valPtr = &mon;
+                    txnCtx.submitChange(ch);
+                    txnScope.commit();
+
+                    if (auto *cache =
+                            reg.try_get<Canvas::ECS::Comps::MonitorTraceCache>(
+                                monEnt)) {
+                        cache->traces.erase(data->portId);
+                    }
+                    return ActionResult::success(data->monitorId);
+                },
+        };
+        registerAction(std::move(monitorRemovePortAction));
+
+        ActionDesc monitorUpdateAction{
+            .name = "scene.monitor_update",
+            .description = "Updates MonitorNode settings, view, or trace state",
+            .scope = ActionScope::scene,
+            .defaultTriggers = {},
+            .canExecuteCB =
+                [](const ActionExecCtx &ctx) {
+                    const auto *data =
+                        ctx.getPayload<Actions::UpdateMonitorPayload>();
+                    if (!data || !ctx.sceneCtx.state || !ctx.resolveSession() ||
+                        data->monitorId == UUID::null) {
+                        return false;
+                    }
+                    const auto &reg = ctx.sceneCtx.state->getRegistry();
+                    const entt::entity monEnt =
+                        ctx.sceneCtx.state->findEntity(data->monitorId);
+                    return monEnt != entt::null && reg.valid(monEnt) &&
+                           reg.all_of<Canvas::ECS::Comps::MonitorNode>(monEnt);
+                },
+            .executeCB =
+                [](ActionExecCtx ctx) -> ActionResult {
+                    const auto *data =
+                        ctx.getPayload<Actions::UpdateMonitorPayload>();
+                    auto sess = ctx.resolveSession();
+                    if (!data || !ctx.sceneCtx.state || !sess) {
+                        return ActionResult::failure(
+                            "Invalid context or payload for "
+                            "scene.monitor_update");
+                    }
+                    auto txn = sess->getSubSystem<ProjectTxV2>();
+                    if (!txn) {
+                        return ActionResult::failure(
+                            "ProjectTxV2 subsystem unavailable");
+                    }
+
+                    auto &sceneState = *ctx.sceneCtx.state;
+                    auto &reg = sceneState.getRegistry();
+                    const entt::entity monEnt =
+                        sceneState.findEntity(data->monitorId);
+                    if (monEnt == entt::null || !reg.valid(monEnt) ||
+                        !reg.all_of<Canvas::ECS::Comps::MonitorNode>(monEnt)) {
+                        return ActionResult::failure("Monitor entity not found");
+                    }
+
+                    auto &mon = reg.get<Canvas::ECS::Comps::MonitorNode>(monEnt);
+                    Canvas::ECS::Comps::MonitorNode next = mon;
+
+                    if (data->resetView) {
+                        Canvas::MonitorOps::resetMonitorView(next);
+                    }
+                    if (data->timeScale.has_value() &&
+                        std::isfinite(*data->timeScale)) {
+                        next.timeScale =
+                            Canvas::MonitorOps::sanitizeTimeScale(
+                                *data->timeScale);
+                    }
+                    if (data->voltageScale.has_value() &&
+                        std::isfinite(*data->voltageScale)) {
+                        next.voltageScale =
+                            Canvas::MonitorOps::sanitizeVoltageScale(
+                                *data->voltageScale);
+                    }
+                    if (data->followLatest.has_value()) {
+                        const bool wasFollowing = next.followLatest;
+                        next.followLatest = *data->followLatest;
+                        if (next.followLatest &&
+                            !data->viewEndTimeSeconds.has_value() &&
+                            !data->viewTimeSpanSeconds.has_value()) {
+                            next.viewEndTimeSeconds = 0.0;
+                            next.viewTimeSpanSeconds = 0.0;
+                        } else if (!next.followLatest && wasFollowing &&
+                                   !data->viewEndTimeSeconds.has_value() &&
+                                   !data->viewTimeSpanSeconds.has_value()) {
+                            // Freeze the currently visible window on LIVE->HOLD.
+                            if (const auto *tf =
+                                    reg.try_get<Canvas::ECS::Comps::Transform>(
+                                        monEnt)) {
+                                const auto *cache = reg.try_get<
+                                    Canvas::ECS::Comps::MonitorTraceCache>(
+                                    monEnt);
+                                const auto layout =
+                                    Canvas::MonitorOps::computePlotLayout(
+                                        *tf, mon, cache);
+                                if (layout.hasData) {
+                                    next.viewEndTimeSeconds = layout.timeEndSec;
+                                    next.viewTimeSpanSeconds =
+                                        layout.visibleTimeSpanSec;
+                                }
+                            }
+                        }
+                    }
+                    if (data->viewEndTimeSeconds.has_value() &&
+                        std::isfinite(*data->viewEndTimeSeconds)) {
+                        next.viewEndTimeSeconds = *data->viewEndTimeSeconds;
+                    }
+                    if (data->viewTimeSpanSeconds.has_value() &&
+                        std::isfinite(*data->viewTimeSpanSeconds) &&
+                        *data->viewTimeSpanSeconds >= 0.0) {
+                        next.viewTimeSpanSeconds = *data->viewTimeSpanSeconds;
+                    }
+                    if (data->showGrid.has_value()) {
+                        next.showGrid = *data->showGrid;
+                    }
+                    if (data->showLegend.has_value()) {
+                        next.showLegend = *data->showLegend;
+                    }
+                    if (data->showProbeLinks.has_value()) {
+                        next.showProbeLinks = *data->showProbeLinks;
+                    }
+                    if (data->clearPorts) {
+                        next.probedPortIds.clear();
+                        next.hiddenPortIds.clear();
+                    }
+                    if (data->toggleHiddenPortId.has_value() &&
+                        next.probedPortIds.contains(
+                            *data->toggleHiddenPortId)) {
+                        if (next.hiddenPortIds.contains(
+                                *data->toggleHiddenPortId)) {
+                            next.hiddenPortIds.erase(*data->toggleHiddenPortId);
+                        } else {
+                            next.hiddenPortIds.insert(
+                                *data->toggleHiddenPortId);
+                        }
+                    }
+
+                    const bool changed =
+                        next.probedPortIds != mon.probedPortIds ||
+                        next.hiddenPortIds != mon.hiddenPortIds ||
+                        next.timeScale != mon.timeScale ||
+                        next.voltageScale != mon.voltageScale ||
+                        next.followLatest != mon.followLatest ||
+                        next.viewEndTimeSeconds != mon.viewEndTimeSeconds ||
+                        next.viewTimeSpanSeconds != mon.viewTimeSpanSeconds ||
+                        next.showGrid != mon.showGrid ||
+                        next.showLegend != mon.showLegend ||
+                        next.showProbeLinks != mon.showProbeLinks;
+                    if (!changed) {
+                        return ActionResult::success(data->monitorId);
+                    }
+
+                    auto txnScope = txn->beginScope(ctx.sceneCtx.sceneId);
+                    auto &txnCtx = txnScope.ctx();
+                    auto ch = txnCtx.initChange<Canvas::ECS::Comps::MonitorNode>(
+                        data->monitorId, ChangeType::update);
+                    mon = std::move(next);
+                    ch.valPtr = &mon;
+                    txnCtx.submitChange(ch);
+                    txnScope.commit();
+
+                    if (data->clearPorts) {
+                        if (auto *cache = reg.try_get<
+                                Canvas::ECS::Comps::MonitorTraceCache>(
+                                monEnt)) {
+                            cache->traces.clear();
+                        }
+                    }
+                    return ActionResult::success(data->monitorId);
+                },
+        };
+        registerAction(std::move(monitorUpdateAction));
     }
 
     void ActionSubSystem::onDestroy() {

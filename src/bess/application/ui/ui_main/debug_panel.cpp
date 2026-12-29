@@ -53,6 +53,9 @@ namespace Bess::UI {
             if (reg.all_of<ECS::Comps::ImageNode>(ent)) {
                 return "ImageNode";
             }
+            if (reg.all_of<ECS::Comps::MonitorNode>(ent)) {
+                return "MonitorNode";
+            }
             if (reg.all_of<ECS::Comps::Port>(ent)) {
                 return "Port";
             }
@@ -148,6 +151,15 @@ namespace Bess::UI {
                     ImGui::Unindent();
                     ImGui::TreePop();
                 }
+            }
+            if (const auto *mon = reg.try_get<ECS::Comps::MonitorNode>(ent)) {
+                ImGui::BulletText(
+                    "Traces: %zu (hidden %zu) | Live: %s | Zoom: %.2fx / %.2fx",
+                    mon->probedPortIds.size(),
+                    mon->hiddenPortIds.size(),
+                    mon->followLatest ? "yes" : "no",
+                    mon->timeScale,
+                    mon->voltageScale);
             }
         }
     } // namespace
@@ -245,8 +257,10 @@ namespace Bess::UI {
                         reg.view<ECS::Comps::Connection>().size(),
                         reg.view<ECS::Comps::ConnectionJoint>().size());
                     ImGui::BulletText(
-                        "Probes: %zu | Text: %zu | Groups: %zu | Images: %zu",
+                        "Probes: %zu | Monitors: %zu | Text: %zu | Groups: %zu | "
+                        "Images: %zu",
                         reg.view<ECS::Comps::PortProbe>().size(),
+                        reg.view<ECS::Comps::MonitorNode>().size(),
                         reg.view<ECS::Comps::TextNode>().size(),
                         reg.view<ECS::Comps::GroupNode>().size(),
                         reg.view<ECS::Comps::ImageNode>().size());

@@ -12,11 +12,13 @@
 #include "common/sub_system.h"
 #include "entt/entity/fwd.hpp"
 #include "entt/entt.hpp"
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <memory>
 #include <stack>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -104,6 +106,7 @@ namespace Bess {
         removePort,
         connectPorts,
         deleteConnection,
+        updateCompDef,
     };
 
     struct BESS_API SimTxnOp {
@@ -115,6 +118,8 @@ namespace Bess {
         SimEngine::PortRef dst = {};
         std::vector<std::pair<int, SimEngine::PortState>> initialOutputStates;
         std::vector<std::pair<int, SimEngine::PortState>> initialInputStates;
+        std::string beforeDefJson;
+        std::string afterDefJson;
     };
 
     enum class SceneOpType : uint8_t {
@@ -139,6 +144,8 @@ namespace Bess {
         UUID sceneId = UUID::null;
         uint64_t beforeVersion = 0;
         uint64_t afterVersion = 0;
+        std::string mergeKey;
+        std::chrono::steady_clock::time_point committedAt{};
     };
 
     class BESS_API ProjectTxV2;
@@ -149,6 +156,7 @@ namespace Bess {
         std::vector<SceneTxnOp> currentSceneOps;
         bool started = false;
         UUID sceneId = UUID::null;
+        std::string mergeKey;
 
         template <typename T>
         TxnChange initChangeInScene(const UUID &targetSceneId,
@@ -224,6 +232,7 @@ namespace Bess {
         void start(const UUID &scene) {
             started = true;
             sceneId = scene;
+            mergeKey.clear();
             currentChanges.clear();
             currentSimOps.clear();
             currentSceneOps.clear();
@@ -233,6 +242,7 @@ namespace Bess {
         void end() {
             started = false;
             sceneId = UUID::null;
+            mergeKey.clear();
             currentChanges.clear();
             currentSimOps.clear();
             currentSceneOps.clear();
@@ -265,6 +275,10 @@ namespace Bess {
 
             void commit();
             void cancel();
+
+            void setMergeKey(std::string key) {
+                m_ctx.mergeKey = std::move(key);
+            }
 
             TxnContext &ctx() {
                 return m_ctx;

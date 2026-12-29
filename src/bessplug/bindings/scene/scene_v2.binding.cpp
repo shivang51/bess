@@ -23,6 +23,7 @@
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/bess_uuid.h"
 #include "common/logger.h"
+#include "json/json.h"
 #include "plugin_manager.h"
 
 #include <deque>
@@ -704,4 +705,52 @@ void bind_scene_v2(py::module_ &m) {
             CanvasV2::clearPluginSceneV2Registries(ownerPlugin);
         },
         py::arg("owner_plugin"));
+
+    m.def(
+        "commit_comp_def_change",
+        [](const Bess::UUID &sceneId,
+           const Bess::UUID &entityId,
+           const Json::Value &beforeJson,
+           const std::string &mergeKey) -> bool {
+            if (entityId == Bess::UUID::null) {
+                return false;
+            }
+            auto &appCtx = Bess::GAppContext::getInstance();
+            if (!appCtx.hasSubSystem<Bess::ProjectSession>() ||
+                !appCtx.hasSubSystem<
+                    Bess::Core::ActionSystem::ActionSubSystem>()) {
+                return false;
+            }
+            auto session = appCtx.getSubSystem<Bess::ProjectSession>();
+            auto actions = appCtx.getSubSystem<
+                Bess::Core::ActionSystem::ActionSubSystem>();
+
+            auto scene = sceneId != Bess::UUID::null
+                             ? session->scenesV2().getSceneWithId(sceneId)
+                             : session->scenesV2().getActiveScene();
+            if (!scene || !scene->getSceneState()) {
+                return false;
+            }
+
+            Json::StreamWriterBuilder writer;
+            writer["indentation"] = "";
+            const std::string beforeStr = Json::writeString(writer, beforeJson);
+
+            const auto res = actions->executeAction(
+                "sim.update_comp_def",
+                Bess::Core::ActionSystem::ActionExecCtx::forScene(
+                    session, scene->getSceneState().get(), scene->getSceneId()),
+                Bess::Core::ActionSystem::Actions::UpdateCompDefPayload{
+                    .entityId = entityId,
+                    .beforeDefJson = beforeStr,
+                    .afterDefJson = {},
+                    .applyAfter = false,
+                    .mergeKey = mergeKey,
+                });
+            return res.ok;
+        },
+        py::arg("scene_id"),
+        py::arg("entity_id"),
+        py::arg("before_json"),
+        py::arg("merge_key") = "");
 }

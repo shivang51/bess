@@ -2,6 +2,7 @@
 #include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
 #include "bess_core/scene_v2/connection_ops.h"
 #include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/scene_v2/monitor_ops.h"
 #include "bess_core/scene_v2/scene_ui_system.h"
 #include "bess_core/scene_v2/schematic_scene.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
@@ -228,6 +229,60 @@ namespace Bess::Core {
             }
             return false;
         }
+        bool isBoxResizeHandle(uint32_t info) {
+            return info >= Canvas::ECS::PickingTags::kBoxResizeTL &&
+                   info <= Canvas::ECS::PickingTags::kBoxResizeBL;
+        }
+
+        bool requestBoxResizeCursor(const ViewportUpdateContext &ctx,
+                                    uint32_t info) {
+            if (!ctx.viewportCtx || !isBoxResizeHandle(info)) {
+                return false;
+            }
+            const bool nwse =
+                info == Canvas::ECS::PickingTags::kBoxResizeTL ||
+                info == Canvas::ECS::PickingTags::kBoxResizeBR;
+            ctx.viewportCtx->inputCtx.requestCursor(
+                nwse ? Viewport::SceneCursor::resizeDiagonalNWSE
+                     : Viewport::SceneCursor::resizeDiagonalNESW,
+                2);
+            return true;
+        }
+
+        template <typename TComp>
+        void beginSingleCompTxn(const UUID &sceneId,
+                                const UUID &entityId,
+                                TxnContext &outCtx,
+                                TxnChange &outChange) {
+            if (auto sess =
+                    GAppContext::getInstance().getSubSystem<ProjectSession>()) {
+                if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
+                    outCtx = txn->begin(sceneId);
+                    outChange =
+                        outCtx.initChange<TComp>(entityId, ChangeType::update);
+                }
+            }
+        }
+
+        template <typename TComp>
+        void commitSingleCompTxn(entt::registry &reg,
+                                 entt::entity ent,
+                                 TxnContext &txnCtx,
+                                 TxnChange &txnChange) {
+            if (!txnCtx.started || !reg.valid(ent)) {
+                return;
+            }
+            if (auto sess =
+                    GAppContext::getInstance().getSubSystem<ProjectSession>()) {
+                if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
+                    if (auto *comp = reg.try_get<TComp>(ent)) {
+                        txnChange.valPtr = comp;
+                        txnCtx.submitChange(txnChange);
+                        txn->end(txnCtx);
+                    }
+                }
+            }
+        }
     } // namespace
 
     void ViewportClient::init() {
@@ -386,6 +441,72 @@ namespace Bess::Core {
         return actionSubSystem->executeAction(actionName, std::move(actionCtx));
     }
 
+    void ViewportClient::commitPendingInteractiveTxn(entt::registry &reg) {
+        if (auto *mp = std::get_if<MonitorPanInteraction>(&m_interaction)) {
+            if (mp->isPanning && mp->moved) {
+                commitSingleCompTxn<Canvas::ECS::Comps::MonitorNode>(
+                    reg, mp->monEnt, mp->txnCtx, mp->txnChange);
+            }
+        } else if (auto *br = std::get_if<BoxResizeInteraction>(&m_interaction)) {
+            if (br->moved) {
+                commitSingleCompTxn<Canvas::ECS::Comps::Transform>(
+                    reg, br->ent, br->txnCtx, br->txnChange);
+            }
+        } else if (auto *jd = std::get_if<JointSlideInteraction>(&m_interaction)) {
+            if (jd->isSliding) {
+                commitSingleCompTxn<Canvas::ECS::Comps::ConnectionJoint>(
+                    reg, jd->jointEnt, jd->txnCtx, jd->txnChange);
+            }
+        } else if (auto *wd =
+                       std::get_if<WireSegmentDragInteraction>(&m_interaction)) {
+            if (wd->isActive && wd->moved && wd->txnCtx.started &&
+                reg.valid(wd->connEnt)) {
+                if (auto sess = GAppContext::getInstance()
+                                    .getSubSystem<ProjectSession>()) {
+                    if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
+                        if (auto *conn =
+                                reg.try_get<Canvas::ECS::Comps::Connection>(
+                                    wd->connEnt)) {
+                            wd->txnChange.valPtr = conn;
+                            wd->txnCtx.submitChange(wd->txnChange);
+                            for (auto &[jEnt, jChange] : wd->jointTxnChanges) {
+                                if (reg.valid(jEnt)) {
+                                    if (auto *joint = reg.try_get<
+                                            Canvas::ECS::Comps::ConnectionJoint>(
+                                            jEnt)) {
+                                        jChange.valPtr = joint;
+                                        wd->txnCtx.submitChange(jChange);
+                                    }
+                                }
+                            }
+                            txn->end(wd->txnCtx);
+                        }
+                    }
+                }
+            }
+        } else if (auto *drag =
+                       std::get_if<EntityDragInteraction>(&m_interaction)) {
+            if (drag->moved && drag->txnCtx.started &&
+                !drag->txnChanges.empty()) {
+                if (auto sess = GAppContext::getInstance()
+                                    .getSubSystem<ProjectSession>()) {
+                    if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
+                        for (auto &[ent, change] : drag->txnChanges) {
+                            if (reg.valid(ent)) {
+                                if (auto *tf = reg.try_get<
+                                        Canvas::ECS::Comps::Transform>(ent)) {
+                                    change.valPtr = tf;
+                                    drag->txnCtx.submitChange(change);
+                                }
+                            }
+                        }
+                        txn->end(drag->txnCtx);
+                    }
+                }
+            }
+        }
+    }
+
     void ViewportClient::update(TimeMs ts, const ViewportUpdateContext &ctx) {
         if (m_attachedScene) {
             m_attachedScene->update(ts);
@@ -394,6 +515,10 @@ namespace Bess::Core {
             if (m_attachedScene) {
                 if (auto *uiSys = m_attachedScene->getUISystem()) {
                     uiSys->clearFocus();
+                }
+                if (auto state = m_attachedScene->getSceneState()) {
+                    state->getRegistry()
+                        .clear<Canvas::ECS::Comps::EntityHovered>();
                 }
             }
             if (auto *selBox = std::get_if<SelectionBoxInteraction>(&m_interaction)) {
@@ -429,6 +554,10 @@ namespace Bess::Core {
                 std::holds_alternative<ProbeAttachInteraction>(m_interaction)) {
                 cancelConnectionPreview(ctx);
             } else {
+                if (m_attachedScene && m_attachedScene->getSceneState()) {
+                    commitPendingInteractiveTxn(
+                        m_attachedScene->getSceneState()->getRegistry());
+                }
                 m_interaction = IdleInteraction{};
             }
             if (ctx.viewportCtx) {
@@ -525,6 +654,28 @@ namespace Bess::Core {
             if (reg.all_of<Canvas::ECS::Comps::Port>(newEntity)) {
                 ctx.viewportCtx->inputCtx.requestCursor(
                     Viewport::SceneCursor::pointer, 2);
+            } else if (reg.all_of<Canvas::ECS::Comps::MonitorNode>(newEntity)) {
+                if (requestBoxResizeCursor(ctx, pickingId.info)) {
+                    // Diagonal resize cursor requested above.
+                } else if (pickingId.info ==
+                               Canvas::ECS::PickingTags::kMonitorLiveButton ||
+                           pickingId.info ==
+                               Canvas::ECS::PickingTags::kMonitorResetButton ||
+                           (pickingId.info >=
+                                Canvas::ECS::PickingTags::kMonitorLegendBase &&
+                            pickingId.info <
+                                Canvas::ECS::PickingTags::kMonitorLegendBase +
+                                    Canvas::ECS::PickingTags::
+                                        kMonitorLegendMaxCount)) {
+                    ctx.viewportCtx->inputCtx.requestCursor(
+                        Viewport::SceneCursor::pointer, 2);
+                } else if (std::holds_alternative<MonitorPanInteraction>(
+                               m_interaction)) {
+                    ctx.viewportCtx->inputCtx.requestCursor(
+                        Viewport::SceneCursor::move, 2);
+                }
+            } else if (reg.all_of<Canvas::ECS::Comps::ImageNode>(newEntity)) {
+                requestBoxResizeCursor(ctx, pickingId.info);
             } else if (pickingId.info ==
                            Canvas::ECS::PickingTags::kProbeAnchorInfo &&
                        reg.all_of<Canvas::ECS::Comps::PortProbe>(newEntity)) {
@@ -735,58 +886,94 @@ namespace Bess::Core {
             return;
         }
 
-        if (auto *imgResize =
-                std::get_if<ImageResizeInteraction>(&m_interaction)) {
+        if (auto *mp = std::get_if<MonitorPanInteraction>(&m_interaction)) {
             if (!inputSubSystem->isMouseBtnPressed(MouseButton::left) ||
-                !reg.valid(imgResize->imgEnt)) {
+                !reg.valid(mp->monEnt)) {
                 return;
             }
-            auto *tf =
-                reg.try_get<Canvas::ECS::Comps::Transform>(imgResize->imgEnt);
-            const auto *img =
-                reg.try_get<Canvas::ECS::Comps::ImageNode>(imgResize->imgEnt);
-            if (!tf || !img) {
+            const glm::vec2 mouseScreen = ctx.viewportCtx->inputCtx.mousePos;
+            const glm::vec2 mouseWorld = ctx.camera->toWorldPos(mouseScreen);
+            if (mp->isPending && !mp->isPanning) {
+                if (glm::length(mouseScreen - mp->startScreenPos) <=
+                    kDragStartThresholdPx) {
+                    return;
+                }
+                mp->isPending = false;
+                mp->isPanning = true;
+                mp->lastMouseWorld = mouseWorld;
+                beginSingleCompTxn<Canvas::ECS::Comps::MonitorNode>(
+                    m_attachedScene->getSceneId(),
+                    mp->monId,
+                    mp->txnCtx,
+                    mp->txnChange);
+            }
+            if (mp->isPanning) {
+                auto *mon = reg.try_get<Canvas::ECS::Comps::MonitorNode>(
+                    mp->monEnt);
+                const auto *tf =
+                    reg.try_get<Canvas::ECS::Comps::Transform>(mp->monEnt);
+                const auto *cache =
+                    reg.try_get<Canvas::ECS::Comps::MonitorTraceCache>(
+                        mp->monEnt);
+                if (mon && tf) {
+                    const float deltaX = mouseWorld.x - mp->lastMouseWorld.x;
+                    if (Canvas::MonitorOps::panTimeByWorldDelta(
+                            *mon, *tf, cache, deltaX)) {
+                        mp->moved = true;
+                    }
+                }
+                mp->lastMouseWorld = mouseWorld;
+            }
+            return;
+        }
+
+        if (auto *br = std::get_if<BoxResizeInteraction>(&m_interaction)) {
+            if (!inputSubSystem->isMouseBtnPressed(MouseButton::left) ||
+                !reg.valid(br->ent)) {
+                return;
+            }
+            auto *tf = reg.try_get<Canvas::ECS::Comps::Transform>(br->ent);
+            if (!tf) {
                 return;
             }
 
             const glm::vec2 mouseWorld =
                 ctx.camera->toWorldPos(ctx.viewportCtx->inputCtx.mousePos);
             glm::vec2 sign{1.f, 1.f};
-            if (imgResize->handleTag ==
-                Canvas::ECS::PickingTags::kImageResizeTL) {
+            if (br->handleTag == Canvas::ECS::PickingTags::kBoxResizeTL) {
                 sign = {-1.f, -1.f};
-            } else if (imgResize->handleTag ==
-                       Canvas::ECS::PickingTags::kImageResizeTR) {
+            } else if (br->handleTag ==
+                       Canvas::ECS::PickingTags::kBoxResizeTR) {
                 sign = {1.f, -1.f};
-            } else if (imgResize->handleTag ==
-                       Canvas::ECS::PickingTags::kImageResizeBL) {
+            } else if (br->handleTag ==
+                       Canvas::ECS::PickingTags::kBoxResizeBL) {
                 sign = {-1.f, 1.f};
             }
 
-            constexpr float kMinSide = 16.f;
-            glm::vec2 nextScale = (mouseWorld - imgResize->anchorCorner) * sign;
-            nextScale.x = std::clamp(nextScale.x, kMinSide, 8192.f);
-            nextScale.y = std::clamp(nextScale.y, kMinSide, 8192.f);
+            glm::vec2 nextScale = (mouseWorld - br->anchorCorner) * sign;
+            nextScale.x =
+                std::clamp(nextScale.x, br->minScale.x, br->maxScale.x);
+            nextScale.y =
+                std::clamp(nextScale.y, br->minScale.y, br->maxScale.y);
 
-            if (img->maintainAspectRatio && img->width > 0u &&
-                img->height > 0u) {
-                const float aspect = static_cast<float>(img->width) /
-                                     static_cast<float>(img->height);
-                const glm::vec2 delta = glm::abs(nextScale - imgResize->startScale);
+            if (br->lockAspect && br->aspectRatio > 1e-4f) {
+                const glm::vec2 delta = glm::abs(nextScale - br->startScale);
                 if (delta.x >= delta.y) {
-                    nextScale.y = std::max(kMinSide, nextScale.x / aspect);
-                    nextScale.x = nextScale.y * aspect;
+                    nextScale.y =
+                        std::max(br->minScale.y, nextScale.x / br->aspectRatio);
+                    nextScale.x = nextScale.y * br->aspectRatio;
                 } else {
-                    nextScale.x = std::max(kMinSide, nextScale.y * aspect);
-                    nextScale.y = nextScale.x / aspect;
+                    nextScale.x =
+                        std::max(br->minScale.x, nextScale.y * br->aspectRatio);
+                    nextScale.y = nextScale.x / br->aspectRatio;
                 }
             }
 
             const glm::vec2 nextCenter =
-                imgResize->anchorCorner + (sign * (nextScale * 0.5f));
+                br->anchorCorner + (sign * (nextScale * 0.5f));
             tf->position = {nextCenter.x, nextCenter.y, tf->position.z};
             tf->scale = nextScale;
-            imgResize->moved = true;
+            br->moved = true;
             return;
         }
 
@@ -1109,6 +1296,49 @@ namespace Bess::Core {
         const auto &mouseWheel = inputSubSystem->getMouseWheelState();
         const auto &delta = mouseWheel.offset;
 
+        // Scroll inside a MonitorNode plot area zooms the scope (Shift zooms Y).
+        if (!inputSubSystem->isCtrlPressed() && std::abs(delta.y) > 1e-4f &&
+            m_attachedScene && m_attachedScene->getSceneState() &&
+            m_frameState.pickingId.isValid() &&
+            m_frameState.pickingId.info ==
+                Canvas::ECS::PickingTags::kMonitorPlotArea) {
+            auto &reg = m_attachedScene->getSceneState()->getRegistry();
+            const entt::entity hoverEnt =
+                static_cast<entt::entity>(m_frameState.pickingId.runtimeId);
+            if (reg.valid(hoverEnt) &&
+                reg.all_of<Canvas::ECS::Comps::MonitorNode,
+                           Canvas::ECS::Comps::Transform,
+                           Canvas::ECS::Comps::Id>(hoverEnt)) {
+                auto monCopy =
+                    reg.get<Canvas::ECS::Comps::MonitorNode>(hoverEnt);
+                const auto &tf =
+                    reg.get<Canvas::ECS::Comps::Transform>(hoverEnt);
+                const auto *cache =
+                    reg.try_get<Canvas::ECS::Comps::MonitorTraceCache>(
+                        hoverEnt);
+                ActionSystem::Actions::UpdateMonitorPayload payload;
+                payload.monitorId =
+                    reg.get<Canvas::ECS::Comps::Id>(hoverEnt).id;
+                if (inputSubSystem->isShiftPressed()) {
+                    const float nextV = Canvas::MonitorOps::sanitizeVoltageScale(
+                        monCopy.voltageScale * std::pow(1.18f, delta.y));
+                    payload.voltageScale = nextV;
+                    executeSceneAction("scene.monitor_update", payload);
+                    return;
+                }
+                if (Canvas::MonitorOps::zoomTimeAtPlot(
+                        monCopy, tf, cache, delta.y)) {
+                    payload.timeScale = monCopy.timeScale;
+                    if (!monCopy.followLatest) {
+                        payload.viewTimeSpanSeconds =
+                            monCopy.viewTimeSpanSeconds;
+                    }
+                    executeSceneAction("scene.monitor_update", payload);
+                    return;
+                }
+            }
+        }
+
         if (inputSubSystem->isCtrlPressed()) {
             const auto pos = ctx.viewportCtx->inputCtx.mousePos;
             ctx.camera->incrementZoomToPoint(ctx.camera->toWorldPos(pos),
@@ -1229,6 +1459,30 @@ namespace Bess::Core {
                                 "scene.attach_probe",
                                 ActionSystem::Actions::AttachProbePayload{
                                     .probeId = probeId,
+                                    .portId = startPortId,
+                                });
+                            return true;
+                        }
+                    }
+                }
+
+                // Dropping a wire from any real port onto a MonitorNode adds it.
+                if (isEntValid &&
+                    reg.all_of<Canvas::ECS::Comps::MonitorNode,
+                               Canvas::ECS::Comps::Id>(entity)) {
+                    const entt::entity startEnt =
+                        sceneState->findEntity(startPortId);
+                    if (startEnt != entt::null && reg.valid(startEnt) &&
+                        reg.all_of<Canvas::ECS::Comps::Port>(startEnt)) {
+                        const auto &startPort =
+                            reg.get<Canvas::ECS::Comps::Port>(startEnt);
+                        if (!startPort.isResizeTrigger && startPort.idx >= 0) {
+                            const UUID monId =
+                                reg.get<Canvas::ECS::Comps::Id>(entity).id;
+                            executeSceneAction(
+                                "scene.monitor_add_port",
+                                ActionSystem::Actions::MonitorPortPayload{
+                                    .monitorId = monId,
                                     .portId = startPortId,
                                 });
                             return true;
@@ -1417,6 +1671,53 @@ namespace Bess::Core {
         }
 
         if (action == MouseButtonAction::press) {
+            // Clicking MonitorNode header pills or legend chips triggers
+            // dedicated actions without initiating a card drag.
+            if (isEntValid &&
+                reg.all_of<Canvas::ECS::Comps::MonitorNode,
+                           Canvas::ECS::Comps::Id>(entity)) {
+                const UUID monId = reg.get<Canvas::ECS::Comps::Id>(entity).id;
+                const auto &mon =
+                    reg.get<Canvas::ECS::Comps::MonitorNode>(entity);
+                if (pickingId.info ==
+                    Canvas::ECS::PickingTags::kMonitorLiveButton) {
+                    ActionSystem::Actions::UpdateMonitorPayload payload;
+                    payload.monitorId = monId;
+                    payload.followLatest = !mon.followLatest;
+                    executeSceneAction("scene.monitor_update", payload);
+                    return;
+                }
+                if (pickingId.info ==
+                    Canvas::ECS::PickingTags::kMonitorResetButton) {
+                    ActionSystem::Actions::UpdateMonitorPayload payload;
+                    payload.monitorId = monId;
+                    payload.resetView = true;
+                    executeSceneAction("scene.monitor_update", payload);
+                    return;
+                }
+                if (pickingId.info >=
+                        Canvas::ECS::PickingTags::kMonitorLegendBase &&
+                    pickingId.info <
+                        Canvas::ECS::PickingTags::kMonitorLegendBase +
+                            Canvas::ECS::PickingTags::kMonitorLegendMaxCount) {
+                    const size_t idx = static_cast<size_t>(
+                        pickingId.info -
+                        Canvas::ECS::PickingTags::kMonitorLegendBase);
+                    size_t i = 0;
+                    for (const UUID &portId : mon.probedPortIds) {
+                        if (i == idx) {
+                            ActionSystem::Actions::UpdateMonitorPayload payload;
+                            payload.monitorId = monId;
+                            payload.toggleHiddenPortId = portId;
+                            executeSceneAction("scene.monitor_update", payload);
+                            return;
+                        }
+                        ++i;
+                    }
+                    return;
+                }
+            }
+
             // Clicking a probe's anchor ring starts attaching it to a port.
             if (isEntValid &&
                 pickingId.info == Canvas::ECS::PickingTags::kProbeAnchorInfo &&
@@ -1537,14 +1838,16 @@ namespace Bess::Core {
                         entity);
                 }
 
-                // Arm corner resize interaction when pressing a selected
-                // ImageNode's corner handle (tags 1..4).
-                if (!isCtrlPressed &&
-                    reg.all_of<Canvas::ECS::Comps::ImageNode,
-                               Canvas::ECS::Comps::Transform,
+                // Arm generic box resize when pressing a corner handle (1..4)
+                // on any resizable box node (ImageNode, MonitorNode).
+                const auto *imgNode =
+                    reg.try_get<Canvas::ECS::Comps::ImageNode>(entity);
+                const bool isMonitorNode =
+                    reg.all_of<Canvas::ECS::Comps::MonitorNode>(entity);
+                if (!isCtrlPressed && (imgNode || isMonitorNode) &&
+                    reg.all_of<Canvas::ECS::Comps::Transform,
                                Canvas::ECS::Comps::Id>(entity) &&
-                    pickingId.info >= Canvas::ECS::PickingTags::kImageResizeTL &&
-                    pickingId.info <= Canvas::ECS::PickingTags::kImageResizeBL) {
+                    isBoxResizeHandle(pickingId.info)) {
                     reg.clear<Canvas::ECS::Comps::Selected>();
                     reg.emplace_or_replace<Canvas::ECS::Comps::Selected>(entity);
 
@@ -1553,34 +1856,55 @@ namespace Bess::Core {
                     const glm::vec2 half = tf.scale * 0.5f;
                     glm::vec2 oppOffset{half.x, half.y};
                     if (pickingId.info ==
-                        Canvas::ECS::PickingTags::kImageResizeTR) {
+                        Canvas::ECS::PickingTags::kBoxResizeTR) {
                         oppOffset = {-half.x, half.y};
                     } else if (pickingId.info ==
-                               Canvas::ECS::PickingTags::kImageResizeBR) {
+                               Canvas::ECS::PickingTags::kBoxResizeBR) {
                         oppOffset = {-half.x, -half.y};
                     } else if (pickingId.info ==
-                               Canvas::ECS::PickingTags::kImageResizeBL) {
+                               Canvas::ECS::PickingTags::kBoxResizeBL) {
                         oppOffset = {half.x, -half.y};
                     }
 
-                    auto &ir = m_interaction.emplace<ImageResizeInteraction>();
-                    ir.imgEnt = entity;
-                    ir.imgId = reg.get<Canvas::ECS::Comps::Id>(entity).id;
-                    ir.handleTag = pickingId.info;
-                    ir.anchorCorner =
+                    auto &br = m_interaction.emplace<BoxResizeInteraction>();
+                    br.ent = entity;
+                    br.entityId = reg.get<Canvas::ECS::Comps::Id>(entity).id;
+                    br.handleTag = pickingId.info;
+                    br.anchorCorner =
                         glm::vec2(tf.position.x, tf.position.y) + oppOffset;
-                    ir.startScale = tf.scale;
-
-                    if (auto sess = GAppContext::getInstance()
-                                        .getSubSystem<ProjectSession>()) {
-                        if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
-                            ir.txnCtx = txn->begin(m_attachedScene->getSceneId());
-                            ir.txnChange =
-                                ir.txnCtx
-                                    .initChange<Canvas::ECS::Comps::Transform>(
-                                        ir.imgId, ChangeType::update);
-                        }
+                    br.startScale = tf.scale;
+                    if (isMonitorNode) {
+                        br.minScale = {Canvas::MonitorOps::kMinMonitorWidth,
+                                       Canvas::MonitorOps::kMinMonitorHeight};
+                    } else if (imgNode && imgNode->maintainAspectRatio &&
+                               imgNode->width > 0u && imgNode->height > 0u) {
+                        br.lockAspect = true;
+                        br.aspectRatio = static_cast<float>(imgNode->width) /
+                                         static_cast<float>(imgNode->height);
                     }
+
+                    beginSingleCompTxn<Canvas::ECS::Comps::Transform>(
+                        m_attachedScene->getSceneId(),
+                        br.entityId,
+                        br.txnCtx,
+                        br.txnChange);
+                    return;
+                }
+
+                // Arm pending horizontal waveform pan when pressing inside a
+                // MonitorNode's plot screen (simple click still selects cleanly).
+                if (!isCtrlPressed &&
+                    reg.all_of<Canvas::ECS::Comps::MonitorNode,
+                               Canvas::ECS::Comps::Transform,
+                               Canvas::ECS::Comps::Id>(entity) &&
+                    pickingId.info ==
+                        Canvas::ECS::PickingTags::kMonitorPlotArea) {
+                    auto &mp = m_interaction.emplace<MonitorPanInteraction>();
+                    mp.isPending = true;
+                    mp.monEnt = entity;
+                    mp.monId = reg.get<Canvas::ECS::Comps::Id>(entity).id;
+                    mp.startScreenPos = ctx.viewportCtx->inputCtx.mousePos;
+                    mp.lastMouseWorld = mouseWorld;
                     return;
                 }
 
@@ -1671,21 +1995,24 @@ namespace Bess::Core {
         }
 
         if (action == MouseButtonAction::release) {
-            if (auto *ir =
-                    std::get_if<ImageResizeInteraction>(&m_interaction)) {
-                if (ir->moved && ir->txnCtx.started && reg.valid(ir->imgEnt)) {
-                    if (auto sess = GAppContext::getInstance()
-                                        .getSubSystem<ProjectSession>()) {
-                        if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
-                            if (auto *tf =
-                                    reg.try_get<Canvas::ECS::Comps::Transform>(
-                                        ir->imgEnt)) {
-                                ir->txnChange.valPtr = tf;
-                                ir->txnCtx.submitChange(ir->txnChange);
-                                txn->end(ir->txnCtx);
-                            }
-                        }
-                    }
+            if (auto *mp = std::get_if<MonitorPanInteraction>(&m_interaction)) {
+                if (mp->isPanning && mp->moved) {
+                    commitSingleCompTxn<Canvas::ECS::Comps::MonitorNode>(
+                        reg, mp->monEnt, mp->txnCtx, mp->txnChange);
+                } else if (!mp->isPanning && !isCtrlPressed && selCount > 1 &&
+                           reg.valid(mp->monEnt)) {
+                    reg.clear<Canvas::ECS::Comps::Selected>();
+                    reg.emplace_or_replace<Canvas::ECS::Comps::Selected>(
+                        mp->monEnt);
+                }
+                m_interaction = IdleInteraction{};
+                return;
+            }
+
+            if (auto *br = std::get_if<BoxResizeInteraction>(&m_interaction)) {
+                if (br->moved) {
+                    commitSingleCompTxn<Canvas::ECS::Comps::Transform>(
+                        reg, br->ent, br->txnCtx, br->txnChange);
                 }
                 m_interaction = IdleInteraction{};
                 return;
@@ -1693,20 +2020,8 @@ namespace Bess::Core {
 
             if (auto *jd = std::get_if<JointSlideInteraction>(&m_interaction)) {
                 if (jd->isSliding) {
-                    if (jd->txnCtx.started && reg.valid(jd->jointEnt)) {
-                        if (auto sess = GAppContext::getInstance()
-                                            .getSubSystem<ProjectSession>()) {
-                            if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
-                                if (auto *joint = reg.try_get<
-                                        Canvas::ECS::Comps::ConnectionJoint>(
-                                        jd->jointEnt)) {
-                                    jd->txnChange.valPtr = joint;
-                                    jd->txnCtx.submitChange(jd->txnChange);
-                                    txn->end(jd->txnCtx);
-                                }
-                            }
-                        }
-                    }
+                    commitSingleCompTxn<Canvas::ECS::Comps::ConnectionJoint>(
+                        reg, jd->jointEnt, jd->txnCtx, jd->txnChange);
                     m_interaction = IdleInteraction{};
                 } else {
                     const UUID clickedJointId = jd->jointId;
@@ -1724,34 +2039,10 @@ namespace Bess::Core {
                 return;
             }
 
-            if (auto *wd =
-                    std::get_if<WireSegmentDragInteraction>(&m_interaction)) {
-                if (wd->isActive && wd->moved && wd->txnCtx.started &&
-                    reg.valid(wd->connEnt)) {
-                    if (auto sess = GAppContext::getInstance()
-                                        .getSubSystem<ProjectSession>()) {
-                        if (auto txn = sess->getSubSystem<ProjectTxV2>()) {
-                            if (auto *conn =
-                                    reg.try_get<Canvas::ECS::Comps::Connection>(
-                                        wd->connEnt)) {
-                                wd->txnChange.valPtr = conn;
-                                wd->txnCtx.submitChange(wd->txnChange);
-                                for (auto &[jEnt, jChange] :
-                                     wd->jointTxnChanges) {
-                                    if (reg.valid(jEnt)) {
-                                        if (auto *joint = reg.try_get<
-                                                Canvas::ECS::Comps::
-                                                    ConnectionJoint>(jEnt)) {
-                                            jChange.valPtr = joint;
-                                            wd->txnCtx.submitChange(jChange);
-                                        }
-                                    }
-                                }
-                                txn->end(wd->txnCtx);
-                            }
-                        }
-                    }
-                }
+            if (std::holds_alternative<WireSegmentDragInteraction>(
+                    m_interaction) ||
+                std::holds_alternative<EntityDragInteraction>(m_interaction)) {
+                commitPendingInteractiveTxn(reg);
                 m_interaction = IdleInteraction{};
                 return;
             }
@@ -1760,31 +2051,6 @@ namespace Bess::Core {
                 selBox->endPos = ctx.viewportCtx->inputCtx.mousePos;
                 finishBoxSelection(*selBox, ctx);
                 ctx.viewportCtx->selBoxCtx.draw = false;
-                m_interaction = IdleInteraction{};
-                return;
-            }
-
-            if (auto *drag =
-                    std::get_if<EntityDragInteraction>(&m_interaction)) {
-                if (drag->moved && drag->txnCtx.started &&
-                    !drag->txnChanges.empty()) {
-                    auto sess = GAppContext::getInstance()
-                                    .getSubSystem<ProjectSession>();
-                    auto txn =
-                        sess ? sess->getSubSystem<ProjectTxV2>() : nullptr;
-                    if (txn) {
-                        for (auto &[ent, change] : drag->txnChanges) {
-                            if (reg.valid(ent)) {
-                                if (auto *transform = reg.try_get<
-                                        Canvas::ECS::Comps::Transform>(ent)) {
-                                    change.valPtr = transform;
-                                    drag->txnCtx.submitChange(change);
-                                }
-                            }
-                        }
-                        txn->end(drag->txnCtx);
-                    }
-                }
                 m_interaction = IdleInteraction{};
                 return;
             }
@@ -2095,15 +2361,29 @@ namespace Bess::Core {
         }
 
         if (m_frameState.pickingId.isValid() && startIsPort) {
-            const entt::entity hoverProbeEnt =
+            const entt::entity hoverTargetEnt =
                 static_cast<entt::entity>(m_frameState.pickingId.runtimeId);
-            if (reg.valid(hoverProbeEnt) &&
+            if (reg.valid(hoverTargetEnt) &&
                 reg.all_of<Canvas::ECS::Comps::PortProbe,
-                           Canvas::ECS::Comps::Transform>(hoverProbeEnt)) {
+                           Canvas::ECS::Comps::Transform>(hoverTargetEnt)) {
                 const auto &tf =
-                    reg.get<Canvas::ECS::Comps::Transform>(hoverProbeEnt);
+                    reg.get<Canvas::ECS::Comps::Transform>(hoverTargetEnt);
                 connCtx.endWorldPos = {
                     tf.position.x - (tf.scale.x * 0.5f) + 11.f,
+                    tf.position.y};
+                connCtx.hasHoverTarget = true;
+                connCtx.canConnectTarget = true;
+                ctx.viewportCtx->inputCtx.requestCursor(
+                    Viewport::SceneCursor::pointer, 2);
+                return;
+            }
+            if (reg.valid(hoverTargetEnt) &&
+                reg.all_of<Canvas::ECS::Comps::MonitorNode,
+                           Canvas::ECS::Comps::Transform>(hoverTargetEnt)) {
+                const auto &tf =
+                    reg.get<Canvas::ECS::Comps::Transform>(hoverTargetEnt);
+                connCtx.endWorldPos = {
+                    tf.position.x - (tf.scale.x * 0.5f),
                     tf.position.y};
                 connCtx.hasHoverTarget = true;
                 connCtx.canConnectTarget = true;

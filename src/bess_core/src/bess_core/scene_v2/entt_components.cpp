@@ -64,6 +64,8 @@ namespace Bess::Core::Canvas::ECS::Comps {
         registerComponent<Dragable>("core.Dragable", true);
         registerComponent<PortProbe>("core.PortProbe", true);
         registerComponent<PortProbeHistory>("core.PortProbeHistory", false);
+        registerComponent<MonitorNode>("core.MonitorNode", true);
+        registerComponent<MonitorTraceCache>("core.MonitorTraceCache", false);
         registerComponent<VisualEffect>("core.VisualEffect", false);
         registerComponent<EntityUI>("core.EntityUI", false);
     }

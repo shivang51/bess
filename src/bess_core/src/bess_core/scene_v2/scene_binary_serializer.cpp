@@ -74,6 +74,14 @@ namespace Bess::Core::Canvas::SceneBinarySerializer {
                     }
                 });
 
+            reg.view<ECS::Comps::MonitorNode>().each(
+                [&](entt::entity ent, ECS::Comps::MonitorNode &mon) {
+                    (void)reg.get_or_emplace<ECS::Comps::MonitorTraceCache>(
+                        ent);
+                    pruneMissingUuids(state, mon.probedPortIds);
+                    pruneMissingUuids(state, mon.hiddenPortIds);
+                });
+
             reg.view<ECS::Comps::Children>().each(
                 [&](entt::entity, ECS::Comps::Children &children) {
                     pruneMissingUuids(state, children.children);

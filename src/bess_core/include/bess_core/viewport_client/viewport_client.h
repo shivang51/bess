@@ -127,13 +127,29 @@ namespace Bess::Core {
             TxnChange txnChange = {};
         };
 
-        struct ImageResizeInteraction {
+        struct BoxResizeInteraction {
             bool moved = false;
-            entt::entity imgEnt = entt::null;
-            UUID imgId = UUID::null;
+            entt::entity ent = entt::null;
+            UUID entityId = UUID::null;
             uint32_t handleTag = 0;
             glm::vec2 anchorCorner{0.f};
             glm::vec2 startScale{100.f};
+            glm::vec2 minScale{16.f, 16.f};
+            glm::vec2 maxScale{8192.f, 8192.f};
+            bool lockAspect = false;
+            float aspectRatio = 1.f;
+            TxnContext txnCtx = {};
+            TxnChange txnChange = {};
+        };
+
+        struct MonitorPanInteraction {
+            bool isPending = false;
+            bool isPanning = false;
+            bool moved = false;
+            entt::entity monEnt = entt::null;
+            UUID monId = UUID::null;
+            glm::vec2 startScreenPos{0.f};
+            glm::vec2 lastMouseWorld{0.f};
             TxnContext txnCtx = {};
             TxnChange txnChange = {};
         };
@@ -145,10 +161,12 @@ namespace Bess::Core {
                                                ProbeAttachInteraction,
                                                WireSegmentDragInteraction,
                                                JointSlideInteraction,
-                                               ImageResizeInteraction>;
+                                               BoxResizeInteraction,
+                                               MonitorPanInteraction>;
 
         void finishBoxSelection(const SelectionBoxInteraction &selBox,
                                 const ViewportUpdateContext &ctx);
+        void commitPendingInteractiveTxn(entt::registry &reg);
 
         ActiveInteraction m_interaction = IdleInteraction{};
 

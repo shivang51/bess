@@ -1,4 +1,5 @@
 #include "bess_core/scene_v2/connection_ops.h"
+#include "bess_core/scene_v2/monitor_ops.h"
 #include "bess_core/scene_v2/slot_ops.h"
 #include "common/logger.h"
 
@@ -1259,6 +1260,10 @@ namespace Bess::Core::Canvas::ConnectionsV2 {
                     hist->samples.clear();
                 }
             });
+
+        // Prune deleted ports from surviving MonitorNodes so undo restores them.
+        MonitorOps::pruneDeletedPorts(
+            reg, toDelete, recordTxn ? txnCtx : nullptr);
 
         // Strip registered components dynamically and remove Id last so entity
         // index lookups stay valid throughout replay.

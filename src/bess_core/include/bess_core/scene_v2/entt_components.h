@@ -403,6 +403,42 @@ namespace Bess::Core::Canvas::ECS::Comps {
         std::vector<PortProbeSample> samples;
     };
 
+    struct MonitorNode {
+        OrderedSet<UUID> probedPortIds;
+        OrderedSet<UUID> hiddenPortIds;
+        float timeScale = 1.f;
+        float voltageScale = 1.f;
+        bool followLatest = true;
+        double viewEndTimeSeconds = 0.0;
+        double viewTimeSpanSeconds = 0.0;
+        bool showGrid = true;
+        bool showLegend = true;
+        bool showProbeLinks = true;
+    };
+
+    struct MonitorTraceCursor {
+        UUID simCompId = UUID::null;
+        TimeNs firstSourceTime{0};
+        size_t sourceSampleCount = 0;
+        uint64_t generation = 0;
+        uint64_t revision = 0;
+        int portIdx = -1;
+        bool isInput = false;
+    };
+
+    struct MonitorTraceSeries {
+        std::vector<std::pair<TimeNs, float>> samples;
+        float minVal = 0.f;
+        float maxVal = 0.f;
+        bool hasFinite = false;
+        bool isDigital = true;
+        MonitorTraceCursor cursor;
+    };
+
+    struct MonitorTraceCache {
+        HashMap<UUID, MonitorTraceSeries> traces;
+    };
+
     struct VisualEffect {
         glm::vec2 scaleOffset{0.f, 0.f};
     };
@@ -422,11 +458,18 @@ namespace Bess::Core::Canvas::ECS::PickingTags {
     // Left-edge attach ring on a PortProbe entity.
     constexpr uint32_t kProbeAnchorInfo = 1u;
 
-    // Corner resize handles on a selected ImageNode entity.
-    constexpr uint32_t kImageResizeTL = 1u;
-    constexpr uint32_t kImageResizeTR = 2u;
-    constexpr uint32_t kImageResizeBR = 3u;
-    constexpr uint32_t kImageResizeBL = 4u;
+    // Shared corner resize handle tags for resizable box nodes (Image, Monitor).
+    constexpr uint32_t kBoxResizeTL = 1u;
+    constexpr uint32_t kBoxResizeTR = 2u;
+    constexpr uint32_t kBoxResizeBR = 3u;
+    constexpr uint32_t kBoxResizeBL = 4u;
+
+    // Interactive regions on a MonitorNode entity.
+    constexpr uint32_t kMonitorPlotArea = 10u;
+    constexpr uint32_t kMonitorLiveButton = 11u;
+    constexpr uint32_t kMonitorResetButton = 12u;
+    constexpr uint32_t kMonitorLegendBase = 100u;
+    constexpr uint32_t kMonitorLegendMaxCount = 128u;
 } // namespace Bess::Core::Canvas::ECS::PickingTags
 
 namespace Bess::Core::Canvas::ECS::Comps {
@@ -504,6 +547,20 @@ namespace Bess::Core::Canvas::ECS::Comps {
     REFLECT_BYTES(PortProbe, probedPortId)
 
     REFLECT_BYTES_EMPTY(PortProbeHistory)
+
+    REFLECT_BYTES(MonitorNode,
+                  probedPortIds,
+                  hiddenPortIds,
+                  timeScale,
+                  voltageScale,
+                  followLatest,
+                  viewEndTimeSeconds,
+                  viewTimeSpanSeconds,
+                  showGrid,
+                  showLegend,
+                  showProbeLinks)
+
+    REFLECT_BYTES_EMPTY(MonitorTraceCache)
 
     REFLECT_BYTES_EMPTY(VisualEffect)
 

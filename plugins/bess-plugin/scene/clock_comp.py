@@ -32,12 +32,22 @@ def _format_freq(value: float) -> str:
     return f"{float(value):g}"
 
 
+def _apply_clock_attr(
+    comp_def, scene_id, entity_id, attr: str, value, merge_key: str = ""
+) -> None:
+    before = comp_def.to_json()
+    setattr(comp_def, attr, value)
+    scene_v2.commit_comp_def_change(scene_id, entity_id, before, merge_key)
+
+
 def _build_clock_ui(ctx: scene_v2.NodeUICtx):
     comp_def = ctx.comp_def
     if comp_def is None:
         return None
 
     ui = ctx.ui
+    scene_id = ctx.scene_id
+    entity_id = ctx.entity_id
 
     freq = float(getattr(comp_def, "frequency", 1.0))
     duty_cycle = _clamp_duty(float(getattr(comp_def, "duty_cycle", 0.5)))
@@ -60,13 +70,18 @@ def _build_clock_ui(ctx: scene_v2.NodeUICtx):
         try:
             parsed = float(raw_val)
             if math.isfinite(parsed) and parsed > 0.0:
-                setattr(comp_def, "frequency", parsed)
+                _apply_clock_attr(
+                    comp_def, scene_id, entity_id, "frequency", parsed
+                )
         except ValueError:
             pass
         freq_tb.set_value(_format_freq(getattr(comp_def, "frequency", 1.0)))
 
+    def _revert_freq(_raw_val: str):
+        freq_tb.set_value(_format_freq(getattr(comp_def, "frequency", 1.0)))
+
     freq_tb.set_submit_cb(_commit_freq)
-    freq_tb.set_cancel_cb(_commit_freq)
+    freq_tb.set_cancel_cb(_revert_freq)
 
     row_style = UIElementStyle()
     row_style.draw_bg = False
@@ -80,7 +95,14 @@ def _build_clock_ui(ctx: scene_v2.NodeUICtx):
     # Duty cycle slider
     def _on_duty_changed(val: float):
         if math.isfinite(val):
-            setattr(comp_def, "duty_cycle", _clamp_duty(val))
+            _apply_clock_attr(
+                comp_def,
+                scene_id,
+                entity_id,
+                "duty_cycle",
+                _clamp_duty(val),
+                f"clock.duty.{int(entity_id)}",
+            )
 
     slider_style = UIElementStyle()
     slider_style.padding = Padding.symmetric(0, 1)
@@ -104,7 +126,13 @@ def _build_clock_ui(ctx: scene_v2.NodeUICtx):
 
     def _on_unit_changed(index: int, _opt):
         if 0 <= index < len(FREQ_UNITS):
-            setattr(comp_def, "unit", FrequencyUnit[FREQ_UNITS[index]])
+            _apply_clock_attr(
+                comp_def,
+                scene_id,
+                entity_id,
+                "unit",
+                FrequencyUnit[FREQ_UNITS[index]],
+            )
 
     dd_style = UIElementStyle()
     dd_style.padding = Padding.symmetric(4, 1)
@@ -167,19 +195,35 @@ def _draw_clock_properties(ctx: scene_v2.NodePropertiesCtx):
     freq = float(getattr(comp_def, "frequency", 1.0))
     changed, val = bess_ui.slider_float("Frequency", freq, 1.0, 1000.0)
     if changed and math.isfinite(val) and val > 0.0:
-        setattr(comp_def, "frequency", val)
+        _apply_clock_attr(
+            comp_def,
+            ctx.scene_id,
+            ctx.entity_id,
+            "frequency",
+            val,
+            f"clock.prop_freq.{int(ctx.entity_id)}",
+        )
 
     unit = getattr(comp_def, "unit", FrequencyUnit.HZ)
     changed, val = bess_ui.combo_box("Unit", str(unit.name), FREQ_UNITS)
     if changed and val in FREQ_UNIT_INDEX:
-        setattr(comp_def, "unit", FrequencyUnit[val])
+        _apply_clock_attr(
+            comp_def, ctx.scene_id, ctx.entity_id, "unit", FrequencyUnit[val]
+        )
 
     duty_cycle = _clamp_duty(float(getattr(comp_def, "duty_cycle", 0.5)))
     changed, val = bess_ui.slider_float(
         "Duty Cycle", duty_cycle, _MIN_DUTY_CYCLE, _MAX_DUTY_CYCLE
     )
     if changed and math.isfinite(val):
-        setattr(comp_def, "duty_cycle", _clamp_duty(val))
+        _apply_clock_attr(
+            comp_def,
+            ctx.scene_id,
+            ctx.entity_id,
+            "duty_cycle",
+            _clamp_duty(val),
+            f"clock.prop_duty.{int(ctx.entity_id)}",
+        )
 
     bess_ui.tree_pop()
 

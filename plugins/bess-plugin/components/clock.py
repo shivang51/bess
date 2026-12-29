@@ -50,6 +50,52 @@ class ClockDefinition(DigCompDef):
         return data
 
     @override
+    def load_json(self, data):
+        super().load_json(data)
+
+        is_jval = hasattr(data, "is_object") and data.is_object()
+        is_dict = isinstance(data, dict)
+        if not is_jval and not is_dict:
+            return
+
+        def _has(key: str) -> bool:
+            return bool(data.has_key(key)) if is_jval else (key in data)
+
+        if _has("unit"):
+            try:
+                raw_unit = data["unit"].as_str() if is_jval else str(data["unit"])
+                for candidate in FrequencyUnit:
+                    if raw_unit == candidate.value or raw_unit == candidate.name:
+                        self.unit = candidate
+                        break
+            except (TypeError, ValueError, RuntimeError):
+                pass
+
+        if _has("frequency"):
+            try:
+                parsed_freq = (
+                    float(data["frequency"].as_float())
+                    if is_jval
+                    else float(data["frequency"])
+                )
+                if math.isfinite(parsed_freq) and parsed_freq > 0.0:
+                    self.frequency = parsed_freq
+            except (TypeError, ValueError, RuntimeError):
+                pass
+
+        if _has("duty_cycle"):
+            try:
+                parsed_duty = (
+                    float(data["duty_cycle"].as_float())
+                    if is_jval
+                    else float(data["duty_cycle"])
+                )
+                if math.isfinite(parsed_duty):
+                    self.duty_cycle = min(0.99, max(0.01, parsed_duty))
+            except (TypeError, ValueError, RuntimeError):
+                pass
+
+    @override
     def clone(self) -> CompDef:
         cloned = ClockDefinition()
         cloned.name = self.name

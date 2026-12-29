@@ -710,6 +710,12 @@ namespace Bess::Core::Canvas {
                 (void)reg.get_or_emplace<ECS::Comps::PortProbeHistory>(ent);
             }
 
+            if (auto *mon = reg.try_get<ECS::Comps::MonitorNode>(ent)) {
+                remapAndFilterSet(entityIdMap, mon->probedPortIds);
+                remapAndFilterSet(entityIdMap, mon->hiddenPortIds);
+                (void)reg.get_or_emplace<ECS::Comps::MonitorTraceCache>(ent);
+            }
+
             if (auto *group = reg.try_get<ECS::Comps::GroupNode>(ent)) {
                 remapAndFilterSet(entityIdMap, group->memberIds);
             }

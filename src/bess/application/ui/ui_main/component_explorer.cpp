@@ -12,6 +12,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "pages/main_page/scene_components/image_scene_component.h"
+#include "pages/main_page/scene_components/monitor_scene_comp.h"
 #include "pages/main_page/scene_components/non_sim_scene_component.h"
 #include "pages/main_page/scene_components/sim_scene_component.h"
 #include "pages/main_page/scene_components/slot_probe_scene_component.h"
@@ -325,6 +326,16 @@ namespace Bess::UI {
                     Core::ActionSystem::Actions::AddImagePayload{
                         .pos = glm::vec3(pos.x, pos.y, 0.f),
                         .name = "Image",
+                    });
+                return res.valueOr(UUID::null);
+            }
+            if (tIdx == typeid(Canvas::MonitorSceneComp)) {
+                const auto res = actionSubSystem->executeAction(
+                    "scene.add_monitor",
+                    makeCtx(),
+                    Core::ActionSystem::Actions::AddMonitorPayload{
+                        .pos = glm::vec3(pos.x, pos.y, 0.f),
+                        .name = "Monitor Node",
                     });
                 return res.valueOr(UUID::null);
             }

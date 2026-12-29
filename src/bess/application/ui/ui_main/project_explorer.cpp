@@ -32,6 +32,7 @@ namespace Bess::UI {
         enum class ExplorerKind : uint8_t {
             simComp,
             probe,
+            monitorNode,
             textNode,
             imageNode,
             connection,
@@ -325,6 +326,38 @@ namespace Bess::UI {
                             Icons::FontAwesomeIcons::FA_CROSSHAIRS,
                             baseName,
                             badge),
+                        .searchText = lowerName,
+                        .isSelected = isSelected,
+                        .matchesFilter = matches,
+                        .isGroupable = true,
+                    });
+            } else if (const auto *monNode =
+                           reg.try_get<ECS::Comps::MonitorNode>(ent)) {
+                ++totalComponents;
+                if (isSelected) {
+                    selectedGroupableIds.push_back(id);
+                }
+                const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
+                const std::string baseName =
+                    (lbl && !lbl->text.empty()) ? lbl->text : "Monitor Node";
+                const std::string lowerName =
+                    Common::Helpers::toLowerCase(baseName);
+                bool matches = !anyTypeFilter || m_filterProbes;
+                if (matches && !lowerQuery.empty() &&
+                    !lowerName.contains(lowerQuery)) {
+                    matches = false;
+                }
+                itemRows.emplace(
+                    id,
+                    ExplorerRow{
+                        .id = id,
+                        .ent = ent,
+                        .kind = ExplorerKind::monitorNode,
+                        .displayLabel = std::format(
+                            " {}   {} [{}]",
+                            Icons::FontAwesomeIcons::FA_DISPLAY,
+                            baseName,
+                            monNode->probedPortIds.size()),
                         .searchText = lowerName,
                         .isSelected = isSelected,
                         .matchesFilter = matches,

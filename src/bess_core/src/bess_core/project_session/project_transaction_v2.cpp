@@ -3,9 +3,12 @@
 #include "bess_core/scene_v2/entt_components.h"
 #include "bess_core/scene_v2/module_ops.h"
 #include "dig_module_def.h"
+#include "json/json.h"
 #include "simulation_engine.h"
 
+#include <chrono>
 #include <limits>
+#include <memory>
 #include <tuple>
 
 namespace Bess {
@@ -46,6 +49,11 @@ namespace Bess {
             reg.view<Comps::PortProbe>().each(
                 [&](entt::entity ent, const Comps::PortProbe &) {
                     (void)reg.get_or_emplace<Comps::PortProbeHistory>(ent);
+                });
+
+            reg.view<Comps::MonitorNode>().each(
+                [&](entt::entity ent, const Comps::MonitorNode &) {
+                    (void)reg.get_or_emplace<Comps::MonitorTraceCache>(ent);
                 });
         }
 
@@ -174,6 +182,68 @@ namespace Bess {
                     sim.deleteComponent(op.compId);
                 }
             }
+        }
+
+        bool applySimOpUpdateCompDef(SimEngine::SimulationEngine &sim,
+                                     const SimTxnOp &op,
+                                     bool isUndo) {
+            if (op.type != SimOpType::updateCompDef ||
+                op.compId == UUID::null) {
+                return false;
+            }
+            const std::string &payload =
+                isUndo ? op.beforeDefJson : op.afterDefJson;
+            if (payload.empty()) {
+                return false;
+            }
+            auto def = sim.getComponentDefinition(op.compId);
+            if (!def) {
+                BESS_WARN("ProjectTxV2: Missing CompDef for sim component {}",
+                          static_cast<uint64_t>(op.compId));
+                return false;
+            }
+
+            Json::CharReaderBuilder builder;
+            std::unique_ptr<Json::CharReader> reader(builder.newCharReader());
+            Json::Value parsed;
+            std::string errs;
+            if (!reader->parse(payload.data(),
+                               payload.data() + payload.size(),
+                               &parsed,
+                               &errs)) {
+                BESS_ERROR("ProjectTxV2: Failed to parse CompDef snapshot: {}",
+                           errs);
+                return false;
+            }
+            try {
+                def->loadJson(parsed);
+                return true;
+            } catch (const std::exception &ex) {
+                BESS_ERROR("ProjectTxV2: Failed to apply CompDef snapshot: {}",
+                           ex.what());
+                return false;
+            }
+        }
+
+        bool canCoalesceCompDefEdit(
+            const TxnEntry &top,
+            const TxnEntry &incoming,
+            std::chrono::steady_clock::time_point now) {
+            constexpr int64_t kCoalesceWindowMs = 800;
+            if (incoming.mergeKey.empty() || top.mergeKey != incoming.mergeKey ||
+                top.sceneId != incoming.sceneId) {
+                return false;
+            }
+            const auto elapsed =
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    now - top.committedAt);
+            return elapsed.count() <= kCoalesceWindowMs &&
+                   top.changes.empty() && incoming.changes.empty() &&
+                   top.sceneOps.empty() && incoming.sceneOps.empty() &&
+                   top.simOps.size() == 1 && incoming.simOps.size() == 1 &&
+                   top.simOps[0].type == SimOpType::updateCompDef &&
+                   incoming.simOps[0].type == SimOpType::updateCompDef &&
+                   top.simOps[0].compId == incoming.simOps[0].compId;
         }
     } // namespace
 
@@ -390,6 +460,9 @@ namespace Bess {
         }
 
         if (m_nestedInActive) {
+            if (!m_ctx.mergeKey.empty() && m_txn->m_activeEntry.mergeKey.empty()) {
+                m_txn->m_activeEntry.mergeKey = m_ctx.mergeKey;
+            }
             m_ctx.end();
             if (m_txn->m_scopeDepth > 0) {
                 m_txn->m_scopeDepth--;
@@ -491,10 +564,13 @@ namespace Bess {
         if (!ctx.currentChanges.empty() || !ctx.currentSimOps.empty() ||
             !ctx.currentSceneOps.empty()) {
             clearRedo();
-            pushUndo({std::move(ctx.currentChanges),
-                      std::move(ctx.currentSimOps),
-                      std::move(ctx.currentSceneOps),
-                      ctx.sceneId});
+            TxnEntry entry{};
+            entry.changes = std::move(ctx.currentChanges);
+            entry.simOps = std::move(ctx.currentSimOps);
+            entry.sceneOps = std::move(ctx.currentSceneOps);
+            entry.sceneId = ctx.sceneId;
+            entry.mergeKey = std::move(ctx.mergeKey);
+            pushUndo(std::move(entry));
         }
         ctx.end();
     }
@@ -566,6 +642,12 @@ namespace Bess {
         });
         forEachSimOp([&](const SimTxnOp &op) {
             applySimOpConnect(sim, op, isUndo);
+        });
+        HashSet<UUID> updatedCompDefSimIds;
+        forEachSimOp([&](const SimTxnOp &op) {
+            if (applySimOpUpdateCompDef(sim, op, isUndo)) {
+                updatedCompDefSimIds.insert(op.compId);
+            }
         });
 
         HashMap<UUID, Core::Canvas::ISceneState *> stateCache;
@@ -734,8 +816,18 @@ namespace Bess {
         for (auto &[scnId, sceneState] : stateCache) {
             (void)scnId;
             if (sceneState) {
-                rehydrateRestoredEntities(
-                    *sceneState, sceneState->getRegistry(), sim);
+                auto &reg = sceneState->getRegistry();
+                rehydrateRestoredEntities(*sceneState, reg, sim);
+                if (!updatedCompDefSimIds.empty()) {
+                    namespace Comps = Core::Canvas::ECS::Comps;
+                    reg.view<Comps::SimEngineHandle, Comps::EntityUI>().each(
+                        [&](const Comps::SimEngineHandle &handle,
+                            Comps::EntityUI &ui) {
+                            if (updatedCompDefSimIds.contains(handle.simId)) {
+                                ui.forceSync = true;
+                            }
+                        });
+                }
             }
         }
 
@@ -850,9 +942,23 @@ namespace Bess {
     }
 
     void ProjectTxV2::pushUndo(TxnEntry snapshot, bool assignVersion) {
+        const auto now = std::chrono::steady_clock::now();
         if (assignVersion) {
+            // Coalesce consecutive CompDef slider/drag edits sharing the same
+            // mergeKey into one undo step within a short interactive window.
+            if (!m_undoStack.empty() &&
+                canCoalesceCompDefEdit(m_undoStack.top(), snapshot, now)) {
+                auto &top = m_undoStack.top();
+                top.simOps[0].afterDefJson =
+                    std::move(snapshot.simOps[0].afterDefJson);
+                top.afterVersion = ++m_versionCounter;
+                top.committedAt = now;
+                m_currentVersion = top.afterVersion;
+                return;
+            }
             snapshot.beforeVersion = m_currentVersion;
             snapshot.afterVersion = ++m_versionCounter;
+            snapshot.committedAt = now;
             m_currentVersion = snapshot.afterVersion;
         }
         BESS_TRACE("Pushing undo snapshot for scene: {} with {} changes",

@@ -249,6 +249,13 @@ namespace Bess::Core::Canvas::SlotsV2 {
                 return true;
             }
         }
+        auto monView = reg.view<ECS::Comps::MonitorNode>();
+        for (const auto monEnt : monView) {
+            if (monView.get<ECS::Comps::MonitorNode>(monEnt)
+                    .probedPortIds.contains(portId)) {
+                return true;
+            }
+        }
         return false;
     }
 

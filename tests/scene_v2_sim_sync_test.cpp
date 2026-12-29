@@ -17,6 +17,7 @@
 #include "bess_core/scene_v2/entt_systems.h"
 #include "bess_core/scene_v2/layout_ops.h"
 #include "bess_core/scene_v2/module_ops.h"
+#include "bess_core/scene_v2/monitor_ops.h"
 #include "bess_core/scene_v2/node_ui_registry.h"
 #include "bess_core/scene_v2/scene_binary_serializer.h"
 #include "bess_core/scene_v2/scene_clipboard.h"
@@ -7614,4 +7615,535 @@ TEST_F(SceneV2SimSyncTest, BessPluginRegistersSceneV2SymbolsExtensionsAndClockUI
     const auto fallbackAnd = symReg.findSymbol("AND Gate");
     ASSERT_NE(fallbackAnd, nullptr);
     EXPECT_TRUE(fallbackAnd->ownerPlugin.empty());
+}
+
+TEST_F(SceneV2SimSyncTest, ClockCompDefBinarySaveLoadCopyPasteAndUndoRedo) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+
+    const std::filesystem::path pluginPath = "plugins/bess-plugin/main.py";
+    if (!std::filesystem::exists(pluginPath)) {
+        GTEST_SKIP() << "plugins/bess-plugin/main.py not found in working dir";
+    }
+
+    Bess::Core::Canvas::SceneClipboardV2::instance().clear();
+
+    auto &pm = Bess::Plugins::PluginManager::getInstance();
+    const bool alreadyLoaded = pm.isPluginLoaded("BESS Plugin");
+    if (!alreadyLoaded) {
+        ASSERT_TRUE(pm.loadPlugin(pluginPath.string(), false));
+    }
+
+    auto handle = pm.getPlugin("BESS Plugin");
+    ASSERT_NE(handle, nullptr);
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    std::shared_ptr<Bess::SimEngine::Drivers::CompDef> clockDef =
+        catalog.getComponentDefinition("Clock");
+    if (!clockDef) {
+        for (const auto &def : handle->onCompCatalogLoad()) {
+            if (def) {
+                catalog.registerComponent(def);
+                if (def->getName() == "Clock") {
+                    clockDef = def;
+                }
+            }
+        }
+    }
+    ASSERT_NE(clockDef, nullptr);
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    const UUID sceneId = scene->getSceneId();
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(session, &state, sceneId);
+
+    const UUID clockId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(80.f, 60.f, 0.f),
+                               .compDef = clockDef->clone(),
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(clockId, UUID::null);
+
+    const entt::entity clockEnt = state.findEntity(clockId);
+    ASSERT_TRUE(clockEnt != entt::null);
+    const UUID clockSimId =
+        reg.get<ECS::Comps::SimEngineHandle>(clockEnt).simId;
+    ASSERT_NE(clockSimId, UUID::null);
+
+    auto serializeCompact = [](const Json::Value &val) {
+        Json::StreamWriterBuilder writer;
+        writer["indentation"] = "";
+        return Json::writeString(writer, val);
+    };
+
+    auto liveClockJson = [&](const UUID &simId) {
+        auto def = session->sim().getComponentDefinition(simId);
+        EXPECT_NE(def, nullptr);
+        return def ? def->toJson() : Json::Value{};
+    };
+
+    const Json::Value initialJson = liveClockJson(clockSimId);
+    const double initFreq = initialJson["frequency"].asDouble();
+    const double initDuty = initialJson["duty_cycle"].asDouble();
+    const std::string initUnit = initialJson["unit"].asString();
+
+    Json::Value edit1 = initialJson;
+    edit1["frequency"] = 12.5;
+    edit1["duty_cycle"] = 0.35;
+    edit1["unit"] = "kHz";
+
+    Json::Value edit2 = edit1;
+    edit2["duty_cycle"] = 0.65;
+
+    // Attach a mock EntityUI to confirm sim.update_comp_def and undo/redo
+    // mark forceSync so non-every-frame UIs refresh immediately.
+    auto &clockUi = reg.emplace<ECS::Comps::EntityUI>(clockEnt);
+    clockUi.forceSync = false;
+
+    // Two rapid edits with the same mergeKey coalesce into one undo entry.
+    ASSERT_TRUE(actions
+                    .executeAction(
+                        "sim.update_comp_def",
+                        execCtx,
+                        Actions::UpdateCompDefPayload{
+                            .entityId = clockId,
+                            .beforeDefJson = serializeCompact(initialJson),
+                            .afterDefJson = serializeCompact(edit1),
+                            .applyAfter = true,
+                            .mergeKey = "clock.test.coalesce",
+                        })
+                    .ok);
+    EXPECT_TRUE(reg.get<ECS::Comps::EntityUI>(clockEnt).forceSync);
+    reg.get<ECS::Comps::EntityUI>(clockEnt).forceSync = false;
+
+    ASSERT_TRUE(actions
+                    .executeAction(
+                        "sim.update_comp_def",
+                        execCtx,
+                        Actions::UpdateCompDefPayload{
+                            .entityId = clockId,
+                            .beforeDefJson = serializeCompact(edit1),
+                            .afterDefJson = serializeCompact(edit2),
+                            .applyAfter = true,
+                            .mergeKey = "clock.test.coalesce",
+                        })
+                    .ok);
+
+    {
+        const Json::Value cur = liveClockJson(clockSimId);
+        EXPECT_DOUBLE_EQ(cur["frequency"].asDouble(), 12.5);
+        EXPECT_DOUBLE_EQ(cur["duty_cycle"].asDouble(), 0.65);
+        EXPECT_EQ(cur["unit"].asString(), "kHz");
+    }
+
+    // Single Undo reverts both coalesced edits back to initial defaults.
+    reg.get<ECS::Comps::EntityUI>(clockEnt).forceSync = false;
+    txn->undo();
+    EXPECT_TRUE(reg.get<ECS::Comps::EntityUI>(clockEnt).forceSync);
+    {
+        const Json::Value cur = liveClockJson(clockSimId);
+        EXPECT_DOUBLE_EQ(cur["frequency"].asDouble(), initFreq);
+        EXPECT_DOUBLE_EQ(cur["duty_cycle"].asDouble(), initDuty);
+        EXPECT_EQ(cur["unit"].asString(), initUnit);
+    }
+
+    // Single Redo restores the final coalesced state.
+    reg.get<ECS::Comps::EntityUI>(clockEnt).forceSync = false;
+    txn->redo();
+    EXPECT_TRUE(reg.get<ECS::Comps::EntityUI>(clockEnt).forceSync);
+    reg.remove<ECS::Comps::EntityUI>(clockEnt);
+    {
+        const Json::Value cur = liveClockJson(clockSimId);
+        EXPECT_DOUBLE_EQ(cur["frequency"].asDouble(), 12.5);
+        EXPECT_DOUBLE_EQ(cur["duty_cycle"].asDouble(), 0.65);
+        EXPECT_EQ(cur["unit"].asString(), "kHz");
+    }
+
+    // Copy & paste preserves custom Clock parameters.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(clockEnt);
+    ASSERT_TRUE(actions.executeAction("scene.copy", execCtx).ok);
+    const auto pasteRes = actions.executeAction("scene.paste", execCtx);
+    ASSERT_TRUE(pasteRes.ok);
+    const auto pastedIds = pasteRes.valueOr(std::vector<UUID>{});
+    ASSERT_EQ(pastedIds.size(), 1u);
+    const UUID pastedClockId = pastedIds[0];
+    ASSERT_NE(pastedClockId, clockId);
+    const entt::entity pastedClockEnt = state.findEntity(pastedClockId);
+    ASSERT_TRUE(pastedClockEnt != entt::null);
+    const UUID pastedClockSimId =
+        reg.get<ECS::Comps::SimEngineHandle>(pastedClockEnt).simId;
+    {
+        const Json::Value pastedJson = liveClockJson(pastedClockSimId);
+        EXPECT_DOUBLE_EQ(pastedJson["frequency"].asDouble(), 12.5);
+        EXPECT_DOUBLE_EQ(pastedJson["duty_cycle"].asDouble(), 0.65);
+        EXPECT_EQ(pastedJson["unit"].asString(), "kHz");
+    }
+
+    // Binary project archive save & reload preserves both Clocks' parameters.
+    ArchiveTestTempDir tmp;
+    const auto filePath = tmp.path / "clock_compdef_roundtrip.bproj";
+    ASSERT_TRUE(session->saveAs(filePath));
+    ASSERT_TRUE(session->newProj("ResetBeforeClockLoad"));
+    ASSERT_TRUE(session->load(filePath));
+
+    auto loadedScene = session->scenesV2().getActiveScene();
+    ASSERT_NE(loadedScene, nullptr);
+    auto &loadedState = *loadedScene->getSceneState();
+    auto &loadedReg = loadedState.getRegistry();
+
+    for (const UUID &id : {clockId, pastedClockId}) {
+        const entt::entity loadedEnt = loadedState.findEntity(id);
+        ASSERT_TRUE(loadedEnt != entt::null);
+        const UUID loadedSimId =
+            loadedReg.get<ECS::Comps::SimEngineHandle>(loadedEnt).simId;
+        const Json::Value loadedJson = liveClockJson(loadedSimId);
+        EXPECT_DOUBLE_EQ(loadedJson["frequency"].asDouble(), 12.5);
+        EXPECT_DOUBLE_EQ(loadedJson["duty_cycle"].asDouble(), 0.65);
+        EXPECT_EQ(loadedJson["unit"].asString(), "kHz");
+    }
+
+    if (!alreadyLoaded) {
+        ASSERT_TRUE(pm.unloadPlugin("BESS Plugin"));
+    }
+}
+
+TEST_F(SceneV2SimSyncTest,
+       MonitorNodeLifecycleSyncActionsSerializationClipboardAndUndoRedo) {
+    namespace ActionSys = Bess::Core::ActionSystem;
+    namespace Actions = ActionSys::Actions;
+    namespace MonOps = Bess::Core::Canvas::MonitorOps;
+    namespace SlotsV2 = Bess::Core::Canvas::SlotsV2;
+
+    Bess::Core::Canvas::SceneClipboardV2::instance().clear();
+
+    auto &catalog = Bess::SimEngine::ComponentCatalog::instance();
+    auto digInpDef = catalog.getComponentDefinition("Digital Input");
+    auto scalarInpDef = catalog.getComponentDefinition("Scalar Input");
+    ASSERT_NE(digInpDef, nullptr);
+    ASSERT_NE(scalarInpDef, nullptr);
+
+    auto &state = *scene->getSceneState();
+    auto &reg = state.getRegistry();
+    const UUID sceneId = scene->getSceneId();
+
+    ActionSys::ActionSubSystem actions;
+    actions.onInit();
+    auto execCtx = ActionSys::ActionExecCtx::forScene(session, &state, sceneId);
+
+    const UUID digId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(-220.f, -40.f, 0.f),
+                               .compDef = digInpDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID scalarId =
+        actions
+            .executeAction(Actions::AddCompAction::Name,
+                           execCtx,
+                           Actions::AddCompAction::UserData{
+                               .pos = glm::vec3(-220.f, 80.f, 0.f),
+                               .compDef = scalarInpDef,
+                           })
+            .valueOr(UUID::null);
+    const UUID monId =
+        actions
+            .executeAction("scene.add_monitor",
+                           execCtx,
+                           Actions::AddMonitorPayload{
+                               .pos = glm::vec3(180.f, 20.f, 0.f),
+                               .scale = glm::vec2(400.f, 240.f),
+                               .name = "Scope A",
+                           })
+            .valueOr(UUID::null);
+    ASSERT_NE(digId, UUID::null);
+    ASSERT_NE(scalarId, UUID::null);
+    ASSERT_NE(monId, UUID::null);
+
+    auto firstOutPort = [&](const UUID &nodeId) {
+        const auto ports = SlotsV2::collectOrderedPorts(
+            state, reg, state.findEntity(nodeId), PortDirection::output);
+        EXPECT_FALSE(ports.empty());
+        return reg.get<ECS::Comps::Id>(ports.at(0)).id;
+    };
+    const UUID digPortId = firstOutPort(digId);
+    const UUID scalarPortId = firstOutPort(scalarId);
+    const entt::entity monEnt = state.findEntity(monId);
+    ASSERT_TRUE(monEnt != entt::null);
+    ASSERT_TRUE(reg.all_of<ECS::Comps::MonitorNode>(monEnt));
+    ASSERT_TRUE(reg.all_of<ECS::Comps::MonitorTraceCache>(monEnt));
+
+    // Attach digital and scalar ports via action.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.monitor_add_port",
+                                   execCtx,
+                                   Actions::MonitorPortPayload{
+                                       .monitorId = monId,
+                                       .portId = digPortId,
+                                   })
+                    .ok);
+    ASSERT_TRUE(actions
+                    .executeAction("scene.monitor_add_port",
+                                   execCtx,
+                                   Actions::MonitorPortPayload{
+                                       .monitorId = monId,
+                                       .portId = scalarPortId,
+                                   })
+                    .ok);
+    EXPECT_EQ(reg.get<ECS::Comps::MonitorNode>(monEnt).probedPortIds.size(),
+              2u);
+
+    // Drive inputs before starting the run so run-start stamping captures both
+    // updated port states into driver stamp history.
+    ASSERT_TRUE(actions
+                    .executeAction("sim.toggle_input",
+                                   execCtx,
+                                   Actions::ToggleInputPayload{
+                                       .entityId = digId,
+                                       .portIdx = 0,
+                                   })
+                    .ok);
+    ASSERT_TRUE(actions
+                    .executeAction("sim.set_input_state",
+                                   execCtx,
+                                   Actions::SetInputStatePayload{
+                                       .entityId = scalarId,
+                                       .portIdx = 0,
+                                       .state = PortState::scalar(3.75),
+                                   })
+                    .ok);
+    session->sim().setSimulationState(SimulationState::running);
+
+    ECS::Systems::SimSyncSystem syncSys;
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (std::chrono::steady_clock::now() < deadline) {
+        syncSys.invalidate();
+        syncSys.sync(reg, session->sim(), &state);
+        MonOps::syncMonitors(state, session->sim());
+        const auto &cache = reg.get<ECS::Comps::MonitorTraceCache>(monEnt);
+        if (cache.traces.contains(digPortId) &&
+            cache.traces.contains(scalarPortId) &&
+            !cache.traces.at(digPortId).samples.empty() &&
+            !cache.traces.at(scalarPortId).samples.empty() &&
+            std::abs(cache.traces.at(digPortId).samples.back().second - 1.f) <
+                1e-4f &&
+            std::abs(cache.traces.at(scalarPortId).samples.back().second -
+                     3.75f) < 1e-4f) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    session->sim().setSimulationState(SimulationState::stopped);
+
+    {
+        const auto &cache = reg.get<ECS::Comps::MonitorTraceCache>(monEnt);
+        ASSERT_TRUE(cache.traces.contains(digPortId));
+        ASSERT_TRUE(cache.traces.contains(scalarPortId));
+        EXPECT_TRUE(cache.traces.at(digPortId).isDigital);
+        EXPECT_FALSE(cache.traces.at(scalarPortId).isDigital);
+        ASSERT_FALSE(cache.traces.at(digPortId).samples.empty());
+        ASSERT_FALSE(cache.traces.at(scalarPortId).samples.empty());
+        EXPECT_NEAR(
+            cache.traces.at(digPortId).samples.back().second, 1.f, 1e-4f);
+        EXPECT_NEAR(
+            cache.traces.at(scalarPortId).samples.back().second, 3.75f, 1e-4f);
+
+        // Single-timestamp layout must never produce a negative timeStartSec,
+        // and zooming at kMaxTimeScale must not keep mutating viewTimeSpanSeconds.
+        const auto &tf = reg.get<ECS::Comps::Transform>(monEnt);
+        const auto &mon = reg.get<ECS::Comps::MonitorNode>(monEnt);
+        const auto layout = MonOps::computePlotLayout(tf, mon, &cache);
+        EXPECT_TRUE(layout.hasData);
+        EXPECT_GE(layout.timeStartSec, 0.0);
+        EXPECT_GT(layout.timeEndSec, layout.timeStartSec);
+
+        ECS::Comps::MonitorNode clampedMon = mon;
+        clampedMon.followLatest = false;
+        clampedMon.timeScale = MonOps::kMaxTimeScale;
+        clampedMon.viewTimeSpanSeconds = 0.25;
+        EXPECT_FALSE(MonOps::zoomTimeAtPlot(clampedMon, tf, &cache, 3.f));
+        EXPECT_DOUBLE_EQ(clampedMon.viewTimeSpanSeconds, 0.25);
+    }
+
+    // Switching LIVE->HOLD without explicit window bounds freezes the view.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.monitor_update",
+                                   execCtx,
+                                   Actions::UpdateMonitorPayload{
+                                       .monitorId = monId,
+                                       .followLatest = false,
+                                   })
+                    .ok);
+    EXPECT_FALSE(reg.get<ECS::Comps::MonitorNode>(monEnt).followLatest);
+    EXPECT_GT(reg.get<ECS::Comps::MonitorNode>(monEnt).viewTimeSpanSeconds, 0.0);
+    txn->undo();
+    EXPECT_TRUE(reg.get<ECS::Comps::MonitorNode>(monEnt).followLatest);
+
+    // Update settings + hidden toggle, then test Undo/Redo and resetView.
+    ASSERT_TRUE(actions
+                    .executeAction("scene.monitor_update",
+                                   execCtx,
+                                   Actions::UpdateMonitorPayload{
+                                       .monitorId = monId,
+                                       .timeScale = 2.5f,
+                                       .voltageScale = 1.5f,
+                                       .followLatest = false,
+                                       .viewEndTimeSeconds = 1.0,
+                                       .viewTimeSpanSeconds = 0.5,
+                                       .showGrid = false,
+                                       .showLegend = false,
+                                       .showProbeLinks = false,
+                                       .toggleHiddenPortId = digPortId,
+                                   })
+                    .ok);
+    {
+        const auto &mon = reg.get<ECS::Comps::MonitorNode>(monEnt);
+        EXPECT_FLOAT_EQ(mon.timeScale, 2.5f);
+        EXPECT_FLOAT_EQ(mon.voltageScale, 1.5f);
+        EXPECT_FALSE(mon.followLatest);
+        EXPECT_DOUBLE_EQ(mon.viewEndTimeSeconds, 1.0);
+        EXPECT_DOUBLE_EQ(mon.viewTimeSpanSeconds, 0.5);
+        EXPECT_FALSE(mon.showGrid);
+        EXPECT_FALSE(mon.showLegend);
+        EXPECT_FALSE(mon.showProbeLinks);
+        EXPECT_TRUE(mon.hiddenPortIds.contains(digPortId));
+    }
+
+    txn->undo();
+    {
+        const auto &mon = reg.get<ECS::Comps::MonitorNode>(monEnt);
+        EXPECT_FLOAT_EQ(mon.timeScale, 1.f);
+        EXPECT_FLOAT_EQ(mon.voltageScale, 1.f);
+        EXPECT_TRUE(mon.followLatest);
+        EXPECT_TRUE(mon.showGrid);
+        EXPECT_FALSE(mon.hiddenPortIds.contains(digPortId));
+    }
+
+    txn->redo();
+    {
+        const auto &mon = reg.get<ECS::Comps::MonitorNode>(monEnt);
+        EXPECT_FLOAT_EQ(mon.timeScale, 2.5f);
+        EXPECT_FALSE(mon.followLatest);
+        EXPECT_TRUE(mon.hiddenPortIds.contains(digPortId));
+    }
+
+    ASSERT_TRUE(actions
+                    .executeAction("scene.monitor_update",
+                                   execCtx,
+                                   Actions::UpdateMonitorPayload{
+                                       .monitorId = monId,
+                                       .resetView = true,
+                                   })
+                    .ok);
+    {
+        const auto &mon = reg.get<ECS::Comps::MonitorNode>(monEnt);
+        EXPECT_FLOAT_EQ(mon.timeScale, 1.f);
+        EXPECT_FLOAT_EQ(mon.voltageScale, 1.f);
+        EXPECT_TRUE(mon.followLatest);
+    }
+
+    // Deleting a probed component prunes its port from MonitorNode; Undo restores it.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(digId));
+    ASSERT_TRUE(actions.executeAction("scene.del_sel", execCtx).ok);
+    {
+        const auto &mon = reg.get<ECS::Comps::MonitorNode>(monEnt);
+        EXPECT_FALSE(mon.probedPortIds.contains(digPortId));
+        EXPECT_FALSE(mon.hiddenPortIds.contains(digPortId));
+        EXPECT_TRUE(mon.probedPortIds.contains(scalarPortId));
+    }
+
+    txn->undo();
+    {
+        const auto &mon = reg.get<ECS::Comps::MonitorNode>(monEnt);
+        EXPECT_TRUE(mon.probedPortIds.contains(digPortId));
+        EXPECT_TRUE(mon.hiddenPortIds.contains(digPortId));
+        EXPECT_TRUE(mon.probedPortIds.contains(scalarPortId));
+    }
+
+    // SceneBinarySerializer round-trip preserves MonitorNode and rehydrates cache.
+    {
+        Bess::Core::Utils::Buffer buf;
+        Bess::Core::Canvas::SceneBinarySerializer::encodeScene(*scene, buf);
+        buf.resetReadHead();
+
+        Bess::Core::Canvas::ComponentsScene decodedScene;
+        decodedScene.init();
+        const auto st = Bess::Core::Canvas::SceneBinarySerializer::decodeScene(
+            buf, decodedScene, &session->sim());
+        ASSERT_TRUE(st.ok());
+
+        auto &decState = *decodedScene.getSceneState();
+        auto &decReg = decState.getRegistry();
+        const entt::entity decMonEnt = decState.findEntity(monId);
+        ASSERT_TRUE(decMonEnt != entt::null);
+        ASSERT_TRUE(decReg.all_of<ECS::Comps::MonitorNode>(decMonEnt));
+        ASSERT_TRUE(decReg.all_of<ECS::Comps::MonitorTraceCache>(decMonEnt));
+        const auto &decMon = decReg.get<ECS::Comps::MonitorNode>(decMonEnt);
+        EXPECT_EQ(decMon.probedPortIds.size(), 2u);
+        EXPECT_TRUE(decMon.probedPortIds.contains(digPortId));
+        EXPECT_TRUE(decMon.probedPortIds.contains(scalarPortId));
+        EXPECT_TRUE(decMon.hiddenPortIds.contains(digPortId));
+        EXPECT_FALSE(decMon.showGrid);
+        EXPECT_FALSE(decMon.showLegend);
+        EXPECT_FALSE(decMon.showProbeLinks);
+    }
+
+    // Clipboard standalone copy drops uncopied port references.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(monEnt);
+    ASSERT_TRUE(actions.executeAction("scene.copy", execCtx).ok);
+    {
+        const auto pasteRes = actions.executeAction("scene.paste", execCtx);
+        ASSERT_TRUE(pasteRes.ok);
+        const auto ids = pasteRes.valueOr(std::vector<UUID>{});
+        ASSERT_EQ(ids.size(), 1u);
+        const entt::entity pastedMonEnt = state.findEntity(ids[0]);
+        ASSERT_TRUE(pastedMonEnt != entt::null);
+        ASSERT_TRUE(reg.all_of<ECS::Comps::MonitorTraceCache>(pastedMonEnt));
+        EXPECT_TRUE(
+            reg.get<ECS::Comps::MonitorNode>(pastedMonEnt).probedPortIds.empty());
+    }
+
+    // Clipboard coupled copy (MonitorNode + Scalar Input) remaps probedPortIds.
+    reg.clear<ECS::Comps::Selected>();
+    reg.emplace<ECS::Comps::Selected>(monEnt);
+    reg.emplace<ECS::Comps::Selected>(state.findEntity(scalarId));
+    ASSERT_TRUE(actions.executeAction("scene.copy", execCtx).ok);
+    {
+        const auto pasteRes = actions.executeAction("scene.paste", execCtx);
+        ASSERT_TRUE(pasteRes.ok);
+        const auto ids = pasteRes.valueOr(std::vector<UUID>{});
+        ASSERT_EQ(ids.size(), 2u);
+
+        entt::entity pastedMonEnt = entt::null;
+        UUID pastedScalarId = UUID::null;
+        for (const UUID &id : ids) {
+            const entt::entity ent = state.findEntity(id);
+            ASSERT_TRUE(ent != entt::null);
+            if (reg.all_of<ECS::Comps::MonitorNode>(ent)) {
+                pastedMonEnt = ent;
+            } else if (reg.all_of<ECS::Comps::SimEngineHandle>(ent)) {
+                pastedScalarId = id;
+            }
+        }
+        ASSERT_TRUE(pastedMonEnt != entt::null);
+        ASSERT_NE(pastedScalarId, UUID::null);
+        const UUID pastedScalarOutPort = firstOutPort(pastedScalarId);
+        const auto &pastedMon = reg.get<ECS::Comps::MonitorNode>(pastedMonEnt);
+        ASSERT_EQ(pastedMon.probedPortIds.size(), 1u);
+        EXPECT_TRUE(pastedMon.probedPortIds.contains(pastedScalarOutPort));
+        EXPECT_FALSE(pastedMon.probedPortIds.contains(scalarPortId));
+    }
 }

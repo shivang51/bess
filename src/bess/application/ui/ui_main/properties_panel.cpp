@@ -3,6 +3,7 @@
 #include "bess_core/project_session/project_session.h"
 #include "bess_core/scene_v2/component_extension_registry.h"
 #include "bess_core/scene_v2/entt_components.h"
+#include "bess_core/scene_v2/monitor_ops.h"
 #include "bess_core/scene_v2/scene_driver.h"
 #include "bess_core/scene_v2/slot_ops.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
@@ -62,6 +63,31 @@ namespace Bess::UI {
             }
             return portName;
         }
+        template <typename TVal, typename TCommitFn>
+        void handleDragEdit(bool changed,
+                            bool &dragging,
+                            TVal &dragStart,
+                            TVal &field,
+                            const TVal &nextVal,
+                            TCommitFn &&onCommit) {
+            const TVal beforeVal = field;
+            if (ImGui::IsItemActivated()) {
+                dragging = true;
+                dragStart = beforeVal;
+            }
+            if (changed) {
+                field = nextVal;
+            }
+            if (ImGui::IsItemDeactivatedAfterEdit() && dragging) {
+                const TVal committedVal = field;
+                field = dragStart;
+                dragging = false;
+                onCommit(committedVal);
+            } else if (!ImGui::IsItemActive() && dragging) {
+                field = dragStart;
+                dragging = false;
+            }
+        }
     } // namespace
 
     PropertiesPanel::PropertiesPanel() : Panel(std::string(windowName.data())) {
@@ -75,7 +101,8 @@ namespace Bess::UI {
             (m_draggingPos || m_editingConnColor || m_draggingTextFontSize ||
              m_editingTextColor || m_editingGroupColor ||
              m_editingGroupBorderColor || m_draggingGroupPadding ||
-             m_draggingImageScale)) {
+             m_draggingImageScale || m_draggingMonitorTimeScale ||
+             m_draggingMonitorVoltageScale || m_draggingMonitorScale)) {
             auto &reg = sceneState->getRegistry();
             const entt::entity prevEnt =
                 sceneState->findEntity(m_editingEntityId);
@@ -115,6 +142,19 @@ namespace Bess::UI {
                         tf->scale = m_dragStartImageScale;
                     }
                 }
+                if (auto *mon = reg.try_get<ECS::Comps::MonitorNode>(prevEnt)) {
+                    if (m_draggingMonitorTimeScale) {
+                        mon->timeScale = m_dragStartMonitorTimeScale;
+                    }
+                    if (m_draggingMonitorVoltageScale) {
+                        mon->voltageScale = m_dragStartMonitorVoltageScale;
+                    }
+                }
+                if (m_draggingMonitorScale) {
+                    if (auto *tf = reg.try_get<ECS::Comps::Transform>(prevEnt)) {
+                        tf->scale = m_dragStartMonitorScale;
+                    }
+                }
             }
         }
 
@@ -139,6 +179,9 @@ namespace Bess::UI {
         m_editingGroupBorderColor = false;
         m_draggingGroupPadding = false;
         m_draggingImageScale = false;
+        m_draggingMonitorTimeScale = false;
+        m_draggingMonitorVoltageScale = false;
+        m_draggingMonitorScale = false;
     }
 
     void PropertiesPanel::onDraw() {
@@ -1191,6 +1234,227 @@ namespace Bess::UI {
                 } else if (!ImGui::IsItemActive() && m_draggingImageScale) {
                     tf->scale = m_dragStartImageScale;
                     m_draggingImageScale = false;
+                }
+            }
+        }
+
+        // In-canvas MonitorNode oscilloscope inspector.
+        if (auto *mon = reg.try_get<ECS::Comps::MonitorNode>(ent)) {
+            namespace MonOps = Core::Canvas::MonitorOps;
+            ImGui::Separator();
+            ImGui::TextDisabled("Monitor Scope");
+
+            auto execMonitorUpdate =
+                [&](const Actions::UpdateMonitorPayload &payload) {
+                    if (!actionSys) {
+                        return;
+                    }
+                    actionSys->executeAction(
+                        "scene.monitor_update",
+                        Core::ActionSystem::ActionExecCtx::forScene(
+                            session, sceneState.get(), sceneId),
+                        payload);
+                };
+
+            {
+                float tScale = mon->timeScale;
+                const bool changed = ImGui::DragFloat("Time Zoom",
+                                                      &tScale,
+                                                      0.05f,
+                                                      MonOps::kMinTimeScale,
+                                                      MonOps::kMaxTimeScale,
+                                                      "%.2fx");
+                handleDragEdit(
+                    changed,
+                    m_draggingMonitorTimeScale,
+                    m_dragStartMonitorTimeScale,
+                    mon->timeScale,
+                    MonOps::sanitizeTimeScale(tScale),
+                    [&](float nextScale) {
+                        execMonitorUpdate(Actions::UpdateMonitorPayload{
+                            .monitorId = primaryId,
+                            .timeScale = nextScale,
+                        });
+                    });
+            }
+
+            {
+                float vScale = mon->voltageScale;
+                const bool changed = ImGui::DragFloat("Value Zoom",
+                                                      &vScale,
+                                                      0.05f,
+                                                      MonOps::kMinVoltageScale,
+                                                      MonOps::kMaxVoltageScale,
+                                                      "%.2fx");
+                handleDragEdit(
+                    changed,
+                    m_draggingMonitorVoltageScale,
+                    m_dragStartMonitorVoltageScale,
+                    mon->voltageScale,
+                    MonOps::sanitizeVoltageScale(vScale),
+                    [&](float nextScale) {
+                        execMonitorUpdate(Actions::UpdateMonitorPayload{
+                            .monitorId = primaryId,
+                            .voltageScale = nextScale,
+                        });
+                    });
+            }
+
+            if (auto *tf = reg.try_get<ECS::Comps::Transform>(ent)) {
+                float sizeArr[2] = {tf->scale.x, tf->scale.y};
+                const bool changed = ImGui::DragFloat2("Size",
+                                                       sizeArr,
+                                                       1.f,
+                                                       MonOps::kMinMonitorHeight,
+                                                       4096.f,
+                                                       "%.0f");
+                const glm::vec2 clamped{
+                    std::clamp(sizeArr[0], MonOps::kMinMonitorWidth, 4096.f),
+                    std::clamp(sizeArr[1], MonOps::kMinMonitorHeight, 4096.f),
+                };
+                handleDragEdit(
+                    changed,
+                    m_draggingMonitorScale,
+                    m_dragStartMonitorScale,
+                    tf->scale,
+                    clamped,
+                    [&](const glm::vec2 &nextScale) {
+                        if (!actionSys) {
+                            return;
+                        }
+                        actionSys->executeAction(
+                            "scene.set_transform",
+                            Core::ActionSystem::ActionExecCtx::forScene(
+                                session, sceneState.get(), sceneId),
+                            Actions::SetTransformPayload{
+                                .entityId = primaryId,
+                                .position = tf->position,
+                                .scale = nextScale,
+                            });
+                    });
+            }
+
+            bool followLatest = mon->followLatest;
+            if (Widgets::CheckboxWithLabel("Live Follow", &followLatest)) {
+                execMonitorUpdate(Actions::UpdateMonitorPayload{
+                    .monitorId = primaryId,
+                    .followLatest = followLatest,
+                });
+            }
+
+            bool showGrid = mon->showGrid;
+            if (Widgets::CheckboxWithLabel("Show Grid", &showGrid)) {
+                execMonitorUpdate(Actions::UpdateMonitorPayload{
+                    .monitorId = primaryId,
+                    .showGrid = showGrid,
+                });
+            }
+
+            bool showLegend = mon->showLegend;
+            if (Widgets::CheckboxWithLabel("Show Legend", &showLegend)) {
+                execMonitorUpdate(Actions::UpdateMonitorPayload{
+                    .monitorId = primaryId,
+                    .showLegend = showLegend,
+                });
+            }
+
+            bool showLinks = mon->showProbeLinks;
+            if (Widgets::CheckboxWithLabel("Show Probe Links", &showLinks)) {
+                execMonitorUpdate(Actions::UpdateMonitorPayload{
+                    .monitorId = primaryId,
+                    .showProbeLinks = showLinks,
+                });
+            }
+
+            if (actionSys && ImGui::Button("Reset View")) {
+                execMonitorUpdate(Actions::UpdateMonitorPayload{
+                    .monitorId = primaryId,
+                    .resetView = true,
+                });
+            }
+            if (actionSys && !mon->probedPortIds.empty()) {
+                ImGui::SameLine();
+                if (ImGui::Button("Clear Traces")) {
+                    execMonitorUpdate(Actions::UpdateMonitorPayload{
+                        .monitorId = primaryId,
+                        .clearPorts = true,
+                    });
+                }
+            }
+
+            ImGui::Separator();
+            ImGui::TextDisabled("Probed Signals (%zu)",
+                                mon->probedPortIds.size());
+            if (mon->probedPortIds.empty()) {
+                ImGui::TextDisabled("Drag a wire from any port onto this node");
+            } else {
+                const auto *cache =
+                    reg.try_get<ECS::Comps::MonitorTraceCache>(ent);
+                UUID pendingToggleHide = UUID::null;
+                UUID pendingRemove = UUID::null;
+                size_t idx = 0;
+
+                for (const UUID &portId : mon->probedPortIds) {
+                    const auto c = MonOps::traceColorForIndex(idx);
+                    const bool isHidden = mon->hiddenPortIds.contains(portId);
+                    const std::string pName =
+                        MonOps::portDisplayName(*sceneState, reg, portId);
+
+                    std::string valTxt = isHidden ? "hidden" : "--";
+                    if (!isHidden && cache) {
+                        if (const auto it = cache->traces.find(portId);
+                            it != cache->traces.end() &&
+                            !it->second.samples.empty()) {
+                            valTxt = MonOps::formatTraceValue(
+                                it->second.samples.back().second,
+                                it->second.isDigital);
+                        }
+                    }
+
+                    ImGui::PushID(static_cast<int>(idx));
+                    ImGui::ColorButton(
+                        "##swatch",
+                        ImVec4(c.r, c.g, c.b, isHidden ? 0.35f : 1.f),
+                        ImGuiColorEditFlags_NoTooltip |
+                            ImGuiColorEditFlags_NoPicker |
+                            ImGuiColorEditFlags_NoDragDrop,
+                        ImVec2(12.f, 12.f));
+                    ImGui::SameLine();
+                    if (isHidden) {
+                        ImGui::TextDisabled("%s (%s)",
+                                            pName.c_str(),
+                                            valTxt.c_str());
+                    } else {
+                        ImGui::Text("%s (%s)", pName.c_str(), valTxt.c_str());
+                    }
+                    if (actionSys) {
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton(isHidden ? "Show" : "Hide")) {
+                            pendingToggleHide = portId;
+                        }
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("X")) {
+                            pendingRemove = portId;
+                        }
+                    }
+                    ImGui::PopID();
+                    ++idx;
+                }
+
+                if (pendingToggleHide != UUID::null) {
+                    execMonitorUpdate(Actions::UpdateMonitorPayload{
+                        .monitorId = primaryId,
+                        .toggleHiddenPortId = pendingToggleHide,
+                    });
+                } else if (actionSys && pendingRemove != UUID::null) {
+                    actionSys->executeAction(
+                        "scene.monitor_remove_port",
+                        Core::ActionSystem::ActionExecCtx::forScene(
+                            session, sceneState.get(), sceneId),
+                        Actions::MonitorPortPayload{
+                            .monitorId = primaryId,
+                            .portId = pendingRemove,
+                        });
                 }
             }
         }

@@ -51,6 +51,10 @@ class PyMathCompDef : public Bess::SimEngine::Drivers::Math::MathCompDef,
     Json::Value toJson() const override {
         PYBIND11_OVERRIDE_NAME(Json::Value, MathCompDef, "to_json", toJson);
     }
+
+    void loadJson(const Json::Value &json) override {
+        PYBIND11_OVERRIDE_NAME(void, MathCompDef, "load_json", loadJson, json);
+    }
 };
 
 void bind_math_sim_driver(py::module_ &m) {
@@ -160,6 +164,7 @@ void bind_math_sim_driver(py::module_ &m) {
                          return scalar_function(values, def).cast<double>();
                      });
              })
+        .def("load_json", &MathCompDef::loadJson, py::arg("json"))
         .def("compute_scalar_fn_if_needed",
              &MathCompDef::computeScalarFnIfNeeded)
         .def("clone", &MathCompDef::clone)

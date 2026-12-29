@@ -50,5 +50,11 @@ namespace Bess::UI {
         float m_dragStartGroupPadding = 24.f;
         bool m_draggingImageScale = false;
         glm::vec2 m_dragStartImageScale{200.f, 150.f};
+        bool m_draggingMonitorTimeScale = false;
+        float m_dragStartMonitorTimeScale = 1.f;
+        bool m_draggingMonitorVoltageScale = false;
+        float m_dragStartMonitorVoltageScale = 1.f;
+        bool m_draggingMonitorScale = false;
+        glm::vec2 m_dragStartMonitorScale{380.f, 230.f};
     };
 } // namespace Bess::UI

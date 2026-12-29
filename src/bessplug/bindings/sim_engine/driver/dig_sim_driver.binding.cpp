@@ -49,6 +49,10 @@ class PyDigCompDef : public Bess::SimEngine::Drivers::Digital::DigCompDef,
     Json::Value toJson() const override {
         PYBIND11_OVERRIDE_NAME(Json::Value, DigCompDef, "to_json", toJson);
     }
+
+    void loadJson(const Json::Value &json) override {
+        PYBIND11_OVERRIDE_NAME(void, DigCompDef, "load_json", loadJson, json);
+    }
 };
 
 typedef std::shared_ptr<Bess::SimEngine::Drivers::Digital::DigCompSimData>
@@ -235,6 +239,7 @@ void bind_dig_sim_driver(py::module_ &m) {
         .def("compute_expressions_if_needed",
              &Digital::DigCompDef::computeExpressionsIfNeeded)
         .def("clone", &Digital::DigCompDef::clone)
+        .def("load_json", &Digital::DigCompDef::loadJson, py::arg("json"))
         .def("get_type_name", &Digital::DigCompDef::getTypeName);
 
     py::class_<Digital::DigSimComp,

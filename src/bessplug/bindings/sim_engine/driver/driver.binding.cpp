@@ -152,6 +152,10 @@ class PyCompDef : public Bess::SimEngine::Drivers::CompDef,
     Json::Value toJson() const override {
         PYBIND11_OVERRIDE_NAME(Json::Value, CompDef, "to_json", toJson);
     }
+
+    void loadJson(const Json::Value &json) override {
+        PYBIND11_OVERRIDE_NAME(void, CompDef, "load_json", loadJson, json);
+    }
 };
 
 void bind_event_based_sim_driver(py::module_ &m);
@@ -191,6 +195,7 @@ void bind_sim_engine_driver(py::module_ &m) {
         .def("type", &CompDef::getTypeName)
         .def("clone", &CompDef::clone)
         .def("to_json", &CompDef::toJson)
+        .def("load_json", &CompDef::loadJson, py::arg("json"))
         .def("get_type_name", &CompDef::getTypeName)
         .def_property(
             "group_name",

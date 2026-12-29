@@ -151,4 +151,39 @@ namespace Bess::Core::ActionSystem::Actions {
     struct BESS_API AutoLayoutPayload {
         Canvas::LayoutV2::HierarchicalLayoutOptions options{};
     };
+
+    struct BESS_API UpdateCompDefPayload {
+        UUID entityId = UUID::null;
+        std::string beforeDefJson;
+        std::string afterDefJson;
+        bool applyAfter = false;
+        std::string mergeKey;
+    };
+
+    struct BESS_API AddMonitorPayload {
+        glm::vec3 pos{0.f};
+        glm::vec2 scale{380.f, 230.f};
+        std::string name = "Monitor Node";
+        std::vector<UUID> probedPortIds;
+    };
+
+    struct BESS_API MonitorPortPayload {
+        UUID monitorId = UUID::null;
+        UUID portId = UUID::null;
+    };
+
+    struct BESS_API UpdateMonitorPayload {
+        UUID monitorId = UUID::null;
+        std::optional<float> timeScale;
+        std::optional<float> voltageScale;
+        std::optional<bool> followLatest;
+        std::optional<double> viewEndTimeSeconds;
+        std::optional<double> viewTimeSpanSeconds;
+        std::optional<bool> showGrid;
+        std::optional<bool> showLegend;
+        std::optional<bool> showProbeLinks;
+        std::optional<UUID> toggleHiddenPortId;
+        bool clearPorts = false;
+        bool resetView = false;
+    };
 } // namespace Bess::Core::ActionSystem::Actions
