@@ -2,9 +2,9 @@
 
 #include "common/bess_api.h"
 
+#include "bess_core/renderer/msdf_font.h"
 #include "bess_core/renderer/renderer_2d.h"
 #include "bess_core/renderer/renderer_types.h"
-#include "bess_core/renderer/msdf_font.h"
 #include "bess_wgpu/text/msdf_text_pipeline.h"
 #include "bess_wgpu/wgpu_shader.h"
 #include "common/types.h"
@@ -52,7 +52,8 @@ namespace Bess::Wgpu::Text {
             if (!camera) {
                 return pixel;
             }
-            const float clipX = ((pixel.x / std::max(viewportW, 1.f)) * 2.f) - 1.f;
+            const float clipX =
+                ((pixel.x / std::max(viewportW, 1.f)) * 2.f) - 1.f;
             const float clipY =
                 -(((pixel.y / std::max(viewportH, 1.f)) * 2.f) - 1.f);
             const float dx = clipX - m30;

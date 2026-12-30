@@ -108,24 +108,23 @@ void bind_math_sim_driver(py::module_ &m) {
         compDef->setOutputPortDescriptor(outputs);
         compDef->setPropDelay(prop_delay);
         Bess::PyBindings::SafePyCallable safeFn(scalar_function);
-        compDef->setScalarFn(
-            [safeFn](Bess::TimeMs time,
-                     const std::vector<double> &values,
-                     const FnDef &def) -> double {
-                (void)def;
-                if (!safeFn || !Bess::PyBindings::isPythonRuntimeAlive()) {
-                    return 0.0;
-                }
-                py::gil_scoped_acquire gil;
-                try {
-                    return (*safeFn.fn)(time, values).cast<double>();
-                } catch (const py::error_already_set &e) {
-                    BESS_ERROR("Python math scalar_fn failed: {}", e.what());
-                } catch (const std::exception &e) {
-                    BESS_ERROR("Python math scalar_fn failed: {}", e.what());
-                }
+        compDef->setScalarFn([safeFn](Bess::TimeMs time,
+                                      const std::vector<double> &values,
+                                      const FnDef &def) -> double {
+            (void)def;
+            if (!safeFn || !Bess::PyBindings::isPythonRuntimeAlive()) {
                 return 0.0;
-            });
+            }
+            py::gil_scoped_acquire gil;
+            try {
+                return (*safeFn.fn)(time, values).cast<double>();
+            } catch (const py::error_already_set &e) {
+                BESS_ERROR("Python math scalar_fn failed: {}", e.what());
+            } catch (const std::exception &e) {
+                BESS_ERROR("Python math scalar_fn failed: {}", e.what());
+            }
+            return 0.0;
+        });
         return compDef;
     };
 
@@ -173,27 +172,25 @@ void bind_math_sim_driver(py::module_ &m) {
         .def("set_scalar_fn",
              [](MathCompDef &self, const py::function &scalar_function) {
                  Bess::PyBindings::SafePyCallable safeFn(scalar_function);
-                 self.setScalarFn(
-                     [safeFn](Bess::TimeMs time,
-                              const std::vector<double> &values,
-                              const FnDef &def) -> double {
-                         (void)time;
-                         if (!safeFn ||
-                             !Bess::PyBindings::isPythonRuntimeAlive()) {
-                             return 0.0;
-                         }
-                         py::gil_scoped_acquire gil;
-                         try {
-                             return (*safeFn.fn)(values, def).cast<double>();
-                         } catch (const py::error_already_set &e) {
-                             BESS_ERROR("Python math scalar_fn failed: {}",
-                                        e.what());
-                         } catch (const std::exception &e) {
-                             BESS_ERROR("Python math scalar_fn failed: {}",
-                                        e.what());
-                         }
+                 self.setScalarFn([safeFn](Bess::TimeMs time,
+                                           const std::vector<double> &values,
+                                           const FnDef &def) -> double {
+                     (void)time;
+                     if (!safeFn || !Bess::PyBindings::isPythonRuntimeAlive()) {
                          return 0.0;
-                     });
+                     }
+                     py::gil_scoped_acquire gil;
+                     try {
+                         return (*safeFn.fn)(values, def).cast<double>();
+                     } catch (const py::error_already_set &e) {
+                         BESS_ERROR("Python math scalar_fn failed: {}",
+                                    e.what());
+                     } catch (const std::exception &e) {
+                         BESS_ERROR("Python math scalar_fn failed: {}",
+                                    e.what());
+                     }
+                     return 0.0;
+                 });
              })
         .def("load_json", &MathCompDef::loadJson, py::arg("json"))
         .def("compute_scalar_fn_if_needed",

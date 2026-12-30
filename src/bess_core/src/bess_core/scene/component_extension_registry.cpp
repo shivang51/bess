@@ -91,8 +91,7 @@ namespace Bess::Core::Canvas {
             ext.id = "comp_ext." + ext.compDefName;
         }
 
-        auto entry =
-            std::make_shared<const ComponentExtension>(std::move(ext));
+        auto entry = std::make_shared<const ComponentExtension>(std::move(ext));
         std::vector<std::function<void()>> cleanups;
 
         {
@@ -149,8 +148,7 @@ namespace Bess::Core::Canvas {
                 m_version.fetch_add(1, std::memory_order_release);
                 removed = true;
             } else {
-                for (auto it2 = m_extensions.begin();
-                     it2 != m_extensions.end();
+                for (auto it2 = m_extensions.begin(); it2 != m_extensions.end();
                      ++it2) {
                     if (it2->second && it2->second->id == compDefNameOrId) {
                         if (it2->second->onCleanup) {

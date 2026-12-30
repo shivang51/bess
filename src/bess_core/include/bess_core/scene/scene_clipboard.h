@@ -37,7 +37,8 @@ namespace Bess::Core::Canvas {
                              const ISceneState &sceneState);
 
         // Inserts the snapshot into `sceneState` inside a single ProjectTx
-        // transaction with fresh entity/sim UUIDs, and returns the pasted roots.
+        // transaction with fresh entity/sim UUIDs, and returns the pasted
+        // roots.
         std::vector<UUID>
         paste(ProjectSession &session,
               const UUID &sceneId,

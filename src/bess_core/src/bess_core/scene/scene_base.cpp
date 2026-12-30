@@ -47,7 +47,8 @@ namespace Bess::Core::Canvas {
             return;
         }
 
-        if (auto prevIt = m_entityToId.find(ent); prevIt != m_entityToId.end()) {
+        if (auto prevIt = m_entityToId.find(ent);
+            prevIt != m_entityToId.end()) {
             if (auto idxIt = m_entityIndex.find(prevIt->second);
                 idxIt != m_entityIndex.end() && idxIt->second == ent) {
                 m_entityIndex.erase(idxIt);
@@ -108,7 +109,8 @@ namespace Bess::Core::Canvas {
     }
 
     void ISceneState::onIdDestroy(entt::registry &reg, entt::entity ent) {
-        if (auto prevIt = m_entityToId.find(ent); prevIt != m_entityToId.end()) {
+        if (auto prevIt = m_entityToId.find(ent);
+            prevIt != m_entityToId.end()) {
             if (auto idxIt = m_entityIndex.find(prevIt->second);
                 idxIt != m_entityIndex.end() && idxIt->second == ent) {
                 m_entityIndex.erase(idxIt);

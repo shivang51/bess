@@ -130,8 +130,9 @@ namespace Bess::UI {
                     if (ImGui::Selectable(label.c_str(), isSelected)) {
                         m_selectedSceneId = scene->getSceneId();
                         sceneBounds = computeSceneBounds(scene);
-                        imgSize = getSceneExportInfo(
-                                      scene, sceneBounds, static_cast<float>(zoom))
+                        imgSize = getSceneExportInfo(scene,
+                                                     sceneBounds,
+                                                     static_cast<float>(zoom))
                                       .imgSize;
                     }
                     if (isSelected) {
@@ -218,8 +219,7 @@ namespace Bess::UI {
         const std::chrono::zoned_time localTime{std::chrono::current_zone(),
                                                 now};
 
-        fileName =
-            std::format("{}_{:%Y-%m-%d_%H:%M:%S}", docName, localTime);
+        fileName = std::format("{}_{:%Y-%m-%d_%H:%M:%S}", docName, localTime);
 
         if (const auto vp = UIMain::getTargetSceneViewportPanel()) {
             m_exportSchematic = vp->isSchematicMode();
@@ -282,7 +282,8 @@ namespace Bess::UI {
                                static_cast<uint64_t>(scene->getSceneId()));
         }
 
-        const auto pathIds = sceneDriver->getScenePathToRoot(scene->getSceneId());
+        const auto pathIds =
+            sceneDriver->getScenePathToRoot(scene->getSceneId());
         std::string breadcrumb;
         for (const UUID &id : pathIds) {
             const auto nodeScene = sceneDriver->getSceneWithId(id);
@@ -513,7 +514,8 @@ namespace Bess::UI {
         std::shared_ptr<SimEngine::SimulationEngine> simEngine;
         if (appCtx.hasSubSystem<ProjectSession>()) {
             if (auto session = appCtx.getSubSystem<ProjectSession>()) {
-                simEngine = session->getSubSystem<SimEngine::SimulationEngine>();
+                simEngine =
+                    session->getSubSystem<SimEngine::SimulationEngine>();
             }
         }
 

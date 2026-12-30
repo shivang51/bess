@@ -840,15 +840,17 @@ namespace Bess::UI {
                                          .binding = std::move(binding)});
             }
 
-            std::ranges::sort(
-                rows, [](const ActionRow &lhs, const ActionRow &rhs) {
-                    const auto lhsScope = static_cast<uint8_t>(lhs.action->scope);
-                    const auto rhsScope = static_cast<uint8_t>(rhs.action->scope);
-                    if (lhsScope != rhsScope) {
-                        return lhsScope < rhsScope;
-                    }
-                    return lhs.action->name < rhs.action->name;
-                });
+            std::ranges::sort(rows,
+                              [](const ActionRow &lhs, const ActionRow &rhs) {
+                                  const auto lhsScope =
+                                      static_cast<uint8_t>(lhs.action->scope);
+                                  const auto rhsScope =
+                                      static_cast<uint8_t>(rhs.action->scope);
+                                  if (lhsScope != rhsScope) {
+                                      return lhsScope < rhsScope;
+                                  }
+                                  return lhs.action->name < rhs.action->name;
+                              });
             return rows;
         }
 

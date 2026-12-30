@@ -52,9 +52,9 @@ namespace Bess::UI {
             const std::shared_ptr<Core::Canvas::ISceneBase> &scene,
             const SceneBounds &bounds,
             float zoom);
-        static void exportScene(
-            const std::shared_ptr<Core::Canvas::ISceneBase> &scene,
-            const SceneExportInfo &info);
+        static void
+        exportScene(const std::shared_ptr<Core::Canvas::ISceneBase> &scene,
+                    const SceneExportInfo &info);
 
       private:
         std::string fileName = "bess_scene_export";

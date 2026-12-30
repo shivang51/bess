@@ -1,6 +1,8 @@
 #include "bess_core/scene/node_ui_registry.h"
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
+#include "bess_core/scene/component_extension_registry.h"
+#include "bess_core/scene/entt_components.h"
 #include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
 #include "bess_core/scene/scene_ui/controls/container_comp.h"
 #include "bess_core/scene/scene_ui/controls/label_comp.h"
@@ -8,8 +10,6 @@
 #include "bess_core/scene/scene_ui/controls/text_box_comp.h"
 #include "bess_core/scene/scene_ui/controls/toggle_btn_comp.h"
 #include "bess_core/scene/scene_ui/ui_view.h"
-#include "bess_core/scene/component_extension_registry.h"
-#include "bess_core/scene/entt_components.h"
 #include "bess_core/scene/scene_ui_system.h"
 #include "bess_core/scene/slot_ops.h"
 #include "bess_core/settings/viewport_theme.h"
@@ -114,10 +114,11 @@ namespace Bess::Core::Canvas {
             return maxW;
         }
 
-        float computePortColumnInset(const entt::registry &reg,
-                                     const std::vector<entt::entity> &ports,
-                                     const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer,
-                                     bool collapseWhenEmpty) {
+        float computePortColumnInset(
+            const entt::registry &reg,
+            const std::vector<entt::entity> &ports,
+            const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer,
+            bool collapseWhenEmpty) {
             const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
             if (collapseWhenEmpty && ports.empty()) {
                 return styles.paddingX;
@@ -206,8 +207,8 @@ namespace Bess::Core::Canvas {
                            ::Bess::SimEngine::ComponentBehaviorType::input;
             };
 
-            provider.build =
-                [](const NodeUICtx &ctx) -> std::shared_ptr<UI::UISceneComponent> {
+            provider.build = [](const NodeUICtx &ctx)
+                -> std::shared_ptr<UI::UISceneComponent> {
                 if (!ctx.sceneState || !ctx.uiHostState) {
                     return nullptr;
                 }
@@ -252,11 +253,10 @@ namespace Bess::Core::Canvas {
                                     session,
                                     portIdx,
                                     ::Bess::SimEngine::PortState::digital(
-                                        toggled
-                                            ? ::Bess::SimEngine::LogicState::
-                                                  high
-                                            : ::Bess::SimEngine::LogicState::
-                                                  low));
+                                        toggled ? ::Bess::SimEngine::
+                                                      LogicState::high
+                                                : ::Bess::SimEngine::
+                                                      LogicState::low));
                             },
                             isHigh);
                         toggle->setShowLabel(false);
@@ -375,8 +375,7 @@ namespace Bess::Core::Canvas {
                     if (idx >= ports.size()) {
                         break;
                     }
-                    auto *rowComp =
-                        ctx.uiHostState->getComponentByUuid(rowId);
+                    auto *rowComp = ctx.uiHostState->getComponentByUuid(rowId);
                     if (!rowComp || rowComp->getChildComponents().empty()) {
                         ++idx;
                         continue;
@@ -423,9 +422,9 @@ namespace Bess::Core::Canvas {
                 const auto &reg = ctx.sceneState->getRegistry();
                 const auto &tf = reg.get<ECS::Comps::Transform>(ctx.entity);
                 const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
-                const glm::vec2 uiSize =
-                    root.getUINode() ? root.getUINode()->getDrawSize()
-                                     : glm::vec2{0.f};
+                const glm::vec2 uiSize = root.getUINode()
+                                             ? root.getUINode()->getDrawSize()
+                                             : glm::vec2{0.f};
                 const float leftX =
                     tf.position.x - (tf.scale.x * 0.5f) + styles.paddingX;
                 const float topY = resolveFirstPortRowTopY(
@@ -465,8 +464,8 @@ namespace Bess::Core::Canvas {
                        ::Bess::SimEngine::SignalKind::digital;
             };
 
-            provider.build =
-                [](const NodeUICtx &ctx) -> std::shared_ptr<UI::UISceneComponent> {
+            provider.build = [](const NodeUICtx &ctx)
+                -> std::shared_ptr<UI::UISceneComponent> {
                 if (!ctx.sceneState || !ctx.uiHostState) {
                     return nullptr;
                 }
@@ -488,10 +487,9 @@ namespace Bess::Core::Canvas {
                     const auto *cache =
                         reg.try_get<ECS::Comps::PortStateCache>(portEnt);
                     const std::string text =
-                        cache
-                            ? formatPortState(cache->state,
-                                              PortStateFormat::compact)
-                            : "0";
+                        cache ? formatPortState(cache->state,
+                                                PortStateFormat::compact)
+                              : "0";
 
                     UI::UIElementStyle lblStyle;
                     lblStyle.fontSize = 8.5f;
@@ -543,8 +541,7 @@ namespace Bess::Core::Canvas {
                     if (idx >= ports.size()) {
                         break;
                     }
-                    auto *rowComp =
-                        ctx.uiHostState->getComponentByUuid(rowId);
+                    auto *rowComp = ctx.uiHostState->getComponentByUuid(rowId);
                     if (!rowComp || rowComp->getChildComponents().empty()) {
                         ++idx;
                         continue;
@@ -571,9 +568,9 @@ namespace Bess::Core::Canvas {
                 const auto &reg = ctx.sceneState->getRegistry();
                 const auto &tf = reg.get<ECS::Comps::Transform>(ctx.entity);
                 const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
-                const glm::vec2 uiSize =
-                    root.getUINode() ? root.getUINode()->getDrawSize()
-                                     : glm::vec2{0.f};
+                const glm::vec2 uiSize = root.getUINode()
+                                             ? root.getUINode()->getDrawSize()
+                                             : glm::vec2{0.f};
                 const float rightX =
                     tf.position.x + (tf.scale.x * 0.5f) - styles.paddingX;
                 const float topY = resolveFirstPortRowTopY(
@@ -626,8 +623,8 @@ namespace Bess::Core::Canvas {
                 return false;
             };
 
-            provider.build =
-                [](const NodeUICtx &ctx) -> std::shared_ptr<UI::UISceneComponent> {
+            provider.build = [](const NodeUICtx &ctx)
+                -> std::shared_ptr<UI::UISceneComponent> {
                 if (!ctx.sceneState || !ctx.uiHostState) {
                     return nullptr;
                 }
@@ -786,8 +783,7 @@ namespace Bess::Core::Canvas {
                     if (idx >= ports.size()) {
                         break;
                     }
-                    auto *rowComp =
-                        ctx.uiHostState->getComponentByUuid(rowId);
+                    auto *rowComp = ctx.uiHostState->getComponentByUuid(rowId);
                     if (!rowComp || rowComp->getChildComponents().empty()) {
                         ++idx;
                         continue;
@@ -821,9 +817,9 @@ namespace Bess::Core::Canvas {
                    const UI::UISceneComponent &root) -> glm::vec3 {
                 const auto &reg = ctx.sceneState->getRegistry();
                 const auto &tf = reg.get<ECS::Comps::Transform>(ctx.entity);
-                const glm::vec2 uiSize =
-                    root.getUINode() ? root.getUINode()->getDrawSize()
-                                     : glm::vec2{0.f};
+                const glm::vec2 uiSize = root.getUINode()
+                                             ? root.getUINode()->getDrawSize()
+                                             : glm::vec2{0.f};
                 const float leftX = tf.position.x - (tf.scale.x * 0.5f) +
                                     computeInputBoxLeftInset(ctx);
                 const float topY = resolveFirstPortRowTopY(
@@ -842,9 +838,9 @@ namespace Bess::Core::Canvas {
             provider.computeMinNodeWidth =
                 [](const NodeUICtx &ctx,
                    const UI::UISceneComponent &root) -> float {
-                const glm::vec2 uiSize =
-                    root.getUINode() ? root.getUINode()->getDrawSize()
-                                     : glm::vec2{0.f};
+                const glm::vec2 uiSize = root.getUINode()
+                                             ? root.getUINode()->getDrawSize()
+                                             : glm::vec2{0.f};
                 return computeInputBoxLeftInset(ctx) + uiSize.x + 8.f +
                        computeOutputRightInset(ctx);
             };
@@ -889,9 +885,10 @@ namespace Bess::Core::Canvas {
 
         auto next = std::make_shared<ProviderList>(*m_providers);
         // Replace existing entry with the same id to support plugin hot-reload.
-        std::erase_if(*next, [&](const std::shared_ptr<const NodeUIProvider> &p) {
-            return p && p->id == provider.id;
-        });
+        std::erase_if(*next,
+                      [&](const std::shared_ptr<const NodeUIProvider> &p) {
+                          return p && p->id == provider.id;
+                      });
 
         next->push_back(
             std::make_shared<const NodeUIProvider>(std::move(provider)));
@@ -995,9 +992,8 @@ namespace Bess::Core::Canvas {
                 return false;
             }
             for (size_t i = 0; i < normalizedName.size(); ++i) {
-                if (static_cast<char>(
-                        std::tolower(static_cast<unsigned char>(raw[start + i]))) !=
-                    normalizedName[i]) {
+                if (static_cast<char>(std::tolower(static_cast<unsigned char>(
+                        raw[start + i]))) != normalizedName[i]) {
                     return false;
                 }
             }
@@ -1012,9 +1008,9 @@ namespace Bess::Core::Canvas {
             const auto &reg = ctx.sceneState->getRegistry();
             const auto &tf = reg.get<ECS::Comps::Transform>(ctx.entity);
             const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
-            const glm::vec2 uiSize =
-                root.getUINode() ? root.getUINode()->getDrawSize()
-                                 : glm::vec2{0.f};
+            const glm::vec2 uiSize = root.getUINode()
+                                         ? root.getUINode()->getDrawSize()
+                                         : glm::vec2{0.f};
 
             const auto inPorts = Slots::collectOrderedPorts(
                 *ctx.sceneState,
@@ -1040,9 +1036,9 @@ namespace Bess::Core::Canvas {
                const UI::UISceneComponent &root) -> float {
             const auto &reg = ctx.sceneState->getRegistry();
             const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
-            const glm::vec2 uiSize =
-                root.getUINode() ? root.getUINode()->getDrawSize()
-                                 : glm::vec2{0.f};
+            const glm::vec2 uiSize = root.getUINode()
+                                         ? root.getUINode()->getDrawSize()
+                                         : glm::vec2{0.f};
 
             const auto inPorts = Slots::collectOrderedPorts(
                 *ctx.sceneState,
@@ -1058,11 +1054,10 @@ namespace Bess::Core::Canvas {
             const float leftInset =
                 computePortColumnInset(reg, inPorts, ctx.renderer, true);
             const float rightInset =
-                outPorts.empty()
-                    ? styles.paddingX
-                    : (computePortColumnInset(
-                           reg, outPorts, ctx.renderer, true) +
-                       6.f);
+                outPorts.empty() ? styles.paddingX
+                                 : (computePortColumnInset(
+                                        reg, outPorts, ctx.renderer, true) +
+                                    6.f);
 
             return leftInset + uiSize.x + rightInset;
         };

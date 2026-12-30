@@ -192,7 +192,7 @@ namespace Bess::Core::Canvas {
     }
 
     size_t SceneClipboard::copySelection(ProjectSession &session,
-                                           const ISceneState &sceneState) {
+                                         const ISceneState &sceneState) {
         ECS::Comps::registerBuiltinComponents();
 
         const auto &reg = sceneState.getRegistry();
@@ -226,7 +226,7 @@ namespace Bess::Core::Canvas {
     }
 
     size_t SceneClipboard::copyEntireScene(ProjectSession &session,
-                                             const ISceneState &sceneState) {
+                                           const ISceneState &sceneState) {
         ECS::Comps::registerBuiltinComponents();
         const auto &reg = sceneState.getRegistry();
         OrderedSet<UUID> allIds;
@@ -244,8 +244,8 @@ namespace Bess::Core::Canvas {
     }
 
     size_t SceneClipboard::copyIds(ProjectSession &session,
-                                     const ISceneState &sceneState,
-                                     const OrderedSet<UUID> &copiedIds) {
+                                   const ISceneState &sceneState,
+                                   const OrderedSet<UUID> &copiedIds) {
         clear();
 
         const auto &reg = sceneState.getRegistry();
@@ -302,8 +302,8 @@ namespace Bess::Core::Canvas {
                 }
                 ComponentBlob blob;
                 blob.typeId = meta.id;
-                void *compPtr = meta.getFn(const_cast<entt::registry &>(reg),
-                                           ent);
+                void *compPtr =
+                    meta.getFn(const_cast<entt::registry &>(reg), ent);
                 meta.writeBytesFn(blob.bytes, compPtr);
                 entry.components.push_back(std::move(blob));
             };
@@ -326,7 +326,8 @@ namespace Bess::Core::Canvas {
                 const auto &effectiveDef = liveDef ? liveDef : handle->def;
                 if (effectiveDef) {
                     if (const auto modDef = std::dynamic_pointer_cast<
-                            ::Bess::SimEngine::ModuleDefinition>(effectiveDef)) {
+                            ::Bess::SimEngine::ModuleDefinition>(
+                            effectiveDef)) {
                         entry.compDef = modDef->shallowClone();
                     } else {
                         entry.compDef = effectiveDef->clone();
@@ -380,8 +381,7 @@ namespace Bess::Core::Canvas {
                 if (const auto innerScene =
                         session.scenes().getSceneWithId(modComp->innerSceneId);
                     innerScene && innerScene->getSceneState()) {
-                    entry.innerModuleClip =
-                        std::make_unique<SceneClipboard>();
+                    entry.innerModuleClip = std::make_unique<SceneClipboard>();
                     entry.innerModuleClip->copyEntireScene(
                         session, *innerScene->getSceneState());
                     entry.origModuleInputEntityId = modComp->inputEntityId;
@@ -433,9 +433,9 @@ namespace Bess::Core::Canvas {
 
     std::vector<UUID>
     SceneClipboard::paste(ProjectSession &session,
-                            const UUID &sceneId,
-                            ISceneState &sceneState,
-                            std::optional<glm::vec2> targetPos) {
+                          const UUID &sceneId,
+                          ISceneState &sceneState,
+                          std::optional<glm::vec2> targetPos) {
         return pasteInternal(session,
                              sceneId,
                              sceneState,
@@ -447,16 +447,16 @@ namespace Bess::Core::Canvas {
                              nullptr);
     }
 
-    std::vector<UUID> SceneClipboard::pasteInternal(
-        ProjectSession &session,
-        const UUID &sceneId,
-        ISceneState &sceneState,
-        bool applyOffset,
-        std::optional<glm::vec2> targetPos,
-        bool selectPasted,
-        const UUID &boundaryOwnerSceneOverride,
-        const UUID &boundaryOwnerModuleOverride,
-        HashMap<UUID, UUID> *outEntityIdMap) {
+    std::vector<UUID>
+    SceneClipboard::pasteInternal(ProjectSession &session,
+                                  const UUID &sceneId,
+                                  ISceneState &sceneState,
+                                  bool applyOffset,
+                                  std::optional<glm::vec2> targetPos,
+                                  bool selectPasted,
+                                  const UUID &boundaryOwnerSceneOverride,
+                                  const UUID &boundaryOwnerModuleOverride,
+                                  HashMap<UUID, UUID> *outEntityIdMap) {
         if (m_entities.empty()) {
             return {};
         }

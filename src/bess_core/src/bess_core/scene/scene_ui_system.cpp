@@ -1,10 +1,10 @@
 #include "bess_core/scene/scene_ui_system.h"
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
+#include "bess_core/scene/entt_components.h"
 #include "bess_core/scene/scene_draw_context.h"
 #include "bess_core/scene/scene_event.h"
 #include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
-#include "bess_core/scene/entt_components.h"
 #include "bess_core/scene/slot_ops.h"
 #include "bess_core/settings/themes.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
@@ -65,8 +65,7 @@ namespace Bess::Core::Canvas {
                 if (!port || port->isResizeTrigger || port->idx < 0) {
                     continue;
                 }
-                const auto *pc =
-                    reg.try_get<ECS::Comps::PortConnections>(cEnt);
+                const auto *pc = reg.try_get<ECS::Comps::PortConnections>(cEnt);
                 const bool isConnected = pc && !pc->connections.empty();
                 const uint64_t baseKey =
                     (static_cast<uint64_t>(port->dir) << 40) |
@@ -74,7 +73,8 @@ namespace Bess::Core::Canvas {
                     static_cast<uint64_t>(static_cast<uint32_t>(port->idx));
                 uint64_t token = std::hash<uint64_t>{}(baseKey);
                 if (isConnected) {
-                    token ^= 0x517cc1b727220a95ULL + (token << 6) + (token >> 2);
+                    token ^=
+                        0x517cc1b727220a95ULL + (token << 6) + (token >> 2);
                 }
                 if (const auto *lbl = reg.try_get<ECS::Comps::Label>(cEnt)) {
                     token ^= std::hash<std::string>{}(lbl->text) +
@@ -140,10 +140,9 @@ namespace Bess::Core::Canvas {
 
             const auto &styles = ::Bess::Canvas::Styles::simCompStyles;
             const float headerMinW = computeHeaderMinWidth(reg, ent, renderer);
-            const float defaultMinW =
-                std::max(100.f,
-                         uiSize.x + (styles.paddingX * 3.f) +
-                             (styles.slotRadius * 4.f));
+            const float defaultMinW = std::max(
+                100.f,
+                uiSize.x + (styles.paddingX * 3.f) + (styles.slotRadius * 4.f));
             const float targetW =
                 customMinWidth > 0.f
                     ? std::max({120.f, headerMinW, customMinWidth})
@@ -323,11 +322,10 @@ namespace Bess::Core::Canvas {
             auto mountedView = reg.view<ECS::Comps::EntityUI>();
             for (const auto ent : mountedView) {
                 const auto &ui = mountedView.get<ECS::Comps::EntityUI>(ent);
-                const auto resolved =
-                    providersSnapshot
-                        ? NodeUIRegistry::resolveFromSnapshot(
-                              *providersSnapshot, reg, ent)
-                        : nullptr;
+                const auto resolved = providersSnapshot
+                                          ? NodeUIRegistry::resolveFromSnapshot(
+                                                *providersSnapshot, reg, ent)
+                                          : nullptr;
                 if (!resolved || resolved->id != ui.providerId ||
                     resolved->registrationVersion != ui.providerVersion) {
                     toStrip.push_back(ent);
@@ -338,16 +336,14 @@ namespace Bess::Core::Canvas {
             }
         }
 
-        auto candidateView =
-            reg.view<ECS::Comps::Id, ECS::Comps::Transform>(
-                entt::exclude<ECS::Comps::Parent>);
+        auto candidateView = reg.view<ECS::Comps::Id, ECS::Comps::Transform>(
+            entt::exclude<ECS::Comps::Parent>);
 
         for (const auto ent : candidateView) {
-            const auto provider =
-                providersSnapshot
-                    ? NodeUIRegistry::resolveFromSnapshot(
-                          *providersSnapshot, reg, ent)
-                    : nullptr;
+            const auto provider = providersSnapshot
+                                      ? NodeUIRegistry::resolveFromSnapshot(
+                                            *providersSnapshot, reg, ent)
+                                      : nullptr;
             auto *existingUI = reg.try_get<ECS::Comps::EntityUI>(ent);
 
             if (!provider) {
@@ -432,8 +428,8 @@ namespace Bess::Core::Canvas {
                 continue;
             }
 
-            bool subtreeDirty = existingUI->layoutDirty ||
-                                rootComp->getUINode() == nullptr;
+            bool subtreeDirty =
+                existingUI->layoutDirty || rootComp->getUINode() == nullptr;
             if (!subtreeDirty) {
                 syncSubtreeDirtyFlags(
                     m_uiHostState, existingUI->rootWidgetId, subtreeDirty);
@@ -455,8 +451,7 @@ namespace Bess::Core::Canvas {
             }
 
             if (auto *node = rootComp->getUINode()) {
-                if (provider->autoFitEntityScale &&
-                    (rebuilt || subtreeDirty)) {
+                if (provider->autoFitEntityScale && (rebuilt || subtreeDirty)) {
                     const float customMinW =
                         provider->computeMinNodeWidth
                             ? provider->computeMinNodeWidth(uiCtx, *rootComp)
@@ -526,14 +521,12 @@ namespace Bess::Core::Canvas {
         auto uiView = reg.view<ECS::Comps::EntityUI>();
         for (const auto ent : uiView) {
             if (const auto *tf = reg.try_get<ECS::Comps::Transform>(ent);
-                tf &&
-                !frustum.intersectsCenterSize({tf->position.x, tf->position.y},
-                                              tf->scale)) {
+                tf && !frustum.intersectsCenterSize(
+                          {tf->position.x, tf->position.y}, tf->scale)) {
                 continue;
             }
             const auto &ui = uiView.get<ECS::Comps::EntityUI>(ent);
-            auto *rootComp =
-                m_uiHostState.getComponentByUuid(ui.rootWidgetId);
+            auto *rootComp = m_uiHostState.getComponentByUuid(ui.rootWidgetId);
             if (rootComp) {
                 rootComp->draw(drawCtx);
             }
@@ -594,13 +587,14 @@ namespace Bess::Core::Canvas {
         const bool isShift = inp.isShiftPressed();
         const bool isAlt = inp.isAltPressed();
 
-        const glm::vec2 screenMouse =
-            ctx.viewportCtx ? ctx.viewportCtx->inputCtx.mousePos
-                            : inp.getMouseMoveState().pos;
+        const glm::vec2 screenMouse = ctx.viewportCtx
+                                          ? ctx.viewportCtx->inputCtx.mousePos
+                                          : inp.getMouseMoveState().pos;
         const glm::vec2 worldMouse =
             ctx.camera ? ctx.camera->toWorldPos(screenMouse) : screenMouse;
 
-        // Route keyboard & text input first when a text/scalar widget has focus.
+        // Route keyboard & text input first when a text/scalar widget has
+        // focus.
         if (hasFocusedWidget() &&
             (frame.hasKeyEvent || frame.hasTextInputEvent)) {
             for (const auto &kEvt : frame.keyboardEvents) {

@@ -121,7 +121,8 @@ namespace Bess::Core {
             return nullptr;
         }
 
-        // Walks parentSceneId links back to root, returning [root, ..., sceneId].
+        // Walks parentSceneId links back to root, returning [root, ...,
+        // sceneId].
         std::vector<UUID> getScenePathToRoot(const UUID &sceneId) const {
             std::scoped_lock lock(m_scenesMutex);
             std::vector<UUID> path;
@@ -155,9 +156,9 @@ namespace Bess::Core {
                 });
 
                 if (m_rootSceneId == id) {
-                    m_rootSceneId =
-                        m_scenes.empty() ? UUID::null
-                                         : m_scenes.front()->getSceneId();
+                    m_rootSceneId = m_scenes.empty()
+                                        ? UUID::null
+                                        : m_scenes.front()->getSceneId();
                 }
                 if (m_activeSceneId == id) {
                     const UUID parentId =
@@ -169,9 +170,9 @@ namespace Bess::Core {
                                m_sceneMap.contains(m_rootSceneId)) {
                         m_activeSceneId = m_rootSceneId;
                     } else {
-                        m_activeSceneId =
-                            m_scenes.empty() ? UUID::null
-                                             : m_scenes.front()->getSceneId();
+                        m_activeSceneId = m_scenes.empty()
+                                              ? UUID::null
+                                              : m_scenes.front()->getSceneId();
                     }
                 }
             }

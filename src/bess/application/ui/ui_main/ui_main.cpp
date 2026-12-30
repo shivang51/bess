@@ -132,8 +132,7 @@ namespace Bess::UI {
             auto projectCtx = appCtx.hasSubSystem<Bess::ProjectSession>()
                                   ? appCtx.getSubSystem<Bess::ProjectSession>()
                                   : nullptr;
-            return (projectCtx &&
-                    projectCtx->hasSubSystem<Core::SceneDriver>())
+            return (projectCtx && projectCtx->hasSubSystem<Core::SceneDriver>())
                        ? projectCtx->getSubSystem<Core::SceneDriver>()
                        : nullptr;
         }
@@ -149,7 +148,7 @@ namespace Bess::UI {
             const std::shared_ptr<SceneViewportPanel> &panel) {
             return panel && panel->getVisible() &&
                    sceneBelongsToDriver(currentSceneDriver(),
-                                          panel->getAttachedScene());
+                                        panel->getAttachedScene());
         }
 
         std::shared_ptr<SceneViewportPanel>
@@ -461,7 +460,8 @@ namespace Bess::UI {
                     ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
                     : nullptr;
             auto activeScene = session.scenes().getActiveScene();
-            auto sceneState = activeScene ? activeScene->getSceneState() : nullptr;
+            auto sceneState =
+                activeScene ? activeScene->getSceneState() : nullptr;
 
             Core::ActionSystem::ActionExecCtx projCtx;
             projCtx.projCtx.projSession = sessionPtr;
@@ -510,12 +510,10 @@ namespace Bess::UI {
             ImGui::Separator();
             ImGui::Spacing();
 
-            const bool canCut =
-                actionSys && sceneState &&
-                actionSys->canExecute("scene.cut", sceneCtx);
-            const bool canCopy =
-                actionSys && sceneState &&
-                actionSys->canExecute("scene.copy", sceneCtx);
+            const bool canCut = actionSys && sceneState &&
+                                actionSys->canExecute("scene.cut", sceneCtx);
+            const bool canCopy = actionSys && sceneState &&
+                                 actionSys->canExecute("scene.copy", sceneCtx);
             const bool canPaste =
                 actionSys && sceneState &&
                 actionSys->canExecute("scene.paste", sceneCtx);
@@ -601,9 +599,8 @@ namespace Bess::UI {
                 getPanel<ProjectSettingsWindow>()->show();
             }
 
-            if (ImGui::MenuItemEx("Preferences",
-                                  Icons::FontAwesomeIcons::FA_GEAR,
-                                  "")) {
+            if (ImGui::MenuItemEx(
+                    "Preferences", Icons::FontAwesomeIcons::FA_GEAR, "")) {
                 getPanel<SettingsWindow>()->show();
             }
 
@@ -1305,8 +1302,7 @@ namespace Bess::UI {
 
     void UIMain::refreshSceneViewportAttachments() {
         const auto driver = currentSceneDriver();
-        const auto activeScene =
-            driver ? driver->getActiveScene() : nullptr;
+        const auto activeScene = driver ? driver->getActiveScene() : nullptr;
 
         if (!activeScene) {
             clearSceneViewportTargets();
@@ -1333,8 +1329,7 @@ namespace Bess::UI {
                 preferredPanel = panel;
             }
 
-            if (!sceneBelongsToDriver(driver,
-                                        panel->getAttachedScene())) {
+            if (!sceneBelongsToDriver(driver, panel->getAttachedScene())) {
                 panel->setAttachedScene(activeScene);
             }
         }

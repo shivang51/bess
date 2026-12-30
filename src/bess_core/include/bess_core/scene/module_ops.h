@@ -44,7 +44,8 @@ namespace Bess::Core::Canvas::Modules {
                               const std::string &name = "New Module");
 
     // Recursively unregisters inner scenes and deletes inner sim components
-    // for any Module entities in `toDelete`, recording undoable ops in `txnCtx`.
+    // for any Module entities in `toDelete`, recording undoable ops in
+    // `txnCtx`.
     BESS_API void teardownModulesForDeletion(ProjectSession &session,
                                              const UUID &sceneId,
                                              const OrderedSet<UUID> &toDelete,

@@ -6,10 +6,10 @@
 #include "bess_core/scene/scene_driver.h"
 #include "common/bess_uuid.h"
 #include "common/logger.h"
+#include "simulation_engine.h"
 #include "json/reader.h"
 #include "json/value.h"
 #include "json/writer.h"
-#include "simulation_engine.h"
 
 #include <algorithm>
 #include <atomic>
@@ -181,8 +181,8 @@ namespace Bess::Core {
                                  kChunkSimEngine,
                                  kChunkVerSimEngine,
                                  simBuf)) {
-                    return Status::fail(
-                        Err::tooLarge, "Simulation chunk exceeds 4 GiB limit");
+                    return Status::fail(Err::tooLarge,
+                                        "Simulation chunk exceeds 4 GiB limit");
                 }
                 ++chunkCount;
             }
@@ -190,12 +190,10 @@ namespace Bess::Core {
             // Scene binary registries and hierarchy.
             if (scenes && scenes->getSceneCount() > 0) {
                 Utils::Buffer sceneBuf;
-                Canvas::SceneBinarySerializer::encodeSceneCollection(
-                    *scenes, sceneBuf);
-                if (!appendChunk(chunksBuf,
-                                 kChunkScene,
-                                 kChunkVerScene,
-                                 sceneBuf)) {
+                Canvas::SceneBinarySerializer::encodeSceneCollection(*scenes,
+                                                                     sceneBuf);
+                if (!appendChunk(
+                        chunksBuf, kChunkScene, kChunkVerScene, sceneBuf)) {
                     return Status::fail(Err::tooLarge,
                                         "Scene chunk exceeds 4 GiB limit");
                 }
@@ -295,8 +293,8 @@ namespace Bess::Core {
                         Err::parse,
                         "Truncated chunk payload in binary project archive");
                 }
-                chunk.payload.assign(
-                    stream.bytes() + stream.readPos(), byteLen);
+                chunk.payload.assign(stream.bytes() + stream.readPos(),
+                                     byteLen);
                 stream.skip(byteLen);
                 chunks.push_back(std::move(chunk));
             }
@@ -374,10 +372,9 @@ namespace Bess::Core {
                     if (sceneChunk) {
                         Utils::Buffer sceneBuf;
                         sceneBuf.assign(sceneChunk->payload.bytes(),
-                                     sceneChunk->payload.size());
-                        const auto sceneStatus =
-                            Canvas::SceneBinarySerializer::decodeSceneCollection(
-                                sceneBuf, *scenes, &sim);
+                                        sceneChunk->payload.size());
+                        const auto sceneStatus = Canvas::SceneBinarySerializer::
+                            decodeSceneCollection(sceneBuf, *scenes, &sim);
                         if (!sceneStatus) {
                             return sceneStatus;
                         }

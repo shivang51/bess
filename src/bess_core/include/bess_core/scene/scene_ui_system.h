@@ -1,10 +1,10 @@
 #pragma once
 
 #include "bess_core/scene/layers/ui_components_layer.h"
-#include "bess_core/scene/scene_state/scene_state.h"
-#include "bess_core/scene/scene_ui/ui_scene_component.h"
 #include "bess_core/scene/node_ui_registry.h"
 #include "bess_core/scene/scene_base.h"
+#include "bess_core/scene/scene_state/scene_state.h"
+#include "bess_core/scene/scene_ui/ui_scene_component.h"
 #include "bess_core/style/bess_theme.h"
 #include "bess_core/sub_systems/input_sub_system.h"
 #include "common/bess_api.h"

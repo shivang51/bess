@@ -95,9 +95,8 @@ namespace Bess::Plugins {
                 m_pluginObj.attr("on_register")();
             }
         } catch (const py::error_already_set &e) {
-            BESS_ERROR("Plugin '{}' on_register failed: {}",
-                       m_pluginName,
-                       e.what());
+            BESS_ERROR(
+                "Plugin '{}' on_register failed: {}", m_pluginName, e.what());
         }
     }
 
@@ -108,9 +107,8 @@ namespace Bess::Plugins {
                 m_pluginObj.attr("cleanup")();
             }
         } catch (const py::error_already_set &e) {
-            BESS_ERROR("Plugin '{}' cleanup failed: {}",
-                       m_pluginName,
-                       e.what());
+            BESS_ERROR(
+                "Plugin '{}' cleanup failed: {}", m_pluginName, e.what());
         }
     }
 
@@ -121,9 +119,8 @@ namespace Bess::Plugins {
                 m_pluginObj.attr("draw_ui")();
             }
         } catch (const py::error_already_set &e) {
-            BESS_ERROR("Plugin '{}' draw_ui failed: {}",
-                       m_pluginName,
-                       e.what());
+            BESS_ERROR(
+                "Plugin '{}' draw_ui failed: {}", m_pluginName, e.what());
         }
     }
 } // namespace Bess::Plugins

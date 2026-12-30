@@ -191,11 +191,10 @@ namespace Bess::Wgpu::Piplines {
     const wgpu::RenderPipeline &
     PathPipeline::getCoverPipeline(bool transparent, bool writePicking) const {
         const auto &pipeline =
-            writePicking
-                ? (transparent ? m_transparentCoverPipeline
-                               : m_opaqueCoverPipeline)
-                : (transparent ? m_transparentCoverNoPickingPipeline
-                               : m_opaqueCoverNoPickingPipeline);
+            writePicking ? (transparent ? m_transparentCoverPipeline
+                                        : m_opaqueCoverPipeline)
+                         : (transparent ? m_transparentCoverNoPickingPipeline
+                                        : m_opaqueCoverNoPickingPipeline);
         if (pipeline == nullptr) {
             throw std::runtime_error("Path cover pipeline is not ready");
         }
@@ -205,11 +204,10 @@ namespace Bess::Wgpu::Piplines {
     const wgpu::RenderPipeline &
     PathPipeline::getStrokePipeline(bool transparent, bool writePicking) const {
         const auto &pipeline =
-            writePicking
-                ? (transparent ? m_transparentStrokePipeline
-                               : m_opaqueStrokePipeline)
-                : (transparent ? m_transparentStrokeNoPickingPipeline
-                               : m_opaqueStrokeNoPickingPipeline);
+            writePicking ? (transparent ? m_transparentStrokePipeline
+                                        : m_opaqueStrokePipeline)
+                         : (transparent ? m_transparentStrokeNoPickingPipeline
+                                        : m_opaqueStrokeNoPickingPipeline);
         if (pipeline == nullptr) {
             throw std::runtime_error("Path stroke pipeline is not ready");
         }

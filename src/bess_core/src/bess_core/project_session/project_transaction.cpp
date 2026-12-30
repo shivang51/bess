@@ -3,8 +3,8 @@
 #include "bess_core/scene/entt_components.h"
 #include "bess_core/scene/module_ops.h"
 #include "dig_module_def.h"
-#include "json/json.h"
 #include "simulation_engine.h"
+#include "json/json.h"
 
 #include <chrono>
 #include <limits>
@@ -104,10 +104,9 @@ namespace Bess {
             } else {
                 if (op.type == SimOpType::addPort && op.port.isValid()) {
                     if (!sim.addPort(op.port, true)) {
-                        BESS_WARN(
-                            "ProjectTx: Failed to re-add sim port {}[{}]",
-                            static_cast<uint64_t>(op.port.componentId),
-                            op.port.index);
+                        BESS_WARN("ProjectTx: Failed to re-add sim port {}[{}]",
+                                  static_cast<uint64_t>(op.port.componentId),
+                                  op.port.index);
                     }
                 }
             }
@@ -225,12 +224,12 @@ namespace Bess {
             }
         }
 
-        bool canCoalesceCompDefEdit(
-            const TxnEntry &top,
-            const TxnEntry &incoming,
-            std::chrono::steady_clock::time_point now) {
+        bool canCoalesceCompDefEdit(const TxnEntry &top,
+                                    const TxnEntry &incoming,
+                                    std::chrono::steady_clock::time_point now) {
             constexpr int64_t kCoalesceWindowMs = 800;
-            if (incoming.mergeKey.empty() || top.mergeKey != incoming.mergeKey ||
+            if (incoming.mergeKey.empty() ||
+                top.mergeKey != incoming.mergeKey ||
                 top.sceneId != incoming.sceneId) {
                 return false;
             }
@@ -285,8 +284,7 @@ namespace Bess {
                                                const UUID &entityId,
                                                entt::registry &reg,
                                                entt::entity ent) {
-        void *compPtr =
-            Core::Canvas::ECS::Comps::getCompByTId(tid, reg, ent);
+        void *compPtr = Core::Canvas::ECS::Comps::getCompByTId(tid, reg, ent);
         if (!compPtr) {
             return false;
         }
@@ -295,8 +293,7 @@ namespace Bess {
         change.changeType = ChangeType::remove;
         change.typeId = tid;
         change.entityId = entityId;
-        const UUID baseScene =
-            m_targetEntry ? m_targetEntry->sceneId : sceneId;
+        const UUID baseScene = m_targetEntry ? m_targetEntry->sceneId : sceneId;
         if (targetSceneId != UUID::null && targetSceneId != baseScene) {
             change.sceneId = targetSceneId;
         }
@@ -460,7 +457,8 @@ namespace Bess {
         }
 
         if (m_nestedInActive) {
-            if (!m_ctx.mergeKey.empty() && m_txn->m_activeEntry.mergeKey.empty()) {
+            if (!m_ctx.mergeKey.empty() &&
+                m_txn->m_activeEntry.mergeKey.empty()) {
                 m_txn->m_activeEntry.mergeKey = m_ctx.mergeKey;
             }
             m_ctx.end();
@@ -620,8 +618,8 @@ namespace Bess {
             if (shouldRegister && op.scene) {
                 scenes.registerScene(op.scene);
             } else if (op.type == SceneOpType::reparentScene) {
-                auto scn = op.scene ? op.scene
-                                    : scenes.getSceneWithId(op.sceneId);
+                auto scn =
+                    op.scene ? op.scene : scenes.getSceneWithId(op.sceneId);
                 if (scn) {
                     scn->setParentSceneId(isUndo ? op.prevParentSceneId
                                                  : op.nextParentSceneId);
@@ -633,12 +631,10 @@ namespace Bess {
         // exact chronological order (reversed on Undo) so multi-step rewires
         // within one transaction (e.g. nested module bridging) never resurrect
         // intermediate edges.
-        forEachSimOp([&](const SimTxnOp &op) {
-            applySimOpRestore(sim, op, isUndo);
-        });
-        forEachSimOp([&](const SimTxnOp &op) {
-            applySimOpAddPort(sim, op, isUndo);
-        });
+        forEachSimOp(
+            [&](const SimTxnOp &op) { applySimOpRestore(sim, op, isUndo); });
+        forEachSimOp(
+            [&](const SimTxnOp &op) { applySimOpAddPort(sim, op, isUndo); });
         forEachSimOp([&](const SimTxnOp &op) {
             applySimOpDisconnect(sim, op, isUndo);
             applySimOpConnect(sim, op, isUndo);
@@ -704,14 +700,13 @@ namespace Bess {
             if (change.changeType == ChangeType::update) {
                 entt::entity ent = resolveEntity(
                     targetSceneId, *sceneState, change.entityId, false);
-                auto *comp =
-                    ent != entt::null
-                        ? Core::Canvas::ECS::Comps::getCompByTId(
-                              change.typeId, reg, ent)
-                        : nullptr;
+                auto *comp = ent != entt::null
+                                 ? Core::Canvas::ECS::Comps::getCompByTId(
+                                       change.typeId, reg, ent)
+                                 : nullptr;
                 if (comp) {
-                    auto &bytes = isUndo ? change.before.buffer
-                                         : change.after.buffer;
+                    auto &bytes =
+                        isUndo ? change.before.buffer : change.after.buffer;
                     bytes.resetReadHead();
                     Core::Canvas::ECS::Comps::readBytesByTid(
                         change.typeId, bytes, comp);
@@ -757,8 +752,8 @@ namespace Bess {
                 BESS_ASSERT(valPtr != nullptr,
                             "Failed to restore component for entity: {}",
                             change.entityId);
-                auto &bytes = isUndo ? change.before.buffer
-                                     : change.after.buffer;
+                auto &bytes =
+                    isUndo ? change.before.buffer : change.after.buffer;
                 bytes.resetReadHead();
                 Core::Canvas::ECS::Comps::readBytesByTid(
                     change.typeId, bytes, valPtr);
@@ -806,12 +801,10 @@ namespace Bess {
 
         // Remove simulation ports and components after ECS entities are
         // removed, then rehydrate all touched scenes.
-        forEachSimOp([&](const SimTxnOp &op) {
-            applySimOpRemovePort(sim, op, isUndo);
-        });
-        forEachSimOp([&](const SimTxnOp &op) {
-            applySimOpDeleteComp(sim, op, isUndo);
-        });
+        forEachSimOp(
+            [&](const SimTxnOp &op) { applySimOpRemovePort(sim, op, isUndo); });
+        forEachSimOp(
+            [&](const SimTxnOp &op) { applySimOpDeleteComp(sim, op, isUndo); });
 
         for (auto &[scnId, sceneState] : stateCache) {
             (void)scnId;
@@ -853,10 +846,9 @@ namespace Bess {
         for (const auto &scn : scenes.getScenes()) {
             if (scn && scn->getSceneState() &&
                 !stateCache.contains(scn->getSceneId())) {
-                rehydrateRestoredEntities(
-                    *scn->getSceneState(),
-                    scn->getSceneState()->getRegistry(),
-                    sim);
+                rehydrateRestoredEntities(*scn->getSceneState(),
+                                          scn->getSceneState()->getRegistry(),
+                                          sim);
             }
         }
 
@@ -961,16 +953,10 @@ namespace Bess {
             snapshot.committedAt = now;
             m_currentVersion = snapshot.afterVersion;
         }
-        BESS_TRACE("Pushing undo snapshot for scene: {} with {} changes",
-                   snapshot.sceneId,
-                   snapshot.changes.size());
         m_undoStack.push(std::move(snapshot));
     }
 
     void ProjectTx::pushRedo(TxnEntry snapshot) {
-        BESS_TRACE("Pushing redo snapshot for scene: {} with {} changes",
-                   snapshot.sceneId,
-                   snapshot.changes.size());
         m_redoStack.push(std::move(snapshot));
     }
 
@@ -996,8 +982,8 @@ namespace Bess {
         return snapshot;
     }
 
-    Core::Canvas::ISceneState *
-    ProjectTx::getSceneState(ProjectSession *session, const UUID &scene) {
+    Core::Canvas::ISceneState *ProjectTx::getSceneState(ProjectSession *session,
+                                                        const UUID &scene) {
         auto scn = session->scenes().getSceneWithId(scene);
         if (!scn || !scn->getSceneState()) {
             throw std::runtime_error("Scene not found");

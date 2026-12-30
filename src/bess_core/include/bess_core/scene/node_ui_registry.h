@@ -1,9 +1,9 @@
 #pragma once
 
 #include "bess_core/renderer/renderer_2d.h"
+#include "bess_core/scene/scene_base.h"
 #include "bess_core/scene/scene_state/scene_state.h"
 #include "bess_core/scene/scene_ui/ui_scene_component.h"
-#include "bess_core/scene/scene_base.h"
 #include "bess_core/style/bess_theme.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "common/bess_api.h"

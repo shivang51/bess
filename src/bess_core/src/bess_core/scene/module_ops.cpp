@@ -1,9 +1,9 @@
 #include "bess_core/scene/module_ops.h"
-#include "bess_core/scene/scene_state/components/styles/comp_style.h"
-#include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
 #include "bess_core/scene/components_scene.h"
 #include "bess_core/scene/connection_ops.h"
 #include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/scene_state/components/styles/comp_style.h"
+#include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
 #include "bess_core/scene/slot_ops.h"
 #include "common/logger.h"
 #include "dig_module_def.h"
@@ -28,7 +28,8 @@ namespace Bess::Core::Canvas::Modules {
         using ::Bess::SimEngine::Drivers::CompDef;
         using ::Bess::SimEngine::Drivers::Digital::DigSimComp;
 
-        std::shared_ptr<CompDef> snapshotDefSafe(const std::shared_ptr<CompDef> &def) {
+        std::shared_ptr<CompDef>
+        snapshotDefSafe(const std::shared_ptr<CompDef> &def) {
             if (!def) {
                 return nullptr;
             }
@@ -44,7 +45,8 @@ namespace Bess::Core::Canvas::Modules {
                                const UUID &simId,
                                const std::shared_ptr<CompDef> &def) {
             std::vector<std::pair<int, PortState>> states;
-            if (!def || def->getBehaviorType() != ComponentBehaviorType::input) {
+            if (!def ||
+                def->getBehaviorType() != ComponentBehaviorType::input) {
                 return states;
             }
             const auto outDesc = def->getOutputPortDescriptor();
@@ -158,14 +160,15 @@ namespace Bess::Core::Canvas::Modules {
             auto &childrenComp = reg.emplace<ECS::Comps::Children>(nodeEnt);
             auto &dragComp = reg.emplace<ECS::Comps::Dragable>(nodeEnt);
 
-            const size_t maxVisualRows = std::max(
-                Slots::countVisualRows(inpDesc),
-                Slots::countVisualRows(outDesc));
+            const size_t maxVisualRows =
+                std::max(Slots::countVisualRows(inpDesc),
+                         Slots::countVisualRows(outDesc));
             const float nodeH = Slots::computeNodeHeightForRows(maxVisualRows);
             auto &tfComp = reg.emplace<ECS::Comps::Transform>(
                 nodeEnt, glm::vec2(120.f, nodeH), pos, 0.f);
             auto &labelComp = reg.emplace<ECS::Comps::Label>(
-                nodeEnt, labelText.empty() ? effectiveDef->getName() : labelText);
+                nodeEnt,
+                labelText.empty() ? effectiveDef->getName() : labelText);
             auto &handleComp =
                 reg.emplace<ECS::Comps::SimEngineHandle>(nodeEnt);
             handleComp.simId = simId;
@@ -204,8 +207,8 @@ namespace Bess::Core::Canvas::Modules {
                     glm::vec2(4.f, 4.f),
                     glm::vec3(0.f, 0.f, 0.001f),
                     0.f);
-                auto &pPar = reg.emplace<ECS::Comps::Parent>(
-                    portEnt, nodeId, nodeEnt);
+                auto &pPar =
+                    reg.emplace<ECS::Comps::Parent>(portEnt, nodeId, nodeEnt);
                 auto &pPort = reg.emplace<ECS::Comps::Port>(
                     portEnt, dir, kind, simId, idx, isTrigger);
                 ECS::Comps::PortConnections *pConns = nullptr;
@@ -296,16 +299,12 @@ namespace Bess::Core::Canvas::Modules {
             const UUID portId = idComp.id;
             auto &lblComp = reg.emplace<ECS::Comps::Label>(portEnt, name);
             auto &tfComp = reg.emplace<ECS::Comps::Transform>(
-                portEnt,
-                glm::vec2(4.f, 4.f),
-                glm::vec3(0.f, 0.f, 0.001f),
-                0.f);
+                portEnt, glm::vec2(4.f, 4.f), glm::vec3(0.f, 0.f, 0.001f), 0.f);
             auto &parentComp =
                 reg.emplace<ECS::Comps::Parent>(portEnt, parentId, parentEnt);
             auto &portComp = reg.emplace<ECS::Comps::Port>(
                 portEnt, dir, kind, simId, idx, false);
-            auto &connsComp =
-                reg.emplace<ECS::Comps::PortConnections>(portEnt);
+            auto &connsComp = reg.emplace<ECS::Comps::PortConnections>(portEnt);
             (void)reg.get_or_emplace<ECS::Comps::PortStateCache>(portEnt);
 
             if (txnCtx && txnCtx->started) {
@@ -336,7 +335,8 @@ namespace Bess::Core::Canvas::Modules {
         };
 
         // Recursively tears down inner module scenes deepest-first so nested
-        // modules unregister cleanly and restore in exact reverse order on Undo.
+        // modules unregister cleanly and restore in exact reverse order on
+        // Undo.
         void teardownModuleRecursive(ProjectSession &session,
                                      const UUID &ownerSceneId,
                                      const UUID &modEntityId,
@@ -373,7 +373,8 @@ namespace Bess::Core::Canvas::Modules {
                 }
             }
 
-            const auto innerScene = driver.getSceneWithId(modComp->innerSceneId);
+            const auto innerScene =
+                driver.getSceneWithId(modComp->innerSceneId);
             if (!innerScene || !innerScene->getSceneState()) {
                 return;
             }
@@ -429,8 +430,10 @@ namespace Bess::Core::Canvas::Modules {
                         if (!otherDef) {
                             continue;
                         }
-                        const EdgeKey key{
-                            otherId, otherOutIdx, simId, static_cast<int>(inIdx)};
+                        const EdgeKey key{otherId,
+                                          otherOutIdx,
+                                          simId,
+                                          static_cast<int>(inIdx)};
                         if (hasRecordedEdge(key)) {
                             continue;
                         }
@@ -465,8 +468,10 @@ namespace Bess::Core::Canvas::Modules {
                         if (!otherDef) {
                             continue;
                         }
-                        const EdgeKey key{
-                            simId, static_cast<int>(outIdx), otherId, otherInIdx};
+                        const EdgeKey key{simId,
+                                          static_cast<int>(outIdx),
+                                          otherId,
+                                          otherInIdx};
                         if (hasRecordedEdge(key)) {
                             continue;
                         }
@@ -562,31 +567,31 @@ namespace Bess::Core::Canvas::Modules {
         const UUID moduleSimId = handle->simId;
         SimulationEngine *simPtr = &sim;
 
-        auto forwardOutputs = [moduleSimId, simPtr](
-                                  const std::vector<PortState> &inputStates,
+        auto forwardOutputs =
+            [moduleSimId, simPtr](const std::vector<PortState> &inputStates,
                                   const std::vector<PortState> &) {
-            auto modComp = simPtr->getComponent<DigSimComp>(moduleSimId);
-            if (!modComp) {
-                return;
-            }
-            auto &outputs = modComp->getOutputStates();
-            const size_t copyCount =
-                std::min(outputs.size(), inputStates.size());
-            int firstChanged = -1;
-            for (size_t i = 0; i < copyCount; ++i) {
-                if (outputs[i].getLogicState() !=
-                    inputStates[i].getLogicState()) {
-                    if (firstChanged < 0) {
-                        firstChanged = static_cast<int>(i);
-                    }
+                auto modComp = simPtr->getComponent<DigSimComp>(moduleSimId);
+                if (!modComp) {
+                    return;
                 }
-                outputs[i] = inputStates[i];
-            }
-            if (firstChanged >= 0) {
-                simPtr->setOutputPortState(
-                    moduleSimId, firstChanged, outputs[firstChanged]);
-            }
-        };
+                auto &outputs = modComp->getOutputStates();
+                const size_t copyCount =
+                    std::min(outputs.size(), inputStates.size());
+                int firstChanged = -1;
+                for (size_t i = 0; i < copyCount; ++i) {
+                    if (outputs[i].getLogicState() !=
+                        inputStates[i].getLogicState()) {
+                        if (firstChanged < 0) {
+                            firstChanged = static_cast<int>(i);
+                        }
+                    }
+                    outputs[i] = inputStates[i];
+                }
+                if (firstChanged >= 0) {
+                    simPtr->setOutputPortState(
+                        moduleSimId, firstChanged, outputs[firstChanged]);
+                }
+            };
 
         outputDigComp->removeOnStateChangeCB(moduleEntityId);
         outputDigComp->addOnStateChangeCB(moduleEntityId, forwardOutputs);
@@ -737,22 +742,21 @@ namespace Bess::Core::Canvas::Modules {
             },
             outerCtx != nullptr);
 
-        spawnSimNodeEntity(
-            session,
-            parentSceneId,
-            *parentScene->getSceneState(),
-            modEntityId,
-            modSimId,
-            modDef,
-            cleanName,
-            pos,
-            ECS::Comps::Module{
-                .innerSceneId = innerSceneId,
-                .inputEntityId = inpEntityId,
-                .outputEntityId = outEntityId,
-            },
-            std::nullopt,
-            outerCtx != nullptr);
+        spawnSimNodeEntity(session,
+                           parentSceneId,
+                           *parentScene->getSceneState(),
+                           modEntityId,
+                           modSimId,
+                           modDef,
+                           cleanName,
+                           pos,
+                           ECS::Comps::Module{
+                               .innerSceneId = innerSceneId,
+                               .inputEntityId = inpEntityId,
+                               .outputEntityId = outEntityId,
+                           },
+                           std::nullopt,
+                           outerCtx != nullptr);
 
         bindModuleCallbacks(driver, sim, parentSceneId, modEntityId);
 
@@ -946,7 +950,8 @@ namespace Bess::Core::Canvas::Modules {
                                  ECS::Comps::ConnectionJoint>(ent)) {
                 continue;
             }
-            if (const auto *tf = parentReg.try_get<ECS::Comps::Transform>(ent)) {
+            if (const auto *tf =
+                    parentReg.try_get<ECS::Comps::Transform>(ent)) {
                 minPos.x = std::min(minPos.x, tf->position.x);
                 minPos.y = std::min(minPos.y, tf->position.y);
                 maxPos.x = std::max(maxPos.x, tf->position.x);
@@ -1026,14 +1031,12 @@ namespace Bess::Core::Canvas::Modules {
                                    : conn->startPortId;
             const entt::entity sEnt = parentState.findEntity(srcId);
             const entt::entity dEnt = parentState.findEntity(conn->endPortId);
-            const auto *sPort =
-                (sEnt != entt::null && parentReg.valid(sEnt))
-                    ? parentReg.try_get<ECS::Comps::Port>(sEnt)
-                    : nullptr;
-            const auto *dPort =
-                (dEnt != entt::null && parentReg.valid(dEnt))
-                    ? parentReg.try_get<ECS::Comps::Port>(dEnt)
-                    : nullptr;
+            const auto *sPort = (sEnt != entt::null && parentReg.valid(sEnt))
+                                    ? parentReg.try_get<ECS::Comps::Port>(sEnt)
+                                    : nullptr;
+            const auto *dPort = (dEnt != entt::null && parentReg.valid(dEnt))
+                                    ? parentReg.try_get<ECS::Comps::Port>(dEnt)
+                                    : nullptr;
             if (!sPort || !dPort) {
                 continue;
             }
@@ -1096,7 +1099,8 @@ namespace Bess::Core::Canvas::Modules {
         }
 
         // Remove crossed boundary wires (in sim + ECS) and move selected ECS
-        // entities out of parentScene without touching their live sim instances.
+        // entities out of parentScene without touching their live sim
+        // instances.
         for (const auto &[srcRef, dstRef] : removedBoundarySimEdges) {
             sim.deleteConnection(srcRef, dstRef);
             if (outerCtx && outerCtx->started) {
@@ -1170,7 +1174,8 @@ namespace Bess::Core::Canvas::Modules {
             },
             outerCtx != nullptr);
 
-        // Rebuild the moved subgraph inside innerScene with centered transforms.
+        // Rebuild the moved subgraph inside innerScene with centered
+        // transforms.
         {
             std::optional<ProjectTx::ScopedTxn> innerScope;
             if (txn) {
@@ -1215,8 +1220,8 @@ namespace Bess::Core::Canvas::Modules {
                 }
                 if (auto *port = innerReg.try_get<ECS::Comps::Port>(ent)) {
                     if (!port->isResizeTrigger) {
-                        (void)innerReg.get_or_emplace<ECS::Comps::PortStateCache>(
-                            ent);
+                        (void)innerReg
+                            .get_or_emplace<ECS::Comps::PortStateCache>(ent);
                     }
                 }
                 if (auto *pc =
@@ -1238,8 +1243,10 @@ namespace Bess::Core::Canvas::Modules {
                         }
                     }
                     conn->joints = std::move(kept);
-                    auto &cache = innerReg.get_or_emplace<
-                        ECS::Comps::ConnectionRouteCache>(ent);
+                    auto &cache =
+                        innerReg
+                            .get_or_emplace<ECS::Comps::ConnectionRouteCache>(
+                                ent);
                     cache.valid = false;
                 }
                 if (auto *joint =
@@ -1254,11 +1261,13 @@ namespace Bess::Core::Canvas::Modules {
                 }
                 if (auto *handle =
                         innerReg.try_get<ECS::Comps::SimEngineHandle>(ent)) {
-                    handle->def = handle->simId != UUID::null
-                                      ? sim.getComponentDefinition(handle->simId)
-                                      : nullptr;
+                    handle->def =
+                        handle->simId != UUID::null
+                            ? sim.getComponentDefinition(handle->simId)
+                            : nullptr;
                 }
-                if (auto *probe = innerReg.try_get<ECS::Comps::PortProbe>(ent)) {
+                if (auto *probe =
+                        innerReg.try_get<ECS::Comps::PortProbe>(ent)) {
                     if (probe->probedPortId != UUID::null &&
                         !movedIds.contains(probe->probedPortId)) {
                         probe->probedPortId = UUID::null;
@@ -1270,18 +1279,19 @@ namespace Bess::Core::Canvas::Modules {
 
             if (innerCtx && innerCtx->started) {
                 for (const auto &[entId, ent] : recreated) {
-                    auto recordMeta = [&](const ECS::Comps::ComponentMeta &meta) {
-                        if (!meta.serializable || !meta.persistToDisk ||
-                            !meta.hasFn || !meta.hasFn(innerReg, ent)) {
-                            return;
-                        }
-                        TxnChange ch;
-                        ch.changeType = ChangeType::create;
-                        ch.typeId = meta.id;
-                        ch.entityId = entId;
-                        ch.valPtr = meta.getFn(innerReg, ent);
-                        innerCtx->submitChange(ch);
-                    };
+                    auto recordMeta =
+                        [&](const ECS::Comps::ComponentMeta &meta) {
+                            if (!meta.serializable || !meta.persistToDisk ||
+                                !meta.hasFn || !meta.hasFn(innerReg, ent)) {
+                                return;
+                            }
+                            TxnChange ch;
+                            ch.changeType = ChangeType::create;
+                            ch.typeId = meta.id;
+                            ch.entityId = entId;
+                            ch.valPtr = meta.getFn(innerReg, ent);
+                            innerCtx->submitChange(ch);
+                        };
                     if (const auto *idMeta = ECS::Comps::getMetaByTId(idTid)) {
                         recordMeta(*idMeta);
                     }
@@ -1351,22 +1361,21 @@ namespace Bess::Core::Canvas::Modules {
         }
 
         // Spawn the outer Module entity at the selection's centroid.
-        spawnSimNodeEntity(
-            session,
-            parentSceneId,
-            parentState,
-            modEntityId,
-            modSimId,
-            modDef,
-            cleanName,
-            glm::vec3(center2D.x, center2D.y, 0.f),
-            ECS::Comps::Module{
-                .innerSceneId = innerSceneId,
-                .inputEntityId = inpEntityId,
-                .outputEntityId = outEntityId,
-            },
-            std::nullopt,
-            outerCtx != nullptr);
+        spawnSimNodeEntity(session,
+                           parentSceneId,
+                           parentState,
+                           modEntityId,
+                           modSimId,
+                           modDef,
+                           cleanName,
+                           glm::vec3(center2D.x, center2D.y, 0.f),
+                           ECS::Comps::Module{
+                               .innerSceneId = innerSceneId,
+                               .inputEntityId = inpEntityId,
+                               .outputEntityId = outEntityId,
+                           },
+                           std::nullopt,
+                           outerCtx != nullptr);
 
         // Grow Module Input / Output portals (which auto-syncs outer Module
         // ports in the same transaction) to match boundary wire groups.
@@ -1382,19 +1391,19 @@ namespace Bess::Core::Canvas::Modules {
 
             for (size_t i = 1; i < incomingGroups.size(); ++i) {
                 (void)Slots::growPortSide(session,
-                                            innerSceneId,
-                                            innerState,
-                                            inpEnt,
-                                            PortDirection::output,
-                                            innerGrowCtx);
+                                          innerSceneId,
+                                          innerState,
+                                          inpEnt,
+                                          PortDirection::output,
+                                          innerGrowCtx);
             }
             for (size_t j = 1; j < outgoingGroups.size(); ++j) {
                 (void)Slots::growPortSide(session,
-                                            innerSceneId,
-                                            innerState,
-                                            outEnt,
-                                            PortDirection::input,
-                                            innerGrowCtx);
+                                          innerSceneId,
+                                          innerState,
+                                          outEnt,
+                                          PortDirection::input,
+                                          innerGrowCtx);
             }
             if (innerGrowScope) {
                 innerGrowScope->commit();
@@ -1492,7 +1501,8 @@ namespace Bess::Core::Canvas::Modules {
         if (boundaryEnt == entt::null || !bndReg.valid(boundaryEnt)) {
             return false;
         }
-        const auto *bnd = bndReg.try_get<ECS::Comps::ModuleBoundary>(boundaryEnt);
+        const auto *bnd =
+            bndReg.try_get<ECS::Comps::ModuleBoundary>(boundaryEnt);
         const auto *bndHandle =
             bndReg.try_get<ECS::Comps::SimEngineHandle>(boundaryEnt);
         if (!bnd || !bndHandle || bndHandle->simId == UUID::null) {
@@ -1544,10 +1554,10 @@ namespace Bess::Core::Canvas::Modules {
             return true;
         }
 
-        auto txn = (txnCtx && txnCtx->started &&
-                    session.hasSubSystem<ProjectTx>())
-                       ? session.getSubSystem<ProjectTx>()
-                       : nullptr;
+        auto txn =
+            (txnCtx && txnCtx->started && session.hasSubSystem<ProjectTx>())
+                ? session.getSubSystem<ProjectTx>()
+                : nullptr;
         std::optional<ProjectTx::ScopedTxn> ownerScope;
         if (txn) {
             ownerScope.emplace(txn->beginScope(bnd->ownerSceneId));
@@ -1633,7 +1643,8 @@ namespace Bess::Core::Canvas::Modules {
         if (boundaryEnt == entt::null || !bndReg.valid(boundaryEnt)) {
             return false;
         }
-        const auto *bnd = bndReg.try_get<ECS::Comps::ModuleBoundary>(boundaryEnt);
+        const auto *bnd =
+            bndReg.try_get<ECS::Comps::ModuleBoundary>(boundaryEnt);
         const auto *bndHandle =
             bndReg.try_get<ECS::Comps::SimEngineHandle>(boundaryEnt);
         if (!bnd || !bndHandle || bndHandle->simId == UUID::null) {
@@ -1677,17 +1688,17 @@ namespace Bess::Core::Canvas::Modules {
         const size_t targetCount =
             isInputBoundary ? bndDef->getOutputPortDescriptor().portCount()
                             : bndDef->getInputPortDescriptor().portCount();
-        size_t currCount =
-            isInputBoundary ? modDef->getInputPortDescriptor().portCount()
-                            : modDef->getOutputPortDescriptor().portCount();
+        size_t currCount = isInputBoundary
+                               ? modDef->getInputPortDescriptor().portCount()
+                               : modDef->getOutputPortDescriptor().portCount();
         if (targetCount >= currCount) {
             return true;
         }
 
-        auto txn = (txnCtx && txnCtx->started &&
-                    session.hasSubSystem<ProjectTx>())
-                       ? session.getSubSystem<ProjectTx>()
-                       : nullptr;
+        auto txn =
+            (txnCtx && txnCtx->started && session.hasSubSystem<ProjectTx>())
+                ? session.getSubSystem<ProjectTx>()
+                : nullptr;
         std::optional<ProjectTx::ScopedTxn> ownerScope;
         if (txn) {
             ownerScope.emplace(txn->beginScope(bnd->ownerSceneId));
@@ -1733,7 +1744,8 @@ namespace Bess::Core::Canvas::Modules {
                                        ? conn->sourcePortId
                                        : conn->startPortId;
                 const entt::entity sEnt = ownerState.findEntity(srcId);
-                const entt::entity dEnt = ownerState.findEntity(conn->endPortId);
+                const entt::entity dEnt =
+                    ownerState.findEntity(conn->endPortId);
                 const auto *sPort =
                     (sEnt != entt::null && ownerReg.valid(sEnt))
                         ? ownerReg.try_get<ECS::Comps::Port>(sEnt)
@@ -1743,9 +1755,8 @@ namespace Bess::Core::Canvas::Modules {
                         ? ownerReg.try_get<ECS::Comps::Port>(dEnt)
                         : nullptr;
                 if (sPort && dPort) {
-                    removedEdges.emplace_back(
-                        Connections::makePortRef(*sPort),
-                        Connections::makePortRef(*dPort));
+                    removedEdges.emplace_back(Connections::makePortRef(*sPort),
+                                              Connections::makePortRef(*dPort));
                 }
             }
 
@@ -1810,7 +1821,8 @@ namespace Bess::Core::Canvas::Modules {
         if (boundaryEnt == entt::null || !bndReg.valid(boundaryEnt)) {
             return false;
         }
-        const auto *bnd = bndReg.try_get<ECS::Comps::ModuleBoundary>(boundaryEnt);
+        const auto *bnd =
+            bndReg.try_get<ECS::Comps::ModuleBoundary>(boundaryEnt);
         if (!bnd) {
             return false;
         }
@@ -1835,8 +1847,8 @@ namespace Bess::Core::Canvas::Modules {
             return false;
         }
 
-        const auto outerPorts = Slots::collectOrderedPorts(
-            ownerState, ownerReg, modEnt, outerDir);
+        const auto outerPorts =
+            Slots::collectOrderedPorts(ownerState, ownerReg, modEnt, outerDir);
         if (outerPorts.empty()) {
             return false;
         }
@@ -1910,8 +1922,8 @@ namespace Bess::Core::Canvas::Modules {
             return;
         }
 
-        const auto outerPorts = Slots::collectOrderedPorts(
-            ownerState, ownerReg, modEnt, outerDir);
+        const auto outerPorts =
+            Slots::collectOrderedPorts(ownerState, ownerReg, modEnt, outerDir);
         for (const entt::entity outerPortEnt : outerPorts) {
             if (ownerReg.get<ECS::Comps::Port>(outerPortEnt).idx != port->idx) {
                 continue;
@@ -1922,10 +1934,10 @@ namespace Bess::Core::Canvas::Modules {
             }
             const UUID outerPortId =
                 ownerReg.get<ECS::Comps::Id>(outerPortEnt).id;
-            auto txn = (txnCtx && txnCtx->started &&
-                        session.hasSubSystem<ProjectTx>())
-                           ? session.getSubSystem<ProjectTx>()
-                           : nullptr;
+            auto txn =
+                (txnCtx && txnCtx->started && session.hasSubSystem<ProjectTx>())
+                    ? session.getSubSystem<ProjectTx>()
+                    : nullptr;
             if (txn) {
                 auto ownerScope = txn->beginScope(bnd->ownerSceneId);
                 auto ch = ownerScope->initChange<ECS::Comps::Label>(
@@ -1938,8 +1950,7 @@ namespace Bess::Core::Canvas::Modules {
                 ownerScope.commit();
             } else {
                 outerLbl->text = newLabel;
-                Slots::relayoutNodePorts(
-                    ownerState, ownerReg, modEnt, nullptr);
+                Slots::relayoutNodePorts(ownerState, ownerReg, modEnt, nullptr);
             }
             return;
         }
@@ -1996,8 +2007,8 @@ namespace Bess::Core::Canvas::Modules {
             return;
         }
 
-        const auto innerPorts = Slots::collectOrderedPorts(
-            innerState, innerReg, bndEnt, innerDir);
+        const auto innerPorts =
+            Slots::collectOrderedPorts(innerState, innerReg, bndEnt, innerDir);
         for (const entt::entity innerPortEnt : innerPorts) {
             if (innerReg.get<ECS::Comps::Port>(innerPortEnt).idx != port->idx) {
                 continue;
@@ -2008,10 +2019,10 @@ namespace Bess::Core::Canvas::Modules {
             }
             const UUID innerPortId =
                 innerReg.get<ECS::Comps::Id>(innerPortEnt).id;
-            auto txn = (txnCtx && txnCtx->started &&
-                        session.hasSubSystem<ProjectTx>())
-                           ? session.getSubSystem<ProjectTx>()
-                           : nullptr;
+            auto txn =
+                (txnCtx && txnCtx->started && session.hasSubSystem<ProjectTx>())
+                    ? session.getSubSystem<ProjectTx>()
+                    : nullptr;
             if (txn) {
                 auto innerScope = txn->beginScope(mod->innerSceneId);
                 auto ch = innerScope->initChange<ECS::Comps::Label>(
@@ -2024,8 +2035,7 @@ namespace Bess::Core::Canvas::Modules {
                 innerScope.commit();
             } else {
                 innerLbl->text = newLabel;
-                Slots::relayoutNodePorts(
-                    innerState, innerReg, bndEnt, nullptr);
+                Slots::relayoutNodePorts(innerState, innerReg, bndEnt, nullptr);
             }
             return;
         }

@@ -506,8 +506,8 @@ fn fs_main_picking(in: VertexOut) -> FragmentOutPicking {
 
         const float fontSize = props.fontSize;
         placed.found = true;
-        placed.advance = glyph->advance > 0.f ? glyph->advance * fontSize
-                                               : fontSize * 0.5f;
+        placed.advance =
+            glyph->advance > 0.f ? glyph->advance * fontSize : fontSize * 0.5f;
 
         if (!glyph->drawable) {
             return placed;

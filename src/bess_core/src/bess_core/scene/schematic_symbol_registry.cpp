@@ -234,8 +234,8 @@ namespace Bess::Core::Canvas {
         }
     }
 
-    void SchematicSymbolRegistry::unregisterByOwner(
-        const std::string &ownerPlugin) {
+    void
+    SchematicSymbolRegistry::unregisterByOwner(const std::string &ownerPlugin) {
         if (ownerPlugin.empty()) {
             return;
         }

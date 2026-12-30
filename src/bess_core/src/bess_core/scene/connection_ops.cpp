@@ -58,12 +58,12 @@ namespace Bess::Core::Canvas::Connections {
             outSeg = segIdx;
             outPos = {0.f, 0.f};
             if (hostCache && hostCache->points.size() >= 2) {
-                outSeg = hostConn.routeMode == ECS::Comps::WireRouteMode::bezier
-                             ? 0u
-                             : std::min<uint32_t>(
-                                   segIdx,
-                                   static_cast<uint32_t>(
-                                       hostCache->points.size() - 2));
+                outSeg =
+                    hostConn.routeMode == ECS::Comps::WireRouteMode::bezier
+                        ? 0u
+                        : std::min<uint32_t>(segIdx,
+                                             static_cast<uint32_t>(
+                                                 hostCache->points.size() - 2));
                 outPos = evalRoutePoint(
                     hostCache->points, hostConn.routeMode, outSeg, outT);
             }
@@ -192,8 +192,7 @@ namespace Bess::Core::Canvas::Connections {
         if (!parent || parent->parentId == UUID::null) {
             return false;
         }
-        const entt::entity parentEnt =
-            resolveParentEntity(state, reg, *parent);
+        const entt::entity parentEnt = resolveParentEntity(state, reg, *parent);
         if (parentEnt == entt::null || !reg.valid(parentEnt)) {
             return false;
         }
@@ -382,9 +381,8 @@ namespace Bess::Core::Canvas::Connections {
         bool bestMatchesPref = false;
         float bestDistSq = maxDistSq;
 
-        auto portView = reg.view<ECS::Comps::Id,
-                                 ECS::Comps::Port,
-                                 ECS::Comps::Transform>();
+        auto portView =
+            reg.view<ECS::Comps::Id, ECS::Comps::Port, ECS::Comps::Transform>();
         for (const auto ent : portView) {
             const auto &idComp = portView.get<ECS::Comps::Id>(ent);
             if (excludePortId != UUID::null && idComp.id == excludePortId) {
@@ -498,7 +496,8 @@ namespace Bess::Core::Canvas::Connections {
 
         if (jointA && portB) {
             if (portB->dir != ::Bess::SimEngine::PortDirection::input) {
-                return {false, "A wire joint can only connect to an input port"};
+                return {false,
+                        "A wire joint can only connect to an input port"};
             }
             startEndpointId = endpointAId;
             endPortId = endpointBId;
@@ -506,7 +505,8 @@ namespace Bess::Core::Canvas::Connections {
             endEnt = entB;
         } else if (portA && jointB) {
             if (portA->dir != ::Bess::SimEngine::PortDirection::input) {
-                return {false, "A wire joint can only connect to an input port"};
+                return {false,
+                        "A wire joint can only connect to an input port"};
             }
             startEndpointId = endpointBId;
             endPortId = endpointAId;
@@ -548,15 +548,17 @@ namespace Bess::Core::Canvas::Connections {
             if (const auto *endConns =
                     reg.try_get<ECS::Comps::PortConnections>(endEnt)) {
                 for (const UUID &existingConnId : endConns->connections) {
-                    const entt::entity connEnt = state.findEntity(existingConnId);
+                    const entt::entity connEnt =
+                        state.findEntity(existingConnId);
                     if (connEnt == entt::null || !reg.valid(connEnt)) {
                         continue;
                     }
                     if (const auto *conn =
                             reg.try_get<ECS::Comps::Connection>(connEnt)) {
                         const UUID existingSrc =
-                            conn->sourcePortId != UUID::null ? conn->sourcePortId
-                                                             : conn->startPortId;
+                            conn->sourcePortId != UUID::null
+                                ? conn->sourcePortId
+                                : conn->startPortId;
                         if (existingSrc == sourcePortId &&
                             conn->endPortId == endPortId) {
                             return {false, "Ports are already connected"};
@@ -586,12 +588,10 @@ namespace Bess::Core::Canvas::Connections {
             if (!srcDef || !dstDef) {
                 return {false, "Missing parent simulation component"};
             }
-            if (srcIsTrigger &&
-                !Slots::canGrowSide(*srcDef, srcPort->dir)) {
+            if (srcIsTrigger && !Slots::canGrowSide(*srcDef, srcPort->dir)) {
                 return {false, "Output port group cannot be expanded"};
             }
-            if (dstIsTrigger &&
-                !Slots::canGrowSide(*dstDef, dstPort->dir)) {
+            if (dstIsTrigger && !Slots::canGrowSide(*dstDef, dstPort->dir)) {
                 return {false, "Input port group cannot be expanded"};
             }
             if (!dstIsTrigger &&
@@ -720,24 +720,23 @@ namespace Bess::Core::Canvas::Connections {
         auto rollbackGrown = [&]() {
             if (grownEndParent != entt::null) {
                 Slots::shrinkPortSide(session,
-                                        sceneId,
-                                        state,
-                                        grownEndParent,
-                                        ::Bess::SimEngine::PortDirection::input,
-                                        false,
-                                        1,
-                                        nullptr);
+                                      sceneId,
+                                      state,
+                                      grownEndParent,
+                                      ::Bess::SimEngine::PortDirection::input,
+                                      false,
+                                      1,
+                                      nullptr);
             }
             if (grownStartParent != entt::null) {
-                Slots::shrinkPortSide(
-                    session,
-                    sceneId,
-                    state,
-                    grownStartParent,
-                    ::Bess::SimEngine::PortDirection::output,
-                    false,
-                    1,
-                    nullptr);
+                Slots::shrinkPortSide(session,
+                                      sceneId,
+                                      state,
+                                      grownStartParent,
+                                      ::Bess::SimEngine::PortDirection::output,
+                                      false,
+                                      1,
+                                      nullptr);
             }
             if (txnScope) {
                 txnScope->cancel();
@@ -747,7 +746,8 @@ namespace Bess::Core::Canvas::Connections {
         // Expand any resize-trigger endpoint inside the same transaction so
         // growth and wiring undo/redo as one atomic step.
         {
-            const entt::entity startCheckEnt = state.findEntity(startEndpointId);
+            const entt::entity startCheckEnt =
+                state.findEntity(startEndpointId);
             if (startCheckEnt != entt::null && reg.valid(startCheckEnt)) {
                 if (const auto *startPort =
                         reg.try_get<ECS::Comps::Port>(startCheckEnt);
@@ -833,7 +833,8 @@ namespace Bess::Core::Canvas::Connections {
             }
         } else {
             if (!sim.connectPorts(srcRef, dstRef, false)) {
-                BESS_WARN("connectPortEntities: SimulationEngine rejected edge");
+                BESS_WARN(
+                    "connectPortEntities: SimulationEngine rejected edge");
                 rollbackGrown();
                 return UUID::null;
             }
@@ -924,9 +925,15 @@ namespace Bess::Core::Canvas::Connections {
         uint32_t clampedSeg = 0;
         float clampedT = 0.5f;
         glm::vec2 jointPos{0.f};
-        resolveClampedJointOnHost(
-            state, reg, hostEnt, *hostConn, segIdx, t, clampedSeg, clampedT,
-            jointPos);
+        resolveClampedJointOnHost(state,
+                                  reg,
+                                  hostEnt,
+                                  *hostConn,
+                                  segIdx,
+                                  t,
+                                  clampedSeg,
+                                  clampedT,
+                                  jointPos);
 
         auto txn = session.getSubSystem<ProjectTx>();
         std::optional<ProjectTx::ScopedTxn> txnScope;
@@ -964,13 +971,14 @@ namespace Bess::Core::Canvas::Connections {
         return jointId;
     }
 
-    std::pair<UUID, UUID> createJointAndConnect(ProjectSession &session,
-                                                const UUID &sceneId,
-                                                const UUID &hostConnId,
-                                                uint32_t segIdx,
-                                                float t,
-                                                const UUID &inputPortId,
-                                                ECS::Comps::WireRouteMode mode) {
+    std::pair<UUID, UUID>
+    createJointAndConnect(ProjectSession &session,
+                          const UUID &sceneId,
+                          const UUID &hostConnId,
+                          uint32_t segIdx,
+                          float t,
+                          const UUID &inputPortId,
+                          ECS::Comps::WireRouteMode mode) {
         auto scene = session.scenes().getSceneWithId(sceneId);
         if (!scene || !scene->getSceneState()) {
             return {UUID::null, UUID::null};
@@ -1018,13 +1026,13 @@ namespace Bess::Core::Canvas::Connections {
                 (parent && parent->parentId != UUID::null)
                     ? state.findEntity(parent->parentId)
                     : entt::null;
-            const UUID newInId = Slots::growPortSide(
-                session,
-                sceneId,
-                state,
-                ownerEnt,
-                ::Bess::SimEngine::PortDirection::input,
-                txnCtx);
+            const UUID newInId =
+                Slots::growPortSide(session,
+                                    sceneId,
+                                    state,
+                                    ownerEnt,
+                                    ::Bess::SimEngine::PortDirection::input,
+                                    txnCtx);
             if (newInId == UUID::null) {
                 if (txnScope) {
                     txnScope->cancel();
@@ -1039,13 +1047,13 @@ namespace Bess::Core::Canvas::Connections {
         if (actualEndEnt == entt::null || !reg.valid(actualEndEnt)) {
             if (grownInputParent != entt::null) {
                 Slots::shrinkPortSide(session,
-                                        sceneId,
-                                        state,
-                                        grownInputParent,
-                                        ::Bess::SimEngine::PortDirection::input,
-                                        false,
-                                        1,
-                                        nullptr);
+                                      sceneId,
+                                      state,
+                                      grownInputParent,
+                                      ::Bess::SimEngine::PortDirection::input,
+                                      false,
+                                      1,
+                                      nullptr);
             }
             if (txnScope) {
                 txnScope->cancel();
@@ -1062,13 +1070,13 @@ namespace Bess::Core::Canvas::Connections {
             BESS_WARN("createJointAndConnect: SimulationEngine rejected edge");
             if (grownInputParent != entt::null) {
                 Slots::shrinkPortSide(session,
-                                        sceneId,
-                                        state,
-                                        grownInputParent,
-                                        ::Bess::SimEngine::PortDirection::input,
-                                        false,
-                                        1,
-                                        nullptr);
+                                      sceneId,
+                                      state,
+                                      grownInputParent,
+                                      ::Bess::SimEngine::PortDirection::input,
+                                      false,
+                                      1,
+                                      nullptr);
             }
             if (txnScope) {
                 txnScope->cancel();
@@ -1081,9 +1089,15 @@ namespace Bess::Core::Canvas::Connections {
         uint32_t clampedSeg = 0;
         float clampedT = 0.5f;
         glm::vec2 jointPos{0.f};
-        resolveClampedJointOnHost(
-            state, reg, hostEnt, *hostConn, segIdx, t, clampedSeg, clampedT,
-            jointPos);
+        resolveClampedJointOnHost(state,
+                                  reg,
+                                  hostEnt,
+                                  *hostConn,
+                                  segIdx,
+                                  t,
+                                  clampedSeg,
+                                  clampedT,
+                                  jointPos);
 
         TxnChange hostChange;
         if (txnCtx) {
@@ -1357,7 +1371,8 @@ namespace Bess::Core::Canvas::Connections {
                 }
             });
 
-        // Prune deleted ports from surviving MonitorNodes so undo restores them.
+        // Prune deleted ports from surviving MonitorNodes so undo restores
+        // them.
         MonitorOps::pruneDeletedPorts(
             reg, toDelete, recordTxn ? txnCtx : nullptr);
 

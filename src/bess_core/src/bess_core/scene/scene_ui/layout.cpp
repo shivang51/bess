@@ -1113,8 +1113,9 @@ namespace Bess::Canvas::UI {
 
     void UINode::applyPositionStyle() {
         if (m_parentId == UUID::null) {
-            // Root node world position is applied directly in syncLayoutFromYoga,
-            // so keep Yoga's root layout origin at (0, 0) to stay position-invariant.
+            // Root node world position is applied directly in
+            // syncLayoutFromYoga, so keep Yoga's root layout origin at (0, 0)
+            // to stay position-invariant.
             YGNodeStyleSetPosition(m_ygNode, YGEdgeTop, YGUndefined);
             YGNodeStyleSetPosition(m_ygNode, YGEdgeLeft, YGUndefined);
             return;

@@ -395,8 +395,9 @@ void bind_scene_ui(py::module_ &m) {
              py::arg_v("caller", UUID::null, "UUID.null"))
         .def("on_draw", &UI::UISceneComponent::onDraw)
         .def("get_type_name", &UI::UISceneComponent::getTypeName)
-        .def("is_focused",
-             [](const UI::UISceneComponent &self) { return self.getFocused(); });
+        .def("is_focused", [](const UI::UISceneComponent &self) {
+            return self.getFocused();
+        });
 
     py::class_<UI::ContainerComp, UI::UISceneComponent, py::smart_holder>(
         m, "ContainerComp")

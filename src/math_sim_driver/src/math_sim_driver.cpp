@@ -648,20 +648,21 @@ namespace Bess::SimEngine::Drivers::Math {
             };
 
         const auto inputDefaults =
-            definition ? definition->getInputPortDescriptor().makeInitialStates()
-                       : std::vector<PortState>{};
+            definition
+                ? definition->getInputPortDescriptor().makeInitialStates()
+                : std::vector<PortState>{};
         const auto outputDefaults =
             definition
                 ? definition->getOutputPortDescriptor().makeInitialStates()
                 : std::vector<PortState>{};
-        padInitialStates(m_initialInputStates,
-                         std::max(m_inputConnections.size(),
-                                  inputDefaults.size()),
-                         inputDefaults);
-        padInitialStates(m_initialOutputStates,
-                         std::max(m_outputConnections.size(),
-                                  outputDefaults.size()),
-                         outputDefaults);
+        padInitialStates(
+            m_initialInputStates,
+            std::max(m_inputConnections.size(), inputDefaults.size()),
+            inputDefaults);
+        padInitialStates(
+            m_initialOutputStates,
+            std::max(m_outputConnections.size(), outputDefaults.size()),
+            outputDefaults);
 
         m_inputStates = m_initialInputStates;
         m_outputStates = m_initialOutputStates;

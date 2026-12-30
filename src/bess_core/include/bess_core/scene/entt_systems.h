@@ -47,8 +47,8 @@ namespace Bess::Core::Canvas::ECS::Systems {
                 if (animator) {
                     const UUID entId = reg.get<ECS::Comps::Id>(entity).id;
                     std::weak_ptr<ISceneState> weakState = m_sceneState;
-                    auto resolveScaleOffset =
-                        [weakState, entId]() -> glm::vec2 * {
+                    auto resolveScaleOffset = [weakState,
+                                               entId]() -> glm::vec2 * {
                         auto state = weakState.lock();
                         if (!state) {
                             return nullptr;
@@ -58,7 +58,8 @@ namespace Bess::Core::Canvas::ECS::Systems {
                         if (ent == entt::null || !r.valid(ent)) {
                             return nullptr;
                         }
-                        auto &fx = r.get_or_emplace<ECS::Comps::VisualEffect>(ent);
+                        auto &fx =
+                            r.get_or_emplace<ECS::Comps::VisualEffect>(ent);
                         return &fx.scaleOffset;
                     };
 
@@ -170,17 +171,20 @@ namespace Bess::Core::Canvas::ECS::Systems {
         UUID compId = UUID::null;
         ::Bess::SimEngine::PortDirection dir =
             ::Bess::SimEngine::PortDirection::none;
-        ::Bess::SimEngine::SignalKind kind = ::Bess::SimEngine::SignalKind::none;
+        ::Bess::SimEngine::SignalKind kind =
+            ::Bess::SimEngine::SignalKind::none;
         int newCount = 0;
     };
 
     // Bridges SimulationEngine live state and structural events into Scene
-    // on the main thread. Skips locking entirely when live revision is unchanged.
+    // on the main thread. Skips locking entirely when live revision is
+    // unchanged.
     class BESS_API SimSyncSystem {
       public:
         SimSyncSystem() = default;
 
-        // Returns true if the registry cache was refreshed from SimulationEngine.
+        // Returns true if the registry cache was refreshed from
+        // SimulationEngine.
         bool sync(entt::registry &reg,
                   const ::Bess::SimEngine::SimulationEngine &sim,
                   const ISceneState *sceneState = nullptr);

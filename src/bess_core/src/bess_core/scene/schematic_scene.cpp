@@ -1,9 +1,9 @@
 #include "bess_core/scene/schematic_scene.h"
-#include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
 #include "bess_core/scene/connection_ops.h"
 #include "bess_core/scene/entt_components.h"
 #include "bess_core/scene/group_ops.h"
 #include "bess_core/scene/monitor_ops.h"
+#include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
 #include "bess_core/scene/schematic_symbol_registry.h"
 #include "bess_core/scene/slot_ops.h"
 #include "bess_core/settings/viewport_theme.h"
@@ -150,9 +150,9 @@ namespace Bess::Core::Canvas {
             frame.size = size;
             frame.zIndex = baseZ;
             frame.color = Core::Renderer::Color(group.color).withAlpha(0.08f);
-            frame.borderColor =
-                isSelected ? ViewportTheme::colors.selectedComp
-                           : schem.componentStroke.withAlpha(0.85f);
+            frame.borderColor = isSelected
+                                    ? ViewportTheme::colors.selectedComp
+                                    : schem.componentStroke.withAlpha(0.85f);
             frame.thickness = glm::vec4(isSelected ? 1.8f : 1.0f);
             frame.radius = glm::vec4(2.f);
             frame.renderPass = Core::Renderer::QuadRenderPass::Transparent;
@@ -217,9 +217,8 @@ namespace Bess::Core::Canvas {
                 baseZ,
                 view,
                 {
-                    .selectedBg =
-                        ViewportTheme::schematicViewColors.componentFill
-                            .withAlpha(0.85f),
+                    .selectedBg = ViewportTheme::schematicViewColors
+                                      .componentFill.withAlpha(0.85f),
                     .selectedBorder = ViewportTheme::colors.selectedComp,
                     .themeTextColor = ViewportTheme::schematicViewColors.text,
                     .cornerRadius = 2.f,
@@ -335,21 +334,19 @@ namespace Bess::Core::Canvas {
                 glm::vec2 p1{0.f};
                 if (!SchematicScene::getPortSchematicPos(
                         sceneState, reg, portEnt, p1)) {
-                    const glm::vec3 fallback3 =
-                        Connections::getEntityWorldPos(
-                            sceneState, reg, portEnt);
+                    const glm::vec3 fallback3 = Connections::getEntityWorldPos(
+                        sceneState, reg, portEnt);
                     p1 = {fallback3.x, fallback3.y};
                 }
                 const std::vector<glm::vec2> leaderPts{
                     anchorPos, {p1.x, anchorPos.y}, p1};
-                Connections::drawWirePath(
-                    view.renderer,
-                    leaderPts,
-                    ECS::Comps::WireRouteMode::orthogonal,
-                    sigColor.withAlpha(0.80f),
-                    1.3f,
-                    kProbeLeaderZ,
-                    PickingId::invalid());
+                Connections::drawWirePath(view.renderer,
+                                          leaderPts,
+                                          ECS::Comps::WireRouteMode::orthogonal,
+                                          sigColor.withAlpha(0.80f),
+                                          1.3f,
+                                          kProbeLeaderZ,
+                                          PickingId::invalid());
             }
         }
     } // namespace
@@ -707,9 +704,8 @@ namespace Bess::Core::Canvas {
                                               tf.scale + glm::vec2(40.f))) {
                 continue;
             }
-            const bool isSelected =
-                view.viewportCtx != nullptr &&
-                reg.all_of<ECS::Comps::Selected>(entity);
+            const bool isSelected = view.viewportCtx != nullptr &&
+                                    reg.all_of<ECS::Comps::Selected>(entity);
 
             if (reg.all_of<ECS::Comps::SimEngineHandle>(entity)) {
                 drawSimNode(reg, entity, tf, isSelected, baseZ, view);
@@ -735,18 +731,25 @@ namespace Bess::Core::Canvas {
                               m_imageSliceStride,
                               view);
             } else if (reg.all_of<ECS::Comps::MonitorNode>(entity)) {
-                MonitorOps::drawMonitor(
-                    *m_sceneState, reg, entity, tf, isSelected, baseZ, view, false);
+                MonitorOps::drawMonitor(*m_sceneState,
+                                        reg,
+                                        entity,
+                                        tf,
+                                        isSelected,
+                                        baseZ,
+                                        view,
+                                        false);
             }
         }
     }
 
-    void SchematicScene::drawSimNode(entt::registry &reg,
-                                     entt::entity entity,
-                                     const ECS::Comps::Transform & /*transform*/,
-                                     bool isSelected,
-                                     float baseZ,
-                                     View2D &view) {
+    void
+    SchematicScene::drawSimNode(entt::registry &reg,
+                                entt::entity entity,
+                                const ECS::Comps::Transform & /*transform*/,
+                                bool isSelected,
+                                float baseZ,
+                                View2D &view) {
         const auto &handle = reg.get<ECS::Comps::SimEngineHandle>(entity);
         const auto *labelComp = reg.try_get<ECS::Comps::Label>(entity);
         const std::string displayName =
@@ -803,17 +806,16 @@ namespace Bess::Core::Canvas {
         // Draw pin leads slightly behind the filled symbol body so any inward
         // inset into curved gates (OR/NOR/XOR/XNOR) meets flush with zero gap.
         for (const auto &p : layout.ports) {
-            const PickingId portPickId{
-                .runtimeId = static_cast<uint32_t>(p.entity)};
+            const PickingId portPickId{.runtimeId =
+                                           static_cast<uint32_t>(p.entity)};
             const auto *stateCache =
                 reg.try_get<ECS::Comps::PortStateCache>(p.entity);
             const bool isHovered =
                 reg.all_of<ECS::Comps::EntityHovered>(p.entity);
 
             const Renderer::Color pinColor =
-                isHovered
-                    ? ViewportTheme::colors.selectedComp
-                    : resolveSchematicSignalColor(stateCache, true);
+                isHovered ? ViewportTheme::colors.selectedComp
+                          : resolveSchematicSignalColor(stateCache, true);
 
             // Slight alpha (< 1.0) keeps pin leads in the unified sorted
             // transparent pass right below the filled body.
@@ -826,7 +828,8 @@ namespace Bess::Core::Canvas {
                 .id = portPickId,
             });
 
-            // Forgiving invisible hit disc at the pin tip for effortless wiring.
+            // Forgiving invisible hit disc at the pin tip for effortless
+            // wiring.
             Core::Renderer::CircleProps hit;
             hit.position = p.tipPos;
             hit.radius = 6.f;
@@ -837,7 +840,8 @@ namespace Bess::Core::Canvas {
             hit.id = portPickId;
             view.renderer->drawCircle(hit);
 
-            // Show subtle terminal tip marker only when hovered or while wiring.
+            // Show subtle terminal tip marker only when hovered or while
+            // wiring.
             if (isHovered || isWiring) {
                 Core::Renderer::CircleProps tip;
                 tip.position = p.tipPos;
@@ -924,12 +928,12 @@ namespace Bess::Core::Canvas {
                     : std::format("{} [{}]", displayName, valueText);
 
             constexpr float kTermFontSize = 8.5f;
-            const glm::vec2 txtSz = view.renderer->measureText(
-                text, {.fontSize = kTermFontSize});
+            const glm::vec2 txtSz =
+                view.renderer->measureText(text, {.fontSize = kTermFontSize});
             const float txtOffY = view.renderer->textCenterOffsetY(
                 text, {.fontSize = kTermFontSize});
-            const float xShift = isInputTerm ? -body.size.x * 0.06f
-                                             : body.size.x * 0.06f;
+            const float xShift =
+                isInputTerm ? -body.size.x * 0.06f : body.size.x * 0.06f;
             view.renderer->drawFont(
                 text,
                 {
@@ -1003,9 +1007,8 @@ namespace Bess::Core::Canvas {
                     pLbl->text, {.fontSize = kPinFontSize});
                 const float offY = view.renderer->textCenterOffsetY(
                     pLbl->text, {.fontSize = kPinFontSize});
-                const float lblX =
-                    p.isInput ? (body.leftEdge + 4.f)
-                              : (body.rightEdge - 4.f - lblSz.x);
+                const float lblX = p.isInput ? (body.leftEdge + 4.f)
+                                             : (body.rightEdge - 4.f - lblSz.x);
                 view.renderer->drawFont(
                     pLbl->text,
                     {
@@ -1077,13 +1080,13 @@ namespace Bess::Core::Canvas {
             }
 
             if (reg.all_of<ECS::Comps::Port>(endEnt)) {
-                routeIn.hasEndBounds = SchematicScene::getPortSchematicPos(
-                    state,
-                    reg,
-                    endEnt,
-                    routeIn.endPos,
-                    &routeIn.endParentPos,
-                    &routeIn.endParentSize);
+                routeIn.hasEndBounds =
+                    SchematicScene::getPortSchematicPos(state,
+                                                        reg,
+                                                        endEnt,
+                                                        routeIn.endPos,
+                                                        &routeIn.endParentPos,
+                                                        &routeIn.endParentSize);
                 if (!routeIn.hasEndBounds) {
                     routeIn.endPos = resolveEndpoint(endEnt);
                 }
@@ -1122,12 +1125,12 @@ namespace Bess::Core::Canvas {
         return getEntityWorldPos2D(state, reg, jointEnt);
     }
 
-    bool SchematicScene::computeConnectionRoute(
-        const ISceneState &state,
-        const entt::registry &reg,
-        entt::entity connEnt,
-        std::vector<glm::vec2> &outPoints,
-        int depth) {
+    bool
+    SchematicScene::computeConnectionRoute(const ISceneState &state,
+                                           const entt::registry &reg,
+                                           entt::entity connEnt,
+                                           std::vector<glm::vec2> &outPoints,
+                                           int depth) {
         outPoints.clear();
         if (depth >= 16 || connEnt == entt::null || !reg.valid(connEnt)) {
             return false;
@@ -1165,8 +1168,8 @@ namespace Bess::Core::Canvas {
             if (getPortSchematicPos(*m_sceneState, reg, endpointEnt, tip)) {
                 return tip;
             }
-            const glm::vec3 fallback = Connections::getEntityWorldPos(
-                *m_sceneState, reg, endpointEnt);
+            const glm::vec3 fallback =
+                Connections::getEntityWorldPos(*m_sceneState, reg, endpointEnt);
             return {fallback.x, fallback.y};
         }
         if (const auto *joint =
@@ -1181,13 +1184,13 @@ namespace Bess::Core::Canvas {
                 if (it != m_schematicWireCaches.end() &&
                     it->second.points.size() >= 2 && hostConn) {
                     return Connections::evalRoutePoint(it->second.points,
-                                                         hostConn->routeMode,
-                                                         joint->segIdx,
-                                                         joint->t);
+                                                       hostConn->routeMode,
+                                                       joint->segIdx,
+                                                       joint->t);
                 }
             }
-            const glm::vec3 fallback = Connections::getJointWorldPos(
-                *m_sceneState, reg, endpointEnt);
+            const glm::vec3 fallback =
+                Connections::getJointWorldPos(*m_sceneState, reg, endpointEnt);
             return {fallback.x, fallback.y};
         }
         const glm::vec3 fallback =
@@ -1311,9 +1314,8 @@ namespace Bess::Core::Canvas {
                 }
             }
 
-            const bool isSelected =
-                view.viewportCtx != nullptr &&
-                reg.all_of<ECS::Comps::Selected>(entity);
+            const bool isSelected = view.viewportCtx != nullptr &&
+                                    reg.all_of<ECS::Comps::Selected>(entity);
             const auto *hoveredComp =
                 reg.try_get<ECS::Comps::EntityHovered>(entity);
             const bool isHovered = hoveredComp != nullptr;
@@ -1378,9 +1380,8 @@ namespace Bess::Core::Canvas {
                 continue;
             }
 
-            const bool isSelected =
-                view.viewportCtx != nullptr &&
-                reg.all_of<ECS::Comps::Selected>(entity);
+            const bool isSelected = view.viewportCtx != nullptr &&
+                                    reg.all_of<ECS::Comps::Selected>(entity);
             const bool isHovered =
                 reg.all_of<ECS::Comps::EntityHovered>(entity);
 
@@ -1446,9 +1447,8 @@ namespace Bess::Core::Canvas {
             routeIn.endParentPos = connCtx.endParentPos;
             routeIn.endParentSize = connCtx.endParentSize;
             routeIn.hasStartBounds = glm::length(connCtx.startParentSize) > 0.f;
-            routeIn.hasEndBounds =
-                connCtx.hasHoverTarget &&
-                glm::length(connCtx.endParentSize) > 0.f;
+            routeIn.hasEndBounds = connCtx.hasHoverTarget &&
+                                   glm::length(connCtx.endParentSize) > 0.f;
         } else {
             routeIn.startPos = connCtx.endWorldPos;
             routeIn.endPos = connCtx.startWorldPos;
@@ -1456,27 +1456,27 @@ namespace Bess::Core::Canvas {
             routeIn.startParentSize = connCtx.endParentSize;
             routeIn.endParentPos = connCtx.startParentPos;
             routeIn.endParentSize = connCtx.startParentSize;
-            routeIn.hasStartBounds =
-                connCtx.hasHoverTarget &&
-                glm::length(connCtx.endParentSize) > 0.f;
+            routeIn.hasStartBounds = connCtx.hasHoverTarget &&
+                                     glm::length(connCtx.endParentSize) > 0.f;
             routeIn.hasEndBounds = glm::length(connCtx.startParentSize) > 0.f;
         }
         routeIn.mode = ECS::Comps::WireRouteMode::orthogonal;
 
         std::vector<glm::vec2> previewPoints;
-        const bool hasPreviewWire = Connections::computeConnectionPreviewRoute(
-            routeIn,
-            connCtx.hasHoverTarget,
-            connCtx.startWorldPos,
-            connCtx.endWorldPos,
-            previewPoints);
+        const bool hasPreviewWire =
+            Connections::computeConnectionPreviewRoute(routeIn,
+                                                       connCtx.hasHoverTarget,
+                                                       connCtx.startWorldPos,
+                                                       connCtx.endWorldPos,
+                                                       previewPoints);
 
         Renderer::Color color = ViewportTheme::colors.ghostWire;
         if (connCtx.hasHoverTarget) {
-            color = connCtx.canConnectTarget
-                        ? ViewportTheme::schematicViewColors.activeSignal
-                              .withAlpha(0.85f)
-                        : ViewportTheme::colors.error.withAlpha(0.85f);
+            color =
+                connCtx.canConnectTarget
+                    ? ViewportTheme::schematicViewColors.activeSignal.withAlpha(
+                          0.85f)
+                    : ViewportTheme::colors.error.withAlpha(0.85f);
         }
 
         if (hasPreviewWire) {

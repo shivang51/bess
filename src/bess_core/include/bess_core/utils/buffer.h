@@ -144,7 +144,8 @@ namespace Bess::Core::Utils {
     inline void readBytes(Buffer &buf, std::vector<T> &vec) {
         uint64_t len = 0;
         readBytes(buf, len);
-        // Guard against bogus lengths before resizing (each element is >= 1 byte).
+        // Guard against bogus lengths before resizing (each element is >= 1
+        // byte).
         if (len > buf.remaining()) {
             throw std::out_of_range(
                 "Corrupt vector length exceeds remaining buffer bytes");

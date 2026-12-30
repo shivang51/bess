@@ -1,5 +1,5 @@
-#include "bess_core/scene/entt_systems.h"
 #include "bess_core/scene/connection_ops.h"
+#include "bess_core/scene/entt_systems.h"
 #include "bess_core/scene/scene_base.h"
 
 #include <algorithm>
@@ -7,15 +7,14 @@
 
 namespace Bess::Core::Canvas::ECS::Systems {
     namespace {
+        using ::Bess::SimEngine::PortDirection;
         using ::Bess::SimEngine::PortState;
         using ::Bess::SimEngine::SignalKind;
-        using ::Bess::SimEngine::PortDirection;
         using ::Bess::SimEngine::SimulationEngine;
 
         bool samePortState(const PortState &lhs, const PortState &rhs) {
             if (lhs.signalKind != rhs.signalKind ||
-                lhs.connState != rhs.connState ||
-                lhs.state != rhs.state) {
+                lhs.connState != rhs.connState || lhs.state != rhs.state) {
                 return false;
             }
 
@@ -68,8 +67,8 @@ namespace Bess::Core::Canvas::ECS::Systems {
             probeView.each([&](entt::entity probeEnt,
                                const ECS::Comps::PortProbe &probe) {
                 if (probe.probedPortId == UUID::null) {
-                    if (auto *hist =
-                            reg.try_get<ECS::Comps::PortProbeHistory>(probeEnt)) {
+                    if (auto *hist = reg.try_get<ECS::Comps::PortProbeHistory>(
+                            probeEnt)) {
                         hist->samples.clear();
                     }
                     return;
@@ -89,13 +88,13 @@ namespace Bess::Core::Canvas::ECS::Systems {
 
                 auto &hist =
                     reg.get_or_emplace<ECS::Comps::PortProbeHistory>(probeEnt);
-                if (!hist.samples.empty() &&
-                    portCache->state.lastChangeTime <
-                        hist.samples.back().time) {
+                if (!hist.samples.empty() && portCache->state.lastChangeTime <
+                                                 hist.samples.back().time) {
                     hist.samples.clear();
                 }
                 if (hist.samples.empty() ||
-                    !samePortState(hist.samples.back().state, portCache->state)) {
+                    !samePortState(hist.samples.back().state,
+                                   portCache->state)) {
                     hist.samples.push_back(ECS::Comps::PortProbeSample{
                         .time = portCache->state.lastChangeTime,
                         .state = portCache->state,
@@ -191,8 +190,7 @@ namespace Bess::Core::Canvas::ECS::Systems {
             reg.get_or_emplace<ECS::Comps::PortStateCache>(portEnt);
         portCache.state = freshState;
 
-        auto &hist =
-            reg.get_or_emplace<ECS::Comps::PortProbeHistory>(probeEnt);
+        auto &hist = reg.get_or_emplace<ECS::Comps::PortProbeHistory>(probeEnt);
         if (!hist.samples.empty() &&
             freshState.lastChangeTime < hist.samples.back().time) {
             hist.samples.clear();
@@ -220,8 +218,7 @@ namespace Bess::Core::Canvas::ECS::Systems {
         if (probeEnt == entt::null || !reg.valid(probeEnt)) {
             return;
         }
-        if (auto *hist =
-                reg.try_get<ECS::Comps::PortProbeHistory>(probeEnt)) {
+        if (auto *hist = reg.try_get<ECS::Comps::PortProbeHistory>(probeEnt)) {
             hist->samples.clear();
         }
     }
@@ -240,9 +237,8 @@ namespace Bess::Core::Canvas::ECS::Systems {
         if (m_pendingPortEvents.empty()) {
             return;
         }
-        out.insert(out.end(),
-                   m_pendingPortEvents.begin(),
-                   m_pendingPortEvents.end());
+        out.insert(
+            out.end(), m_pendingPortEvents.begin(), m_pendingPortEvents.end());
         m_pendingPortEvents.clear();
     }
 } // namespace Bess::Core::Canvas::ECS::Systems

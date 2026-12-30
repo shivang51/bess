@@ -120,8 +120,8 @@ namespace Bess::Wgpu::Text {
                     std::max(place.metrics.lineHeight, projected);
             }
             place.letterSpacingPx = props.letterSpacing * space.pixelsPerWorldX;
-            const BitmapGlyph *spaceGlyph = atlas.ensureGlyph(
-                static_cast<uint32_t>(' '), place.pixelSize);
+            const BitmapGlyph *spaceGlyph =
+                atlas.ensureGlyph(static_cast<uint32_t>(' '), place.pixelSize);
             place.spaceAdvancePx =
                 spaceGlyph != nullptr && spaceGlyph->advance > 0.f
                     ? spaceGlyph->advance
@@ -631,9 +631,8 @@ fn fs_main_picking(in: VertexOut) -> FragmentOutPicking {
         std::vector<KeptGlyph> keep;
         keep.reserve(m_glyphs.size());
         for (const auto &entry : m_glyphs) {
-            keep.push_back(
-                {.codepoint = entry.second.codepoint,
-                 .pixelSize = entry.second.pixelSize});
+            keep.push_back({.codepoint = entry.second.codepoint,
+                            .pixelSize = entry.second.pixelSize});
         }
 
         m_glyphs.clear();
@@ -1093,14 +1092,14 @@ fn fs_main_picking(in: VertexOut) -> FragmentOutPicking {
 
             if (!glyph->drawable && glyph->advance <= 0.f &&
                 msdfAtlas != nullptr) {
-                const MsdfPlacedGlyph placed = placeMsdfCodepoint(
-                    codepoint,
-                    pixelSpace.pixelToWorld(pen),
-                    props,
-                    *msdfAtlas,
-                    msdfBatch,
-                    submitOrder,
-                    scissor);
+                const MsdfPlacedGlyph placed =
+                    placeMsdfCodepoint(codepoint,
+                                       pixelSpace.pixelToWorld(pen),
+                                       props,
+                                       *msdfAtlas,
+                                       msdfBatch,
+                                       submitOrder,
+                                       scissor);
                 if (placed.found) {
                     pen.x += placed.advance *
                              std::max(pixelSpace.pixelsPerWorldX, 0.0001f);
@@ -1144,8 +1143,7 @@ fn fs_main_picking(in: VertexOut) -> FragmentOutPicking {
             const float advancePx =
                 glyph->advance > 0.f
                     ? glyph->advance
-                    : (glyph->drawable ? std::max(projected * 0.5f, 1.f)
-                                       : 0.f);
+                    : (glyph->drawable ? std::max(projected * 0.5f, 1.f) : 0.f);
             pen.x += advancePx + place.letterSpacingPx;
         }
 
@@ -1228,7 +1226,8 @@ fn fs_main_picking(in: VertexOut) -> FragmentOutPicking {
                 if (placed.found) {
                     const float scale =
                         std::max(pixelSpace.pixelsPerWorldX, 0.0001f);
-                    const float glyphLeft = lineAdvance + (placed.inkLeft * scale);
+                    const float glyphLeft =
+                        lineAdvance + (placed.inkLeft * scale);
                     const float glyphRight =
                         lineAdvance + (placed.inkRight * scale);
                     if (hasLineInk) {
@@ -1239,7 +1238,8 @@ fn fs_main_picking(in: VertexOut) -> FragmentOutPicking {
                         lineInkMax = glyphRight;
                         hasLineInk = true;
                     }
-                    lineAdvance += (placed.advance * scale) + place.letterSpacingPx;
+                    lineAdvance +=
+                        (placed.advance * scale) + place.letterSpacingPx;
                     continue;
                 }
             }
@@ -1260,8 +1260,7 @@ fn fs_main_picking(in: VertexOut) -> FragmentOutPicking {
             const float advancePx =
                 glyph->advance > 0.f
                     ? glyph->advance
-                    : (glyph->drawable ? std::max(projected * 0.5f, 1.f)
-                                       : 0.f);
+                    : (glyph->drawable ? std::max(projected * 0.5f, 1.f) : 0.f);
             lineAdvance += advancePx + place.letterSpacingPx;
         }
 

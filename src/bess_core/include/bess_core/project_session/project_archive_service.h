@@ -29,7 +29,8 @@ namespace Bess {
             static constexpr uint16_t kFormatVersion = 1;
             static constexpr size_t kHeaderSize = 24;
 
-            static constexpr std::array<char, 4> kChunkMeta = {'M', 'E', 'T', 'A'};
+            static constexpr std::array<char, 4> kChunkMeta = {
+                'M', 'E', 'T', 'A'};
             static constexpr std::array<char, 4> kChunkSimEngine = {
                 'S', 'I', 'M', 'E'};
             static constexpr std::array<char, 4> kChunkScene = {
@@ -78,7 +79,8 @@ namespace Bess {
                                            size_t maxBytes,
                                            bool mkDirs = false) const;
 
-            // Reads an archive file into `out`, rejecting files over `maxBytes`.
+            // Reads an archive file into `out`, rejecting files over
+            // `maxBytes`.
             [[nodiscard]] Status readFile(const std::filesystem::path &path,
                                           Utils::Buffer &out,
                                           size_t maxBytes) const;

@@ -1,8 +1,8 @@
 #include "bess_core/scene/slot_ops.h"
-#include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
 #include "bess_core/scene/component_extension_registry.h"
 #include "bess_core/scene/connection_ops.h"
 #include "bess_core/scene/module_ops.h"
+#include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
 #include "common/logger.h"
 #include "component_catalog.h"
 #include "simulation_engine.h"
@@ -78,9 +78,8 @@ namespace Bess::Core::Canvas::Slots {
         PortDescriptor
         descriptorFor(const ::Bess::SimEngine::Drivers::CompDef &def,
                       PortDirection dir) {
-            return dir == PortDirection::input
-                       ? def.getInputPortDescriptor()
-                       : def.getOutputPortDescriptor();
+            return dir == PortDirection::input ? def.getInputPortDescriptor()
+                                               : def.getOutputPortDescriptor();
         }
 
         std::pair<entt::entity, UUID>
@@ -127,8 +126,7 @@ namespace Bess::Core::Canvas::Slots {
                 reg.emplace<ECS::Comps::Parent>(portEnt, parentId, parentEnt);
             auto &portComp = reg.emplace<ECS::Comps::Port>(
                 portEnt, dir, kind, simId, idx, false);
-            auto &connsComp =
-                reg.emplace<ECS::Comps::PortConnections>(portEnt);
+            auto &connsComp = reg.emplace<ECS::Comps::PortConnections>(portEnt);
 
             if (txnCtx && txnCtx->started) {
                 auto recordCreate = [&]<typename TComp>(TComp &comp) {
@@ -343,8 +341,7 @@ namespace Bess::Core::Canvas::Slots {
             portId == UUID::null) {
             return false;
         }
-        if (const auto *pc =
-                reg.try_get<ECS::Comps::PortConnections>(portEnt);
+        if (const auto *pc = reg.try_get<ECS::Comps::PortConnections>(portEnt);
             pc && !pc->connections.empty()) {
             return true;
         }
@@ -514,36 +511,34 @@ namespace Bess::Core::Canvas::Slots {
             (-tf->scale.y * 0.5f) + styles.headerHeight + styles.paddingY +
             (::Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE * 0.5f);
 
-        auto placePort = [&](entt::entity pEnt,
-                             const UUID &pId,
-                             float x,
-                             size_t rowIdx) {
-            if (pEnt == entt::null || !reg.valid(pEnt)) {
-                return;
-            }
-            auto *pTf = reg.try_get<ECS::Comps::Transform>(pEnt);
-            if (!pTf) {
-                return;
-            }
-            const float targetY =
-                startY + (::Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE *
-                          static_cast<float>(rowIdx));
-            if (std::abs(pTf->position.x - x) <= 0.01f &&
-                std::abs(pTf->position.y - targetY) <= 0.01f) {
-                return;
-            }
-            TxnChange ch;
-            if (txnCtx && txnCtx->started) {
-                ch = txnCtx->initChange<ECS::Comps::Transform>(
-                    pId, ChangeType::update);
-            }
-            pTf->position.x = x;
-            pTf->position.y = targetY;
-            if (txnCtx && txnCtx->started) {
-                ch.valPtr = pTf;
-                txnCtx->submitChange(ch);
-            }
-        };
+        auto placePort =
+            [&](entt::entity pEnt, const UUID &pId, float x, size_t rowIdx) {
+                if (pEnt == entt::null || !reg.valid(pEnt)) {
+                    return;
+                }
+                auto *pTf = reg.try_get<ECS::Comps::Transform>(pEnt);
+                if (!pTf) {
+                    return;
+                }
+                const float targetY =
+                    startY + (::Bess::Canvas::Styles::SIM_COMP_SLOT_ROW_SIZE *
+                              static_cast<float>(rowIdx));
+                if (std::abs(pTf->position.x - x) <= 0.01f &&
+                    std::abs(pTf->position.y - targetY) <= 0.01f) {
+                    return;
+                }
+                TxnChange ch;
+                if (txnCtx && txnCtx->started) {
+                    ch = txnCtx->initChange<ECS::Comps::Transform>(
+                        pId, ChangeType::update);
+                }
+                pTf->position.x = x;
+                pTf->position.y = targetY;
+                if (txnCtx && txnCtx->started) {
+                    ch.valPtr = pTf;
+                    txnCtx->submitChange(ch);
+                }
+            };
 
         for (size_t i = 0; i < inReal.size(); ++i) {
             placePort(inReal[i].second.first,
@@ -552,10 +547,8 @@ namespace Bess::Core::Canvas::Slots {
                       i);
         }
         if (inTrigger.first != entt::null) {
-            placePort(inTrigger.first,
-                      inTrigger.second,
-                      -edgeOffset,
-                      inReal.size());
+            placePort(
+                inTrigger.first, inTrigger.second, -edgeOffset, inReal.size());
         }
 
         for (size_t i = 0; i < outReal.size(); ++i) {
@@ -586,7 +579,8 @@ namespace Bess::Core::Canvas::Slots {
         auto *handle = reg.try_get<ECS::Comps::SimEngineHandle>(nodeEnt);
         const auto *idComp = reg.try_get<ECS::Comps::Id>(nodeEnt);
         auto *childrenComp = reg.try_get<ECS::Comps::Children>(nodeEnt);
-        if (!handle || !idComp || !childrenComp || handle->simId == UUID::null) {
+        if (!handle || !idComp || !childrenComp ||
+            handle->simId == UUID::null) {
             return UUID::null;
         }
 
@@ -766,8 +760,7 @@ namespace Bess::Core::Canvas::Slots {
         // record undoable deleteConnection ops without mutating ECS if the
         // driver rejects the resize.
         const OrderedSet<UUID> attachedDependents =
-            Connections::collectAttachedConnections(
-                state, reg, portsToRemove);
+            Connections::collectAttachedConnections(state, reg, portsToRemove);
         std::vector<std::pair<PortRef, PortRef>> removedSimEdges;
         for (const UUID &depId : attachedDependents) {
             const entt::entity depEnt = state.findEntity(depId);
@@ -783,14 +776,12 @@ namespace Bess::Core::Canvas::Slots {
                                    : conn->startPortId;
             const entt::entity srcEnt = state.findEntity(srcId);
             const entt::entity dstEnt = state.findEntity(conn->endPortId);
-            const auto *srcPort =
-                (srcEnt != entt::null && reg.valid(srcEnt))
-                    ? reg.try_get<ECS::Comps::Port>(srcEnt)
-                    : nullptr;
-            const auto *dstPort =
-                (dstEnt != entt::null && reg.valid(dstEnt))
-                    ? reg.try_get<ECS::Comps::Port>(dstEnt)
-                    : nullptr;
+            const auto *srcPort = (srcEnt != entt::null && reg.valid(srcEnt))
+                                      ? reg.try_get<ECS::Comps::Port>(srcEnt)
+                                      : nullptr;
+            const auto *dstPort = (dstEnt != entt::null && reg.valid(dstEnt))
+                                      ? reg.try_get<ECS::Comps::Port>(dstEnt)
+                                      : nullptr;
             if (srcPort && dstPort && !srcPort->isResizeTrigger &&
                 !dstPort->isResizeTrigger) {
                 removedSimEdges.emplace_back(
@@ -877,7 +868,8 @@ namespace Bess::Core::Canvas::Slots {
         if (!handle || handle->simId == UUID::null) {
             return 0;
         }
-        const auto liveDef = session.sim().getComponentDefinition(handle->simId);
+        const auto liveDef =
+            session.sim().getComponentDefinition(handle->simId);
         if (!liveDef) {
             return 0;
         }
@@ -892,8 +884,7 @@ namespace Bess::Core::Canvas::Slots {
             const size_t minCount = resolveMinAutoShrinkCount(*liveDef, dir);
             size_t guard = 0;
             while (guard++ < kMaxResizablePorts &&
-                   canShrinkSide(
-                       state, reg, nodeEnt, dir, false, minCount)) {
+                   canShrinkSide(state, reg, nodeEnt, dir, false, minCount)) {
                 if (!shrinkPortSide(session,
                                     sceneId,
                                     state,

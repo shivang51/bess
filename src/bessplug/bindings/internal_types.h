@@ -9,8 +9,7 @@ namespace Bess::Py {
 
         OwnedPyObject() = default;
 
-        explicit OwnedPyObject(pybind11::object obj)
-            : value(std::move(obj)) {
+        explicit OwnedPyObject(pybind11::object obj) : value(std::move(obj)) {
         }
 
         pybind11::object get() const {

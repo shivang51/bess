@@ -258,8 +258,8 @@ namespace Bess::UI {
         }
 
         if (probes.empty()) {
-            ImGui::TextDisabled(
-                "Add a Probe to the scene to inspect digital or scalar signals.");
+            ImGui::TextDisabled("Add a Probe to the scene to inspect digital "
+                                "or scalar signals.");
         }
 
         std::vector<std::pair<int, LabeledSignal>> activeSignals;
@@ -367,9 +367,8 @@ namespace Bess::UI {
         } else if (s_data.autoFollow) {
             const double span =
                 std::max(0.1,
-                         s_data.xMax > s_data.xMin
-                             ? (s_data.xMax - s_data.xMin)
-                             : s_data.windowSpan);
+                         s_data.xMax > s_data.xMin ? (s_data.xMax - s_data.xMin)
+                                                   : s_data.windowSpan);
             s_data.windowSpan = span;
             if (latestT > s_data.xMax) {
                 s_data.xMax = latestT;
@@ -393,8 +392,7 @@ namespace Bess::UI {
             const auto &signal = signals[i].second;
             const bool isLast = (i + 1 == numSignals);
             const float height = plotHeight + (isLast ? 24.f : 0.f);
-            const std::string plotId =
-                std::format("##probe_plot_{}", traceId);
+            const std::string plotId = std::format("##probe_plot_{}", traceId);
 
             if (ImPlot::BeginPlot(plotId.c_str(),
                                   ImVec2(-1, height),
@@ -419,11 +417,12 @@ namespace Bess::UI {
                         }
                         const double range = yMax - yMin;
                         const double pad =
-                            range > 1e-9
-                                ? range * 0.15
-                                : std::max(1.0, std::abs(yMin) * 0.25);
-                        ImPlot::SetupAxisLimits(
-                            ImAxis_Y1, yMin - pad, yMax + pad, ImGuiCond_Always);
+                            range > 1e-9 ? range * 0.15
+                                         : std::max(1.0, std::abs(yMin) * 0.25);
+                        ImPlot::SetupAxisLimits(ImAxis_Y1,
+                                                yMin - pad,
+                                                yMax + pad,
+                                                ImGuiCond_Always);
                     } else {
                         ImPlot::SetupAxisLimits(
                             ImAxis_Y1, -1.0, 1.0, ImGuiCond_Always);

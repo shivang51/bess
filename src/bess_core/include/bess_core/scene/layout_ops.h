@@ -25,9 +25,9 @@ namespace Bess::Core::Canvas::Layout {
 
     // Arranges simulated entities left-to-right by signal rank and records any
     // transform or wire-segment updates into txnCtx when a transaction is open.
-    BESS_API HierarchicalLayoutResult applyHierarchicalLayout(
-        ISceneState &sceneState,
-        ::Bess::SimEngine::SimulationEngine &simEngine,
-        TxnContext *txnCtx = nullptr,
-        const HierarchicalLayoutOptions &options = {});
+    BESS_API HierarchicalLayoutResult
+    applyHierarchicalLayout(ISceneState &sceneState,
+                            ::Bess::SimEngine::SimulationEngine &simEngine,
+                            TxnContext *txnCtx = nullptr,
+                            const HierarchicalLayoutOptions &options = {});
 } // namespace Bess::Core::Canvas::Layout

@@ -127,13 +127,13 @@ namespace Bess::Core::Canvas::SceneBinarySerializer {
 
         auto &reg = sceneState->getRegistry();
         std::vector<std::pair<uint64_t, entt::entity>> orderedEntities;
-        reg.view<ECS::Comps::Id>().each(
-            [&](entt::entity ent, const ECS::Comps::Id &idComp) {
-                if (idComp.id != UUID::null) {
-                    orderedEntities.emplace_back(
-                        static_cast<uint64_t>(idComp.id), ent);
-                }
-            });
+        reg.view<ECS::Comps::Id>().each([&](entt::entity ent,
+                                            const ECS::Comps::Id &idComp) {
+            if (idComp.id != UUID::null) {
+                orderedEntities.emplace_back(static_cast<uint64_t>(idComp.id),
+                                             ent);
+            }
+        });
         // Sort by UUID so repeated saves produce identical bytes.
         std::ranges::sort(orderedEntities, [](const auto &a, const auto &b) {
             return a.first < b.first;
@@ -255,9 +255,8 @@ namespace Bess::Core::Canvas::SceneBinarySerializer {
                     if (!in.canRead(byteLen)) {
                         return Status::fail(
                             Err::parse,
-                            std::format(
-                                "Truncated payload for component '{}'",
-                                compName));
+                            std::format("Truncated payload for component '{}'",
+                                        compName));
                     }
 
                     const auto *meta = ECS::Comps::getMetaByName(compName);
@@ -422,8 +421,7 @@ namespace Bess::Core::Canvas::SceneBinarySerializer {
         } catch (const std::exception &ex) {
             return Status::fail(
                 Err::parse,
-                std::string("Failed to decode Scene collection: ") +
-                    ex.what());
+                std::string("Failed to decode Scene collection: ") + ex.what());
         }
     }
 } // namespace Bess::Core::Canvas::SceneBinarySerializer

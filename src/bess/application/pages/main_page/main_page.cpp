@@ -228,7 +228,8 @@ namespace Bess::Pages {
                                     sceneCtx.sceneCtx.mouseWorldPos =
                                         activePanel->isFocused()
                                             ? activePanel->getSceneMousePos()
-                                            : activePanel->getCamera()->getPos();
+                                            : activePanel->getCamera()
+                                                  ->getPos();
                                 }
                                 actionSubSystem->executeAction(
                                     sceneHash, std::move(sceneCtx));

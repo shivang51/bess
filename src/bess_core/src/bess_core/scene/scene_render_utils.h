@@ -86,9 +86,8 @@ namespace Bess::Core::Canvas::SceneRenderUtils {
         return v == 0.f ? 0u : std::bit_cast<uint32_t>(v);
     }
 
-    inline uint64_t computePixelHash(uint32_t w,
-                                     uint32_t h,
-                                     const std::vector<uint8_t> &bytes) noexcept {
+    inline uint64_t computePixelHash(
+        uint32_t w, uint32_t h, const std::vector<uint8_t> &bytes) noexcept {
         uint64_t hVal = 1469598103934665603ULL;
         auto mix = [&](uint64_t v) noexcept {
             hVal ^= v;
@@ -254,8 +253,7 @@ namespace Bess::Core::Canvas::SceneRenderUtils {
                                  (spanX * spanY) > kMaxCellsPerEntity;
 
             for (const uint32_t prevIdx : largeIndices) {
-                if (layers[prevIdx] >= layer &&
-                    overlaps(box, boxes[prevIdx])) {
+                if (layers[prevIdx] >= layer && overlaps(box, boxes[prevIdx])) {
                     layer = layers[prevIdx] + 1;
                 }
             }
@@ -292,9 +290,8 @@ namespace Bess::Core::Canvas::SceneRenderUtils {
 
             layers[i] = layer;
             if (!isSelectedFlags[i]) {
-                maxUnselectedLayer = hasUnselected
-                                         ? std::max(maxUnselectedLayer, layer)
-                                         : layer;
+                maxUnselectedLayer =
+                    hasUnselected ? std::max(maxUnselectedLayer, layer) : layer;
                 hasUnselected = true;
             }
         }
@@ -319,14 +316,16 @@ namespace Bess::Core::Canvas::SceneRenderUtils {
 
             uint64_t entryHash = static_cast<uint64_t>(id);
             hashCombine(entryHash, static_cast<uint64_t>(entity));
-            hashCombine(entryHash,
-                        (static_cast<uint64_t>(floatBitsCanonical(tf.position.x))
-                         << 32) |
-                            floatBitsCanonical(tf.position.y));
-            hashCombine(entryHash,
-                        (static_cast<uint64_t>(floatBitsCanonical(tf.position.z))
-                         << 32) |
-                            floatBitsCanonical(tf.scale.x));
+            hashCombine(
+                entryHash,
+                (static_cast<uint64_t>(floatBitsCanonical(tf.position.x))
+                 << 32) |
+                    floatBitsCanonical(tf.position.y));
+            hashCombine(
+                entryHash,
+                (static_cast<uint64_t>(floatBitsCanonical(tf.position.z))
+                 << 32) |
+                    floatBitsCanonical(tf.scale.x));
             hashCombine(entryHash, floatBitsCanonical(tf.scale.y));
 
             uint64_t flags = 0;
@@ -362,11 +361,10 @@ namespace Bess::Core::Canvas::SceneRenderUtils {
                               const ECS::Comps::ImageNode &img,
                               Core::Renderer::IRenderer2D &renderer) {
         const auto *px = reg.try_get<ECS::Comps::ImagePixels>(entity);
-        const bool validDims =
-            img.width > 0u && img.height > 0u &&
-            static_cast<size_t>(img.width) <=
-                (std::numeric_limits<size_t>::max() / 4u) /
-                    static_cast<size_t>(img.height);
+        const bool validDims = img.width > 0u && img.height > 0u &&
+                               static_cast<size_t>(img.width) <=
+                                   (std::numeric_limits<size_t>::max() / 4u) /
+                                       static_cast<size_t>(img.height);
         const size_t expectedBytes =
             validDims ? static_cast<size_t>(img.width) *
                             static_cast<size_t>(img.height) * 4u
@@ -603,11 +601,11 @@ namespace Bess::Core::Canvas::SceneRenderUtils {
         bool &hasDrawOrderCache;
     };
 
-    inline void updateSceneDrawOrder(
-        const std::shared_ptr<ISceneState> &sceneState,
-        bool allowSelectionBoost,
-        const DrawOrderConfig &cfg,
-        DrawOrderCacheState cache) {
+    inline void
+    updateSceneDrawOrder(const std::shared_ptr<ISceneState> &sceneState,
+                         bool allowSelectionBoost,
+                         const DrawOrderConfig &cfg,
+                         DrawOrderCacheState cache) {
         if (!sceneState) {
             cache.entityBaseZ.clear();
             cache.orderedRoots.clear();
@@ -703,10 +701,9 @@ namespace Bess::Core::Canvas::SceneRenderUtils {
                 .storedZ = tf.position.z,
                 .area = std::max(0.f, tf.scale.x) * std::max(0.f, tf.scale.y),
                 .order = cache.drawOrder[id],
-                .groupDepth = isGroup
-                                  ? Groups::computeGroupDepth(
-                                        *sceneState, reg, id)
-                                  : 0,
+                .groupDepth =
+                    isGroup ? Groups::computeGroupDepth(*sceneState, reg, id)
+                            : 0,
                 .isSelected = allowSelectionBoost &&
                               reg.all_of<ECS::Comps::Selected>(entity),
             };
@@ -757,8 +754,8 @@ namespace Bess::Core::Canvas::SceneRenderUtils {
             cache.groupSliceStride = std::min(
                 0.05f, cfg.groupZSpan / static_cast<float>(groups.size()));
             for (size_t i = 0; i < groups.size(); ++i) {
-                const float z = cfg.groupZStart +
-                                (static_cast<float>(i) * cache.groupSliceStride);
+                const float z = cfg.groupZStart + (static_cast<float>(i) *
+                                                   cache.groupSliceStride);
                 cache.entityBaseZ[groups[i].entity] = z;
                 cache.orderedRoots.emplace_back(groups[i].entity, z);
             }
@@ -768,8 +765,8 @@ namespace Bess::Core::Canvas::SceneRenderUtils {
             cache.imageSliceStride = std::min(
                 0.05f, cfg.imageZSpan / static_cast<float>(images.size()));
             for (size_t i = 0; i < images.size(); ++i) {
-                const float z = cfg.imageZStart +
-                                (static_cast<float>(i) * cache.imageSliceStride);
+                const float z = cfg.imageZStart + (static_cast<float>(i) *
+                                                   cache.imageSliceStride);
                 cache.entityBaseZ[images[i].entity] = z;
                 cache.orderedRoots.emplace_back(images[i].entity, z);
             }
@@ -781,21 +778,19 @@ namespace Bess::Core::Canvas::SceneRenderUtils {
             boxes.reserve(foreground.size());
             selectedFlags.reserve(foreground.size());
             for (const auto &entry : foreground) {
-                const glm::vec2 half =
-                    glm::max(glm::abs(entry.scale) * 0.5f,
-                             glm::vec2(24.f, 14.f)) +
-                    glm::vec2(cfg.overlapPad);
+                const glm::vec2 half = glm::max(glm::abs(entry.scale) * 0.5f,
+                                                glm::vec2(24.f, 14.f)) +
+                                       glm::vec2(cfg.overlapPad);
                 boxes.push_back(
                     {.min = entry.pos - half, .max = entry.pos + half});
                 selectedFlags.push_back(entry.isSelected ? 1u : 0u);
             }
 
-            const std::vector<uint32_t> layers = assignOverlapLayers(
-                boxes, selectedFlags, allowSelectionBoost);
+            const std::vector<uint32_t> layers =
+                assignOverlapLayers(boxes, selectedFlags, allowSelectionBoost);
             for (size_t i = 0; i < foreground.size(); ++i) {
-                const float z =
-                    cfg.nodeZBase +
-                    (static_cast<float>(layers[i]) * cfg.entityZStride);
+                const float z = cfg.nodeZBase + (static_cast<float>(layers[i]) *
+                                                 cfg.entityZStride);
                 cache.entityBaseZ[foreground[i].entity] = z;
                 cache.orderedRoots.emplace_back(foreground[i].entity, z);
                 cache.topEntityZ =

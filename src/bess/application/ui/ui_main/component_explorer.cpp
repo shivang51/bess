@@ -115,10 +115,11 @@ namespace Bess::UI {
                                 displayLabel, name + "OptionsMenu", false)) {
                             const auto targetPanel =
                                 UI::UIMain::getTargetSceneViewportPanel();
-                            const auto cam =
-                                targetPanel ? targetPanel->getCamera() : nullptr;
-                            createComponent(
-                                comp, cam ? cam->getPos() : glm::vec2{});
+                            const auto cam = targetPanel
+                                                 ? targetPanel->getCamera()
+                                                 : nullptr;
+                            createComponent(comp,
+                                            cam ? cam->getPos() : glm::vec2{});
                             hide();
                         }
 
@@ -136,13 +137,14 @@ namespace Bess::UI {
                 ++key, "Modules", ImGuiTreeNodeFlags_DefaultOpen)) {
             const std::string modLabel = "New Module";
             if (m_searchQuery.empty() ||
-                Common::Helpers::toLowerCase(modLabel).contains(m_searchQuery)) {
+                Common::Helpers::toLowerCase(modLabel).contains(
+                    m_searchQuery)) {
                 if (Widgets::ButtonWithPopup(modLabel, "", false)) {
                     auto &appCtx = GAppContext::getInstance();
-                    auto targetPanel = UI::UIMain::getTargetSceneViewportPanel();
-                    auto actionSubSystem =
-                        appCtx.getSubSystem<
-                            Bess::Core::ActionSystem::ActionSubSystem>();
+                    auto targetPanel =
+                        UI::UIMain::getTargetSceneViewportPanel();
+                    auto actionSubSystem = appCtx.getSubSystem<
+                        Bess::Core::ActionSystem::ActionSubSystem>();
                     if (actionSubSystem && targetPanel &&
                         targetPanel->getAttachedScene() &&
                         targetPanel->getAttachedScene()->getSceneState()) {
@@ -155,8 +157,7 @@ namespace Bess::UI {
                                 targetPanel->getAttachedScene()
                                     ->getSceneState()
                                     .get(),
-                                targetPanel->getAttachedScene()
-                                    ->getSceneId()),
+                                targetPanel->getAttachedScene()->getSceneId()),
                             Core::ActionSystem::Actions::CreateModulePayload{
                                 .pos = glm::vec3(pos.x, pos.y, 0.f),
                                 .name = "New Module",
@@ -173,9 +174,8 @@ namespace Bess::UI {
             auto runSceneAction = [](auto &&fn) {
                 auto &appCtx = GAppContext::getInstance();
                 auto targetPanel = UI::UIMain::getTargetSceneViewportPanel();
-                auto actionSubSystem =
-                    appCtx.getSubSystem<
-                        Bess::Core::ActionSystem::ActionSubSystem>();
+                auto actionSubSystem = appCtx.getSubSystem<
+                    Bess::Core::ActionSystem::ActionSubSystem>();
                 if (!actionSubSystem || !targetPanel ||
                     !targetPanel->getAttachedScene() ||
                     !targetPanel->getAttachedScene()->getSceneState()) {
@@ -207,64 +207,64 @@ namespace Bess::UI {
                 }
 
                 if (Widgets::ButtonWithPopup(label, "", false)) {
-                    runSceneAction(
-                        [i](Core::ActionSystem::ActionSubSystem &actions,
-                            Core::ActionSystem::ActionExecCtx execCtx,
-                            const glm::vec2 &pos) {
-                            const glm::vec3 pos3(pos.x, pos.y, 0.f);
-                            switch (i) {
-                            case 0:
-                                actions.executeAction(
-                                    "scene.add_group",
-                                    std::move(execCtx),
-                                    Core::ActionSystem::Actions::AddGroupPayload{
-                                        .pos = pos3,
-                                        .name = "Group",
-                                        .wrapSelectionIfEmpty = true,
-                                    });
-                                break;
-                            case 1:
-                                actions.executeAction(
-                                    "scene.add_probe",
-                                    std::move(execCtx),
-                                    Core::ActionSystem::Actions::AddProbePayload{
-                                        .pos = pos3,
-                                        .name = "Probe",
-                                    });
-                                break;
-                            case 2:
-                                actions.executeAction(
-                                    "scene.add_monitor",
-                                    std::move(execCtx),
-                                    Core::ActionSystem::Actions::
-                                        AddMonitorPayload{
-                                            .pos = pos3,
-                                            .name = "Monitor Node",
-                                        });
-                                break;
-                            case 3:
-                                actions.executeAction(
-                                    "scene.add_text",
-                                    std::move(execCtx),
-                                    Core::ActionSystem::Actions::AddTextPayload{
-                                        .pos = pos3,
-                                        .text = "New Text",
-                                        .fontSize = 14.f,
-                                    });
-                                break;
-                            case 4:
-                                actions.executeAction(
-                                    "scene.add_image",
-                                    std::move(execCtx),
-                                    Core::ActionSystem::Actions::AddImagePayload{
-                                        .pos = pos3,
-                                        .name = "Image",
-                                    });
-                                break;
-                            default:
-                                break;
-                            }
-                        });
+                    runSceneAction([i](Core::ActionSystem::ActionSubSystem
+                                           &actions,
+                                       Core::ActionSystem::ActionExecCtx
+                                           execCtx,
+                                       const glm::vec2 &pos) {
+                        const glm::vec3 pos3(pos.x, pos.y, 0.f);
+                        switch (i) {
+                        case 0:
+                            actions.executeAction(
+                                "scene.add_group",
+                                std::move(execCtx),
+                                Core::ActionSystem::Actions::AddGroupPayload{
+                                    .pos = pos3,
+                                    .name = "Group",
+                                    .wrapSelectionIfEmpty = true,
+                                });
+                            break;
+                        case 1:
+                            actions.executeAction(
+                                "scene.add_probe",
+                                std::move(execCtx),
+                                Core::ActionSystem::Actions::AddProbePayload{
+                                    .pos = pos3,
+                                    .name = "Probe",
+                                });
+                            break;
+                        case 2:
+                            actions.executeAction(
+                                "scene.add_monitor",
+                                std::move(execCtx),
+                                Core::ActionSystem::Actions::AddMonitorPayload{
+                                    .pos = pos3,
+                                    .name = "Monitor Node",
+                                });
+                            break;
+                        case 3:
+                            actions.executeAction(
+                                "scene.add_text",
+                                std::move(execCtx),
+                                Core::ActionSystem::Actions::AddTextPayload{
+                                    .pos = pos3,
+                                    .text = "New Text",
+                                    .fontSize = 14.f,
+                                });
+                            break;
+                        case 4:
+                            actions.executeAction(
+                                "scene.add_image",
+                                std::move(execCtx),
+                                Core::ActionSystem::Actions::AddImagePayload{
+                                    .pos = pos3,
+                                    .name = "Image",
+                                });
+                            break;
+                        default:
+                            break;
+                        }
+                    });
                     hide();
                 }
             }

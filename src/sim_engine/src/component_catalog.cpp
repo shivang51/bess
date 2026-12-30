@@ -35,9 +35,9 @@ namespace Bess::SimEngine {
         const std::string &name = def->getName();
         if (m_compNameMap.contains(name)) {
             const auto ownerIt = m_compOwnerMap.find(name);
-            const bool samePluginOwner =
-                !ownerPlugin.empty() && ownerIt != m_compOwnerMap.end() &&
-                ownerIt->second == ownerPlugin;
+            const bool samePluginOwner = !ownerPlugin.empty() &&
+                                         ownerIt != m_compOwnerMap.end() &&
+                                         ownerIt->second == ownerPlugin;
             if (!samePluginOwner) {
                 return;
             }

@@ -33,10 +33,10 @@ namespace Bess::UI {
         namespace ECS = Core::Canvas::ECS;
         namespace Actions = Core::ActionSystem::Actions;
 
-        std::string describeProbedTarget(
-            const Core::Canvas::ISceneState &sceneState,
-            const entt::registry &reg,
-            const UUID &portId) {
+        std::string
+        describeProbedTarget(const Core::Canvas::ISceneState &sceneState,
+                             const entt::registry &reg,
+                             const UUID &portId) {
             if (portId == UUID::null) {
                 return "Unattached";
             }
@@ -58,7 +58,8 @@ namespace Bess::UI {
                     if (const auto *ownerLbl =
                             reg.try_get<ECS::Comps::Label>(ownerEnt);
                         ownerLbl && !ownerLbl->text.empty()) {
-                        return std::format("{} :: {}", ownerLbl->text, portName);
+                        return std::format(
+                            "{} :: {}", ownerLbl->text, portName);
                     }
                 }
             }
@@ -96,8 +97,9 @@ namespace Bess::UI {
         m_visible = true;
     }
 
-    void PropertiesPanel::resetEditBuffers(
-        Core::Canvas::ISceneState *sceneState, const UUID &nextEntityId) {
+    void
+    PropertiesPanel::resetEditBuffers(Core::Canvas::ISceneState *sceneState,
+                                      const UUID &nextEntityId) {
         if (sceneState && m_editingEntityId != UUID::null &&
             (m_draggingPos || m_editingConnColor || m_draggingTextFontSize ||
              m_editingTextColor || m_editingGroupColor ||
@@ -109,7 +111,8 @@ namespace Bess::UI {
                 sceneState->findEntity(m_editingEntityId);
             if (prevEnt != entt::null && reg.valid(prevEnt)) {
                 if (m_draggingPos) {
-                    if (auto *tf = reg.try_get<ECS::Comps::Transform>(prevEnt)) {
+                    if (auto *tf =
+                            reg.try_get<ECS::Comps::Transform>(prevEnt)) {
                         tf->position = m_dragStartPos;
                     }
                 }
@@ -139,7 +142,8 @@ namespace Bess::UI {
                     }
                 }
                 if (m_draggingImageScale) {
-                    if (auto *tf = reg.try_get<ECS::Comps::Transform>(prevEnt)) {
+                    if (auto *tf =
+                            reg.try_get<ECS::Comps::Transform>(prevEnt)) {
                         tf->scale = m_dragStartImageScale;
                     }
                 }
@@ -152,7 +156,8 @@ namespace Bess::UI {
                     }
                 }
                 if (m_draggingMonitorScale) {
-                    if (auto *tf = reg.try_get<ECS::Comps::Transform>(prevEnt)) {
+                    if (auto *tf =
+                            reg.try_get<ECS::Comps::Transform>(prevEnt)) {
                         tf->scale = m_dragStartMonitorScale;
                     }
                 }
@@ -199,8 +204,8 @@ namespace Bess::UI {
                 ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
                 : nullptr;
         auto driver = session->hasSubSystem<Core::SceneDriver>()
-                            ? session->getSubSystem<Core::SceneDriver>()
-                            : nullptr;
+                          ? session->getSubSystem<Core::SceneDriver>()
+                          : nullptr;
         auto activeScene = driver ? driver->getActiveScene() : nullptr;
         auto sceneState = activeScene ? activeScene->getSceneState() : nullptr;
 
@@ -253,8 +258,9 @@ namespace Bess::UI {
                         });
                     return;
                 }
-                const auto wrapCtx = Core::ActionSystem::ActionExecCtx::forScene(
-                    session, sceneState.get(), sceneId);
+                const auto wrapCtx =
+                    Core::ActionSystem::ActionExecCtx::forScene(
+                        session, sceneState.get(), sceneId);
                 if (actionSys->canExecute("scene.create_module_from_selection",
                                           wrapCtx)) {
                     ImGui::SameLine();
@@ -373,7 +379,8 @@ namespace Bess::UI {
                     : "Portal: Module Output (feeds outer wires)");
         }
 
-        // Simulation component metadata, interactive inputs, and live port table.
+        // Simulation component metadata, interactive inputs, and live port
+        // table.
         if (const auto *handle = reg.try_get<ECS::Comps::SimEngineHandle>(ent);
             handle && handle->def) {
             ImGui::Separator();
@@ -402,9 +409,9 @@ namespace Bess::UI {
                     ImGui::Text("%s: %zu", rowLabel, count);
                     ImGui::SameLine();
 
-                    const bool canShrink = count > 1 &&
-                                           Core::Canvas::Slots::canShrinkSide(
-                                               *sceneState, reg, ent, dir, true, 1);
+                    const bool canShrink =
+                        count > 1 && Core::Canvas::Slots::canShrinkSide(
+                                         *sceneState, reg, ent, dir, true, 1);
                     const bool canGrow =
                         Core::Canvas::Slots::canGrowSide(*effectiveDef, dir);
 
@@ -442,8 +449,9 @@ namespace Bess::UI {
                 };
 
                 if (inDesc.isResizeable) {
-                    drawResizeRow(
-                        "Inputs", SimEngine::PortDirection::input, inDesc.portCount());
+                    drawResizeRow("Inputs",
+                                  SimEngine::PortDirection::input,
+                                  inDesc.portCount());
                 }
                 if (outDesc.isResizeable) {
                     drawResizeRow("Outputs",
@@ -481,9 +489,8 @@ namespace Bess::UI {
 
                     ImGui::PushID(port.idx);
                     if (port.kind == SimEngine::SignalKind::digital) {
-                        bool isHigh =
-                            cache && cache->state.getLogicState() ==
-                                         SimEngine::LogicState::high;
+                        bool isHigh = cache && cache->state.getLogicState() ==
+                                                   SimEngine::LogicState::high;
                         if (Widgets::CheckboxWithLabel(ctrlLabel.c_str(),
                                                        &isHigh)) {
                             actionSys->executeAction(
@@ -645,23 +652,25 @@ namespace Bess::UI {
                     Core::Canvas::ComponentExtensionRegistry::instance()
                         .findForCompDef(effectiveDef->getName());
                 ext && ext->drawProperties) {
-                auto collectStates = [&](const std::vector<entt::entity> &ports) {
-                    std::vector<SimEngine::PortState> states;
-                    states.reserve(ports.size());
-                    for (const entt::entity pEnt : ports) {
-                        if (!reg.valid(pEnt)) {
-                            states.emplace_back();
-                            continue;
+                auto collectStates =
+                    [&](const std::vector<entt::entity> &ports) {
+                        std::vector<SimEngine::PortState> states;
+                        states.reserve(ports.size());
+                        for (const entt::entity pEnt : ports) {
+                            if (!reg.valid(pEnt)) {
+                                states.emplace_back();
+                                continue;
+                            }
+                            if (const auto *cache =
+                                    reg.try_get<ECS::Comps::PortStateCache>(
+                                        pEnt)) {
+                                states.push_back(cache->state);
+                            } else {
+                                states.emplace_back();
+                            }
                         }
-                        if (const auto *cache =
-                                reg.try_get<ECS::Comps::PortStateCache>(pEnt)) {
-                            states.push_back(cache->state);
-                        } else {
-                            states.emplace_back();
-                        }
-                    }
-                    return states;
-                };
+                        return states;
+                    };
 
                 const auto *entLabel = reg.try_get<ECS::Comps::Label>(ent);
                 Core::Canvas::NodePropertiesCtx propCtx{
@@ -685,85 +694,86 @@ namespace Bess::UI {
                         ent);
                 ImGui::Separator();
                 ImGui::TextDisabled("Ports");
-                if (ImGui::BeginTable(
-                        "PortTable",
-                        3,
-                        ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
-                            ImGuiTableFlags_SizingStretchProp)) {
-                    ImGui::TableSetupColumn("Dir",
-                                            ImGuiTableColumnFlags_WidthFixed,
-                                            34.f);
+                if (ImGui::BeginTable("PortTable",
+                                      3,
+                                      ImGuiTableFlags_Borders |
+                                          ImGuiTableFlags_RowBg |
+                                          ImGuiTableFlags_SizingStretchProp)) {
+                    ImGui::TableSetupColumn(
+                        "Dir", ImGuiTableColumnFlags_WidthFixed, 34.f);
                     ImGui::TableSetupColumn("Port");
                     ImGui::TableSetupColumn("State");
                     ImGui::TableHeadersRow();
 
-                    auto drawPortRows = [&](const char *dirTag,
-                                            const std::vector<entt::entity>
-                                                &ports) {
-                        for (const entt::entity pEnt : ports) {
-                            if (!reg.valid(pEnt)) {
-                                continue;
-                            }
-                            const auto &port = reg.get<ECS::Comps::Port>(pEnt);
-                            const auto *pLbl =
-                                reg.try_get<ECS::Comps::Label>(pEnt);
-                            const auto *cache =
-                                reg.try_get<ECS::Comps::PortStateCache>(pEnt);
-                            const std::string pName =
-                                (pLbl && !pLbl->text.empty())
-                                    ? pLbl->text
-                                    : std::format("#{}", port.idx);
-                            const std::string stateTxt =
-                                cache ? Core::Canvas::formatPortState(
-                                            cache->state,
-                                            Core::Canvas::PortStateFormat::
-                                                verbose)
-                                      : "--";
+                    auto drawPortRows =
+                        [&](const char *dirTag,
+                            const std::vector<entt::entity> &ports) {
+                            for (const entt::entity pEnt : ports) {
+                                if (!reg.valid(pEnt)) {
+                                    continue;
+                                }
+                                const auto &port =
+                                    reg.get<ECS::Comps::Port>(pEnt);
+                                const auto *pLbl =
+                                    reg.try_get<ECS::Comps::Label>(pEnt);
+                                const auto *cache =
+                                    reg.try_get<ECS::Comps::PortStateCache>(
+                                        pEnt);
+                                const std::string pName =
+                                    (pLbl && !pLbl->text.empty())
+                                        ? pLbl->text
+                                        : std::format("#{}", port.idx);
+                                const std::string stateTxt =
+                                    cache ? Core::Canvas::formatPortState(
+                                                cache->state,
+                                                Core::Canvas::PortStateFormat::
+                                                    verbose)
+                                          : "--";
 
-                            ImGui::TableNextRow();
-                            ImGui::TableSetColumnIndex(0);
-                            ImGui::AlignTextToFramePadding();
-                            ImGui::TextUnformatted(dirTag);
-                            ImGui::TableSetColumnIndex(1);
-                            if (portsEditable && actionSys && pLbl &&
-                                reg.all_of<ECS::Comps::Id>(pEnt)) {
-                                const UUID portId =
-                                    reg.get<ECS::Comps::Id>(pEnt).id;
-                                auto &buf = m_portLabelBuffers[portId];
-                                if (m_editingPortLabelId != portId) {
-                                    buf = pLbl->text;
+                                ImGui::TableNextRow();
+                                ImGui::TableSetColumnIndex(0);
+                                ImGui::AlignTextToFramePadding();
+                                ImGui::TextUnformatted(dirTag);
+                                ImGui::TableSetColumnIndex(1);
+                                if (portsEditable && actionSys && pLbl &&
+                                    reg.all_of<ECS::Comps::Id>(pEnt)) {
+                                    const UUID portId =
+                                        reg.get<ECS::Comps::Id>(pEnt).id;
+                                    auto &buf = m_portLabelBuffers[portId];
+                                    if (m_editingPortLabelId != portId) {
+                                        buf = pLbl->text;
+                                    }
+                                    ImGui::PushID(dirTag);
+                                    ImGui::PushID(port.idx);
+                                    ImGui::SetNextItemWidth(-FLT_MIN);
+                                    Widgets::TextBox("##PortLabel", buf);
+                                    if (ImGui::IsItemActive()) {
+                                        m_editingPortLabelId = portId;
+                                    } else if (m_editingPortLabelId == portId) {
+                                        m_editingPortLabelId = UUID::null;
+                                    }
+                                    if (ImGui::IsItemDeactivatedAfterEdit()) {
+                                        actionSys->executeAction(
+                                            "scene.rename_entity",
+                                            Core::ActionSystem::ActionExecCtx::
+                                                forScene(session,
+                                                         sceneState.get(),
+                                                         sceneId),
+                                            Actions::RenameEntityPayload{
+                                                .entityId = portId,
+                                                .name = buf,
+                                            });
+                                    }
+                                    ImGui::PopID();
+                                    ImGui::PopID();
+                                } else {
+                                    ImGui::TextUnformatted(pName.c_str());
                                 }
-                                ImGui::PushID(dirTag);
-                                ImGui::PushID(port.idx);
-                                ImGui::SetNextItemWidth(-FLT_MIN);
-                                Widgets::TextBox("##PortLabel", buf);
-                                if (ImGui::IsItemActive()) {
-                                    m_editingPortLabelId = portId;
-                                } else if (m_editingPortLabelId == portId) {
-                                    m_editingPortLabelId = UUID::null;
-                                }
-                                if (ImGui::IsItemDeactivatedAfterEdit()) {
-                                    actionSys->executeAction(
-                                        "scene.rename_entity",
-                                        Core::ActionSystem::ActionExecCtx::
-                                            forScene(session,
-                                                     sceneState.get(),
-                                                     sceneId),
-                                        Actions::RenameEntityPayload{
-                                            .entityId = portId,
-                                            .name = buf,
-                                        });
-                                }
-                                ImGui::PopID();
-                                ImGui::PopID();
-                            } else {
-                                ImGui::TextUnformatted(pName.c_str());
+                                ImGui::TableSetColumnIndex(2);
+                                ImGui::AlignTextToFramePadding();
+                                ImGui::TextUnformatted(stateTxt.c_str());
                             }
-                            ImGui::TableSetColumnIndex(2);
-                            ImGui::AlignTextToFramePadding();
-                            ImGui::TextUnformatted(stateTxt.c_str());
-                        }
-                    };
+                        };
                     drawPortRows("IN", inputPorts);
                     drawPortRows("OUT", outputPorts);
                     ImGui::EndTable();
@@ -781,9 +791,9 @@ namespace Bess::UI {
                 conn->routeMode == ECS::Comps::WireRouteMode::bezier ? 1 : 0;
             if (ImGui::Combo("Route Mode", &modeIdx, modeItems, 2) &&
                 actionSys) {
-                const auto nextMode = modeIdx == 1
-                                          ? ECS::Comps::WireRouteMode::bezier
-                                          : ECS::Comps::WireRouteMode::orthogonal;
+                const auto nextMode =
+                    modeIdx == 1 ? ECS::Comps::WireRouteMode::bezier
+                                 : ECS::Comps::WireRouteMode::orthogonal;
                 actionSys->executeAction(
                     "scene.set_connection_style",
                     Core::ActionSystem::ActionExecCtx::forScene(
@@ -907,11 +917,11 @@ namespace Bess::UI {
                 ImGui::Spacing();
                 ImGui::TextDisabled("Recent Transitions (%zu)",
                                     hist->samples.size());
-                if (ImGui::BeginTable(
-                        "ProbeHistoryTable",
-                        2,
-                        ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
-                            ImGuiTableFlags_SizingStretchProp)) {
+                if (ImGui::BeginTable("ProbeHistoryTable",
+                                      2,
+                                      ImGuiTableFlags_Borders |
+                                          ImGuiTableFlags_RowBg |
+                                          ImGuiTableFlags_SizingStretchProp)) {
                     ImGui::TableSetupColumn("Time");
                     ImGui::TableSetupColumn("Value");
                     ImGui::TableHeadersRow();
@@ -961,8 +971,8 @@ namespace Bess::UI {
 
             const float beforeSize = textNode->fontSize;
             float fontSize = textNode->fontSize;
-            const bool sizeChanged =
-                ImGui::DragFloat("Font Size", &fontSize, 0.5f, 6.f, 96.f, "%.1f");
+            const bool sizeChanged = ImGui::DragFloat(
+                "Font Size", &fontSize, 0.5f, 6.f, 96.f, "%.1f");
             if (ImGui::IsItemActivated()) {
                 m_draggingTextFontSize = true;
                 m_dragStartTextFontSize = beforeSize;
@@ -1104,7 +1114,8 @@ namespace Bess::UI {
                             .entityId = primaryId,
                             .borderColor = nextCol,
                         });
-                } else if (!ImGui::IsItemActive() && m_editingGroupBorderColor) {
+                } else if (!ImGui::IsItemActive() &&
+                           m_editingGroupBorderColor) {
                     groupNode->borderColor = m_editStartGroupBorderColor;
                     m_editingGroupBorderColor = false;
                 }
@@ -1160,7 +1171,8 @@ namespace Bess::UI {
             ImGui::TextDisabled("Image");
 
             if (imgNode->width > 0 && imgNode->height > 0) {
-                ImGui::Text("Source: %u x %u px", imgNode->width, imgNode->height);
+                ImGui::Text(
+                    "Source: %u x %u px", imgNode->width, imgNode->height);
             } else {
                 ImGui::TextDisabled("No image loaded");
             }
@@ -1186,10 +1198,11 @@ namespace Bess::UI {
                                 (std::numeric_limits<size_t>::max() / 4u) /
                                     static_cast<size_t>(uh);
                         if (validDims) {
-                            const size_t byteCount =
-                                static_cast<size_t>(uw) *
-                                static_cast<size_t>(uh) * 4u;
-                            std::vector<uint8_t> rgba(pixels, pixels + byteCount);
+                            const size_t byteCount = static_cast<size_t>(uw) *
+                                                     static_cast<size_t>(uh) *
+                                                     4u;
+                            std::vector<uint8_t> rgba(pixels,
+                                                      pixels + byteCount);
                             const std::string fileName =
                                 std::filesystem::path(path).filename().string();
                             actionSys->executeAction(
@@ -1209,9 +1222,10 @@ namespace Bess::UI {
                         }
                         stbi_image_free(pixels);
                     } else {
-                        BESS_ERROR("[PropertiesPanel] Failed to load image {}: {}",
-                                   path,
-                                   stbi_failure_reason());
+                        BESS_ERROR(
+                            "[PropertiesPanel] Failed to load image {}: {}",
+                            path,
+                            stbi_failure_reason());
                     }
                 }
             }
@@ -1305,18 +1319,18 @@ namespace Bess::UI {
                                                       MonOps::kMinTimeScale,
                                                       MonOps::kMaxTimeScale,
                                                       "%.2fx");
-                handleDragEdit(
-                    changed,
-                    m_draggingMonitorTimeScale,
-                    m_dragStartMonitorTimeScale,
-                    mon->timeScale,
-                    MonOps::sanitizeTimeScale(tScale),
-                    [&](float nextScale) {
-                        execMonitorUpdate(Actions::UpdateMonitorPayload{
-                            .monitorId = primaryId,
-                            .timeScale = nextScale,
-                        });
-                    });
+                handleDragEdit(changed,
+                               m_draggingMonitorTimeScale,
+                               m_dragStartMonitorTimeScale,
+                               mon->timeScale,
+                               MonOps::sanitizeTimeScale(tScale),
+                               [&](float nextScale) {
+                                   execMonitorUpdate(
+                                       Actions::UpdateMonitorPayload{
+                                           .monitorId = primaryId,
+                                           .timeScale = nextScale,
+                                       });
+                               });
             }
 
             {
@@ -1327,28 +1341,29 @@ namespace Bess::UI {
                                                       MonOps::kMinVoltageScale,
                                                       MonOps::kMaxVoltageScale,
                                                       "%.2fx");
-                handleDragEdit(
-                    changed,
-                    m_draggingMonitorVoltageScale,
-                    m_dragStartMonitorVoltageScale,
-                    mon->voltageScale,
-                    MonOps::sanitizeVoltageScale(vScale),
-                    [&](float nextScale) {
-                        execMonitorUpdate(Actions::UpdateMonitorPayload{
-                            .monitorId = primaryId,
-                            .voltageScale = nextScale,
-                        });
-                    });
+                handleDragEdit(changed,
+                               m_draggingMonitorVoltageScale,
+                               m_dragStartMonitorVoltageScale,
+                               mon->voltageScale,
+                               MonOps::sanitizeVoltageScale(vScale),
+                               [&](float nextScale) {
+                                   execMonitorUpdate(
+                                       Actions::UpdateMonitorPayload{
+                                           .monitorId = primaryId,
+                                           .voltageScale = nextScale,
+                                       });
+                               });
             }
 
             if (auto *tf = reg.try_get<ECS::Comps::Transform>(ent)) {
                 float sizeArr[2] = {tf->scale.x, tf->scale.y};
-                const bool changed = ImGui::DragFloat2("Size",
-                                                       sizeArr,
-                                                       1.f,
-                                                       MonOps::kMinMonitorHeight,
-                                                       4096.f,
-                                                       "%.0f");
+                const bool changed =
+                    ImGui::DragFloat2("Size",
+                                      sizeArr,
+                                      1.f,
+                                      MonOps::kMinMonitorHeight,
+                                      4096.f,
+                                      "%.0f");
                 const glm::vec2 clamped{
                     std::clamp(sizeArr[0], MonOps::kMinMonitorWidth, 4096.f),
                     std::clamp(sizeArr[1], MonOps::kMinMonitorHeight, 4096.f),
@@ -1462,9 +1477,8 @@ namespace Bess::UI {
                         ImVec2(12.f, 12.f));
                     ImGui::SameLine();
                     if (isHidden) {
-                        ImGui::TextDisabled("%s (%s)",
-                                            pName.c_str(),
-                                            valTxt.c_str());
+                        ImGui::TextDisabled(
+                            "%s (%s)", pName.c_str(), valTxt.c_str());
                     } else {
                         ImGui::Text("%s (%s)", pName.c_str(), valTxt.c_str());
                     }

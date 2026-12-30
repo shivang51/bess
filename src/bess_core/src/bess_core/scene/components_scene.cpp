@@ -1,11 +1,11 @@
 #include "bess_core/scene/components_scene.h"
-#include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
 #include "bess_core/scene/component_extension_registry.h"
 #include "bess_core/scene/connection_ops.h"
 #include "bess_core/scene/entt_components.h"
 #include "bess_core/scene/group_ops.h"
 #include "bess_core/scene/monitor_ops.h"
 #include "bess_core/scene/scene_base.h"
+#include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
 #include "bess_core/scene/slot_ops.h"
 #include "bess_core/settings/viewport_theme.h"
 #include "common/types.h"
@@ -116,13 +116,13 @@ namespace Bess::Core::Canvas {
             float maxOutLabelW = 0.f;
         };
 
-        uint64_t computeNodeLayoutSignature(
-            const ISceneState &sceneState,
-            const entt::registry &reg,
-            entt::entity entity,
-            const ECS::Comps::SimEngineHandle &handle,
-            const ECS::Comps::Label &label,
-            uint64_t extVersion) {
+        uint64_t
+        computeNodeLayoutSignature(const ISceneState &sceneState,
+                                   const entt::registry &reg,
+                                   entt::entity entity,
+                                   const ECS::Comps::SimEngineHandle &handle,
+                                   const ECS::Comps::Label &label,
+                                   uint64_t extVersion) {
             uint64_t sig = extVersion;
             SceneRenderUtils::hashCombine(
                 sig, reinterpret_cast<uintptr_t>(handle.def.get()));
@@ -133,7 +133,8 @@ namespace Bess::Core::Canvas {
                     : 0u);
             SceneRenderUtils::hashCombine(
                 sig, SceneRenderUtils::hashStringView(label.text));
-            if (const auto *children = reg.try_get<ECS::Comps::Children>(entity)) {
+            if (const auto *children =
+                    reg.try_get<ECS::Comps::Children>(entity)) {
                 SceneRenderUtils::hashCombine(sig, children->children.size());
                 for (const UUID &childId : children->children) {
                     const entt::entity cEnt = sceneState.findEntity(childId);
@@ -144,9 +145,8 @@ namespace Bess::Core::Canvas {
                     if (!port) {
                         continue;
                     }
-                    uint64_t pHash =
-                        (static_cast<uint64_t>(port->dir) << 8) |
-                        (port->isResizeTrigger ? 1u : 0u);
+                    uint64_t pHash = (static_cast<uint64_t>(port->dir) << 8) |
+                                     (port->isResizeTrigger ? 1u : 0u);
                     if (!port->isResizeTrigger) {
                         if (const auto *pLbl =
                                 reg.try_get<ECS::Comps::Label>(cEnt);
@@ -277,14 +277,14 @@ namespace Bess::Core::Canvas {
                     !(ext && ext->suppressDefaultOutputIndicators);
                 const float extraBodyW = ext ? ext->minBodySize.x : 0.f;
                 const float extraBodyH = ext ? ext->minBodySize.y : 0.f;
-                const float minWidth = Slots::computeNodeMinWidth(
-                    headerTextW,
-                    cols.maxInLabelW,
-                    cols.maxOutLabelW,
-                    cols.inRows > 0,
-                    cols.outRows > 0,
-                    showOutputIndicator,
-                    extraBodyW);
+                const float minWidth =
+                    Slots::computeNodeMinWidth(headerTextW,
+                                               cols.maxInLabelW,
+                                               cols.maxOutLabelW,
+                                               cols.inRows > 0,
+                                               cols.outRows > 0,
+                                               showOutputIndicator,
+                                               extraBodyW);
                 const float minHeight = std::max(
                     Slots::computeNodeHeightForRows(std::max<size_t>(
                         1, std::max(cols.inRows, cols.outRows))),
@@ -294,10 +294,10 @@ namespace Bess::Core::Canvas {
                     tf.scale.y < minHeight - 0.5f) {
                     tf.scale.x = std::max(tf.scale.x, minWidth);
                     Slots::relayoutNodePorts(sceneState,
-                                               reg,
-                                               entity,
-                                               nullptr,
-                                               std::max(tf.scale.y, minHeight));
+                                             reg,
+                                             entity,
+                                             nullptr,
+                                             std::max(tf.scale.y, minHeight));
                 }
 
                 renderCache.layoutSignature = sig;
@@ -340,8 +340,8 @@ namespace Bess::Core::Canvas {
                                       : "0")
                         : "--";
 
-                const glm::vec2 nameSize = textCache.measureText(
-                    *renderer, name, kProbeNameFontSize);
+                const glm::vec2 nameSize =
+                    textCache.measureText(*renderer, name, kProbeNameFontSize);
                 const glm::vec2 badgeSize = textCache.measureText(
                     *renderer, badgeText, kProbeBadgeFontSize);
                 const float badgeWidth = std::max(20.f, badgeSize.x + 10.f);
@@ -858,12 +858,12 @@ namespace Bess::Core::Canvas {
                     glm::mix(glm::vec2(p1.x, anchorPos.y), p1, 0.65f);
                 const std::vector<glm::vec2> leaderPts{anchorPos, c1, c2, p1};
                 Connections::drawWirePath(view.renderer,
-                                            leaderPts,
-                                            ECS::Comps::WireRouteMode::bezier,
-                                            leaderColor,
-                                            1.5f,
-                                            kProbeLeaderZ,
-                                            PickingId::invalid());
+                                          leaderPts,
+                                          ECS::Comps::WireRouteMode::bezier,
+                                          leaderColor,
+                                          1.5f,
+                                          kProbeLeaderZ,
+                                          PickingId::invalid());
             }
         }
     } // namespace
@@ -1290,12 +1290,12 @@ namespace Bess::Core::Canvas {
         routeIn.mode = ECS::Comps::WireRouteMode::orthogonal;
 
         std::vector<glm::vec2> previewPoints;
-        const bool hasPreviewWire = Connections::computeConnectionPreviewRoute(
-            routeIn,
-            connCtx.hasHoverTarget,
-            connCtx.startWorldPos,
-            connCtx.endWorldPos,
-            previewPoints);
+        const bool hasPreviewWire =
+            Connections::computeConnectionPreviewRoute(routeIn,
+                                                       connCtx.hasHoverTarget,
+                                                       connCtx.startWorldPos,
+                                                       connCtx.endWorldPos,
+                                                       previewPoints);
 
         Renderer::Color color = ViewportTheme::colors.ghostWire;
         if (connCtx.hasHoverTarget) {
@@ -1367,10 +1367,9 @@ namespace Bess::Core::Canvas {
             const std::shared_ptr<const ComponentExtension> ext =
                 renderCache
                     ? renderCache->cachedExt
-                    : (handle->def
-                           ? ComponentExtensionRegistry::instance()
-                                 .findForCompDef(handle->def->getName())
-                           : nullptr);
+                    : (handle->def ? ComponentExtensionRegistry::instance()
+                                         .findForCompDef(handle->def->getName())
+                                   : nullptr);
 
             const Renderer::Color headerColor =
                 reg.any_of<ECS::Comps::Module, ECS::Comps::ModuleBoundary>(
@@ -1393,20 +1392,17 @@ namespace Bess::Core::Canvas {
                     ? std::string_view(renderCache->cachedHeaderText)
                     : std::string_view(fallbackHeader);
             const float headerCenterY =
-                m_textCache ? m_textCache->textCenterOffsetY(
-                                  *view.renderer,
-                                  headerText,
-                                  styles.headerFontSize)
-                            : view.renderer->textCenterOffsetY(
-                                  headerText,
-                                  {.fontSize = styles.headerFontSize});
+                m_textCache
+                    ? m_textCache->textCenterOffsetY(
+                          *view.renderer, headerText, styles.headerFontSize)
+                    : view.renderer->textCenterOffsetY(
+                          headerText, {.fontSize = styles.headerFontSize});
             const auto labelPos =
                 pos + glm::vec3(-drawScale / 2.f, kEntityHeaderTextOffsetZ) +
-                glm::vec3(
-                    styles.paddingX,
-                    styles.paddingY + (styles.headerFontSize / 2.f) +
-                        headerCenterY,
-                    0.f);
+                glm::vec3(styles.paddingX,
+                          styles.paddingY + (styles.headerFontSize / 2.f) +
+                              headerCenterY,
+                          0.f);
             view.renderer->drawFont(headerText,
                                     {
                                         .position = labelPos,
@@ -1672,17 +1668,16 @@ namespace Bess::Core::Canvas {
             const float fontSize =
                 ::Bess::Canvas::Styles::simCompStyles.slotLabelSize;
             const glm::vec2 textSize =
-                m_textCache
-                    ? m_textCache->measureText(*view.renderer, slotName, fontSize)
-                    : view.renderer->measureText(slotName,
-                                                 {.fontSize = fontSize});
+                m_textCache ? m_textCache->measureText(
+                                  *view.renderer, slotName, fontSize)
+                            : view.renderer->measureText(
+                                  slotName, {.fontSize = fontSize});
 
             const float textOffsetY =
-                m_textCache
-                    ? m_textCache->textCenterOffsetY(
-                          *view.renderer, slotName, fontSize)
-                    : view.renderer->textCenterOffsetY(slotName,
-                                                       {.fontSize = fontSize});
+                m_textCache ? m_textCache->textCenterOffsetY(
+                                  *view.renderer, slotName, fontSize)
+                            : view.renderer->textCenterOffsetY(
+                                  slotName, {.fontSize = fontSize});
 
             const float textOffsetX =
                 isLeftSlot ? slotRadius + 4.f : -slotRadius - 4.f - textSize.x;
@@ -1778,8 +1773,10 @@ namespace Bess::Core::Canvas {
 
     void ComponentsScene::initGridShader(
         const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer) {
-        SceneRenderUtils::initGridShaderShared(
-            renderer, "viewport_grid", GRID_SHADER, ComponentsScene::s_gridShader);
+        SceneRenderUtils::initGridShaderShared(renderer,
+                                               "viewport_grid",
+                                               GRID_SHADER,
+                                               ComponentsScene::s_gridShader);
     }
 
     void ComponentsScene::initNodeShader(

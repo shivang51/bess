@@ -214,10 +214,8 @@ namespace Bess::Core::Renderer {
 
         virtual void drawQuad(const QuadProps &props) = 0;
 
-        [[nodiscard]] virtual std::shared_ptr<ITexture>
-        createTextureFromPixels(const uint8_t *rgbaPixels,
-                                uint32_t width,
-                                uint32_t height) {
+        [[nodiscard]] virtual std::shared_ptr<ITexture> createTextureFromPixels(
+            const uint8_t *rgbaPixels, uint32_t width, uint32_t height) {
             (void)rgbaPixels;
             (void)width;
             (void)height;

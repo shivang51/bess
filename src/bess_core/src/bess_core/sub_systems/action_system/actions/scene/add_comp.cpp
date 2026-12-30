@@ -3,9 +3,9 @@
 #include "bess_core/project_session/project_document.h"
 #include "bess_core/project_session/project_session.h"
 #include "bess_core/project_session/project_transaction.h"
+#include "bess_core/scene/entt_components.h"
 #include "bess_core/scene/scene_state/components/styles/comp_style.h"
 #include "bess_core/scene/scene_state/components/styles/sim_comp_style.h"
-#include "bess_core/scene/entt_components.h"
 #include "bess_core/scene/slot_ops.h"
 #include "common/bess_uuid.h"
 #include "common/logger.h"
@@ -45,7 +45,6 @@ namespace Bess::Core::ActionSystem::Actions {
         void submitChanges(std::vector<Staging> &changes,
                            const entt::registry &reg,
                            TxnContext &ctx) {
-            BESS_TRACE("{} changes submitted", changes.size());
             for (auto &change : changes) {
                 BESS_ASSERT(change.getValPtr, "getValPtr not defined");
                 change.change.valPtr = change.getValPtr(reg);
@@ -125,9 +124,9 @@ namespace Bess::Core::ActionSystem::Actions {
             const auto &inpSlots = effectiveDef->getInputPortDescriptor();
             const auto &outSlots = effectiveDef->getOutputPortDescriptor();
 
-            const size_t maxVisualRows = std::max(
-                Canvas::Slots::countVisualRows(inpSlots),
-                Canvas::Slots::countVisualRows(outSlots));
+            const size_t maxVisualRows =
+                std::max(Canvas::Slots::countVisualRows(inpSlots),
+                         Canvas::Slots::countVisualRows(outSlots));
             compTransform.scale.y =
                 Canvas::Slots::computeNodeHeightForRows(maxVisualRows);
 
@@ -162,8 +161,8 @@ namespace Bess::Core::ActionSystem::Actions {
                 initAddCompChange<Canvas::ECS::Comps::Id>(
                     changes, txnCtx, idEnt.id, ent);
 
-                reg.emplace<Canvas::ECS::Comps::Label>(
-                    ent, inpSlots.nameAt(idx));
+                reg.emplace<Canvas::ECS::Comps::Label>(ent,
+                                                       inpSlots.nameAt(idx));
                 initAddCompChange<Canvas::ECS::Comps::Label>(
                     changes, txnCtx, idEnt.id, ent);
 
@@ -250,8 +249,8 @@ namespace Bess::Core::ActionSystem::Actions {
                 initAddCompChange<Canvas::ECS::Comps::Id>(
                     changes, txnCtx, idEnt.id, ent);
 
-                reg.emplace<Canvas::ECS::Comps::Label>(
-                    ent, outSlots.nameAt(idx));
+                reg.emplace<Canvas::ECS::Comps::Label>(ent,
+                                                       outSlots.nameAt(idx));
                 initAddCompChange<Canvas::ECS::Comps::Label>(
                     changes, txnCtx, idEnt.id, ent);
 
@@ -382,16 +381,15 @@ namespace Bess::Core::ActionSystem::Actions {
                         "Existing simulation component not found for "
                         "scene.add_comp");
                 }
-                const UUID createdId =
-                    constructSimComp(sceneState,
-                                     reg,
-                                     sess,
-                                     userData->pos,
-                                     sceneId,
-                                     userData->existingSimId,
-                                     liveDef,
-                                     userData->nameOverride,
-                                     false);
+                const UUID createdId = constructSimComp(sceneState,
+                                                        reg,
+                                                        sess,
+                                                        userData->pos,
+                                                        sceneId,
+                                                        userData->existingSimId,
+                                                        liveDef,
+                                                        userData->nameOverride,
+                                                        false);
                 if (createdId == UUID::null) {
                     return ActionResult::failure(
                         "Failed to construct scene component for existing sim "
@@ -405,7 +403,8 @@ namespace Bess::Core::ActionSystem::Actions {
                     "Invalid payload or null CompDef for scene.add_comp");
             }
 
-            const UUID simEngineId = sess->sim().addComponent(userData->compDef);
+            const UUID simEngineId =
+                sess->sim().addComponent(userData->compDef);
             if (simEngineId == UUID::null) {
                 return ActionResult::failure(
                     "Failed to create simulation component");

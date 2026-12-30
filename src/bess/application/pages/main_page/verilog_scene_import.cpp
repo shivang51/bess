@@ -139,13 +139,12 @@ namespace Bess::Pages {
             return std::nullopt;
         }
 
-        bool isOwnedByInstance(
-            const SimEngineImportResult &result,
-            const std::unordered_set<UUID> &topIoSimIds,
-            const std::unordered_map<UUID, std::string>
-                &modulePathByWrapperSimId,
-            const UUID &componentId,
-            std::string_view instancePath) {
+        bool isOwnedByInstance(const SimEngineImportResult &result,
+                               const std::unordered_set<UUID> &topIoSimIds,
+                               const std::unordered_map<UUID, std::string>
+                                   &modulePathByWrapperSimId,
+                               const UUID &componentId,
+                               std::string_view instancePath) {
             // Top IO components live in the root scene so their nets bridge
             // cleanly through the top module wrapper.
             if (topIoSimIds.contains(componentId)) {
@@ -307,8 +306,8 @@ namespace Bess::Pages {
 
             // Renaming inner boundary ports automatically mirrors labels and
             // node widths to the enclosing Module wrapper.
-            const size_t inLabelCount = std::min(instance.inputSlotNames.size(),
-                                                 inputInfo.outputPortIds.size());
+            const size_t inLabelCount = std::min(
+                instance.inputSlotNames.size(), inputInfo.outputPortIds.size());
             for (size_t i = 0; i < inLabelCount; ++i) {
                 const auto res = actionSys.executeAction(
                     "scene.rename_entity",
@@ -324,8 +323,9 @@ namespace Bess::Pages {
                 }
             }
 
-            const size_t outLabelCount = std::min(
-                instance.outputSlotNames.size(), outputInfo.inputPortIds.size());
+            const size_t outLabelCount =
+                std::min(instance.outputSlotNames.size(),
+                         outputInfo.inputPortIds.size());
             for (size_t i = 0; i < outLabelCount; ++i) {
                 const auto res = actionSys.executeAction(
                     "scene.rename_entity",
@@ -515,24 +515,24 @@ namespace Bess::Pages {
                             continue;
                         }
 
-                        connectSimEdge(session,
-                                       actionSys,
-                                       modRec.ownerSceneId,
-                                       extSrcRef,
-                                       makeDigitalPortRef(
-                                           wrapperId,
-                                           PortDirection::input,
-                                           static_cast<int>(portIndex)));
+                        connectSimEdge(
+                            session,
+                            actionSys,
+                            modRec.ownerSceneId,
+                            extSrcRef,
+                            makeDigitalPortRef(wrapperId,
+                                               PortDirection::input,
+                                               static_cast<int>(portIndex)));
                     }
 
-                    connectSimEdge(session,
-                                   actionSys,
-                                   modRec.innerSceneId,
-                                   makeDigitalPortRef(
-                                       moduleInputId,
-                                       PortDirection::output,
-                                       static_cast<int>(portIndex)),
-                                   sinkRef);
+                    connectSimEdge(
+                        session,
+                        actionSys,
+                        modRec.innerSceneId,
+                        makeDigitalPortRef(moduleInputId,
+                                           PortDirection::output,
+                                           static_cast<int>(portIndex)),
+                        sinkRef);
                 }
             }
 
@@ -547,14 +547,14 @@ namespace Bess::Pages {
                         .index = driver.portIndex,
                     };
 
-                    connectSimEdge(session,
-                                   actionSys,
-                                   modRec.innerSceneId,
-                                   driverRef,
-                                   makeDigitalPortRef(
-                                       moduleOutputId,
-                                       PortDirection::input,
-                                       static_cast<int>(portIndex)));
+                    connectSimEdge(
+                        session,
+                        actionSys,
+                        modRec.innerSceneId,
+                        driverRef,
+                        makeDigitalPortRef(moduleOutputId,
+                                           PortDirection::input,
+                                           static_cast<int>(portIndex)));
 
                     const auto connections = querySimConnections(
                         session, actionSys, driver.componentId);
@@ -606,14 +606,14 @@ namespace Bess::Pages {
                             continue;
                         }
 
-                        connectSimEdge(session,
-                                       actionSys,
-                                       modRec.ownerSceneId,
-                                       makeDigitalPortRef(
-                                           wrapperId,
-                                           PortDirection::output,
-                                           static_cast<int>(portIndex)),
-                                       extDstRef);
+                        connectSimEdge(
+                            session,
+                            actionSys,
+                            modRec.ownerSceneId,
+                            makeDigitalPortRef(wrapperId,
+                                               PortDirection::output,
+                                               static_cast<int>(portIndex)),
+                            extDstRef);
                     }
                 }
             }
@@ -658,8 +658,7 @@ namespace Bess::Pages {
                         }
 
                         const std::string key =
-                            std::to_string(
-                                static_cast<uint64_t>(startPortId)) +
+                            std::to_string(static_cast<uint64_t>(startPortId)) +
                             ":" +
                             std::to_string(static_cast<uint64_t>(endPortId));
                         if (!createdEdges.insert(key).second) {
@@ -730,8 +729,8 @@ namespace Bess::Pages {
                 "scene.get_root_scene_id",
                 Act::ActionExecCtx::forProject(session));
             if (!rootRes.ok) {
-                throw std::runtime_error(
-                    "Could not resolve root Scene ID: " + rootRes.message);
+                throw std::runtime_error("Could not resolve root Scene ID: " +
+                                         rootRes.message);
             }
             rootSceneId = rootRes.valueOr(UUID::null);
         }
@@ -743,17 +742,16 @@ namespace Bess::Pages {
         SimStateRestoreGuard simGuard;
         simGuard.session = session;
         simGuard.actionSys = &actionSys;
-        if (const auto pauseRes = actionSys.executeAction(
-                "sim.set_state",
-                Act::ActionExecCtx::forProject(session),
-                ActPayloads::SetSimStatePayload{
-                    .state = SimulationState::paused,
-                    .waitUntilStable = true,
-                    .maxWaitMs = 200,
-                });
+        if (const auto pauseRes =
+                actionSys.executeAction("sim.set_state",
+                                        Act::ActionExecCtx::forProject(session),
+                                        ActPayloads::SetSimStatePayload{
+                                            .state = SimulationState::paused,
+                                            .waitUntilStable = true,
+                                            .maxWaitMs = 200,
+                                        });
             pauseRes.ok) {
-            simGuard.previousState =
-                pauseRes.valueOr(SimulationState::paused);
+            simGuard.previousState = pauseRes.valueOr(SimulationState::paused);
             simGuard.active = true;
         }
 
@@ -865,11 +863,10 @@ namespace Bess::Pages {
 
                     std::unordered_map<UUID, ActPayloads::SceneNodeInfo>
                         innerNodesBySimId;
-                    const auto inBndInfo =
-                        queryNodeInfo(session,
-                                      actionSys,
-                                      modRec.innerSceneId,
-                                      modRec.inputEntityId);
+                    const auto inBndInfo = queryNodeInfo(session,
+                                                         actionSys,
+                                                         modRec.innerSceneId,
+                                                         modRec.inputEntityId);
                     const auto outBndInfo =
                         queryNodeInfo(session,
                                       actionSys,

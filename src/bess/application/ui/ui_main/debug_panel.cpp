@@ -82,10 +82,9 @@ namespace Bess::UI {
 
             if (const auto *children = reg.try_get<ECS::Comps::Children>(ent);
                 children && !children->children.empty()) {
-                if (Widgets::TreeNode(
-                        101,
-                        std::format("Children ({})",
-                                    children->children.size()))) {
+                if (Widgets::TreeNode(101,
+                                      std::format("Children ({})",
+                                                  children->children.size()))) {
                     ImGui::Indent();
                     for (const UUID &childId : children->children) {
                         const entt::entity cEnt =
@@ -135,10 +134,9 @@ namespace Bess::UI {
             }
 
             if (const auto *grp = reg.try_get<ECS::Comps::GroupNode>(ent)) {
-                if (Widgets::TreeNode(
-                        102,
-                        std::format("Group Members ({})",
-                                    grp->memberIds.size()))) {
+                if (Widgets::TreeNode(102,
+                                      std::format("Group Members ({})",
+                                                  grp->memberIds.size()))) {
                     ImGui::Indent();
                     for (const UUID &mId : grp->memberIds) {
                         const entt::entity mEnt = sceneState.findEntity(mId);
@@ -184,11 +182,10 @@ namespace Bess::UI {
         }
 
         auto driver = session->hasSubSystem<Core::SceneDriver>()
-                            ? session->getSubSystem<Core::SceneDriver>()
-                            : nullptr;
+                          ? session->getSubSystem<Core::SceneDriver>()
+                          : nullptr;
         auto activeScene = driver ? driver->getActiveScene() : nullptr;
-        auto sceneState =
-            activeScene ? activeScene->getSceneState() : nullptr;
+        auto sceneState = activeScene ? activeScene->getSceneState() : nullptr;
 
         if (!driver || !driver->getIsPaused()) {
             const auto hoverVp = UI::UIMain::getHoveredSceneViewportPanel();
@@ -279,7 +276,8 @@ namespace Bess::UI {
                         reg.view<ECS::Comps::Connection>().size(),
                         reg.view<ECS::Comps::ConnectionJoint>().size());
                     ImGui::BulletText(
-                        "Probes: %zu | Monitors: %zu | Text: %zu | Groups: %zu | "
+                        "Probes: %zu | Monitors: %zu | Text: %zu | Groups: %zu "
+                        "| "
                         "Images: %zu",
                         reg.view<ECS::Comps::PortProbe>().size(),
                         reg.view<ECS::Comps::MonitorNode>().size(),
@@ -340,8 +338,7 @@ namespace Bess::UI {
                         activeScene.get());
 
                 std::vector<entt::entity> selectedEnts;
-                auto selView =
-                    reg.view<ECS::Comps::Selected, ECS::Comps::Id>();
+                auto selView = reg.view<ECS::Comps::Selected, ECS::Comps::Id>();
                 for (const entt::entity ent : selView) {
                     selectedEnts.push_back(ent);
                 }
@@ -386,9 +383,8 @@ namespace Bess::UI {
                                 ImGui::Text(
                                     "SimId: %lu | Def: %s | Behavior: %s",
                                     static_cast<uint64_t>(handle->simId),
-                                    handle->def
-                                        ? handle->def->getName().c_str()
-                                        : "<null>",
+                                    handle->def ? handle->def->getName().c_str()
+                                                : "<null>",
                                     handle->def
                                         ? behaviorTypeName(
                                               handle->def->getBehaviorType())
@@ -407,10 +403,10 @@ namespace Bess::UI {
         if (ImGui::BeginTabItem("Sim Engine")) {
             auto &sim = session->sim();
             const auto &runCtx = sim.getRunCtx();
-            const char *runState = runCtx.isSimulating()
-                                       ? "Running"
-                                       : (runCtx.isPaused() ? "Paused"
-                                                            : "Stopped");
+            const char *runState =
+                runCtx.isSimulating()
+                    ? "Running"
+                    : (runCtx.isPaused() ? "Paused" : "Stopped");
             ImGui::Text("State: %s", runState);
 
             if (sceneState) {
@@ -443,9 +439,8 @@ namespace Bess::UI {
                     for (const auto &slot : conns.outputs) {
                         outEdges += slot.size();
                     }
-                    ImGui::Text("Sim Edges: %zu in | %zu out",
-                                inEdges,
-                                outEdges);
+                    ImGui::Text(
+                        "Sim Edges: %zu in | %zu out", inEdges, outEdges);
 
                     if (const auto *children =
                             reg.try_get<ECS::Comps::Children>(firstSimEnt)) {
@@ -472,12 +467,12 @@ namespace Bess::UI {
                                 port->dir == SimEngine::PortDirection::input
                                     ? "IN"
                                     : "OUT";
-                            ImGui::BulletText("%s[%d] %s = %s",
-                                              dir,
-                                              port->idx,
-                                              entityDisplayName(reg, cEnt)
-                                                  .c_str(),
-                                              val.c_str());
+                            ImGui::BulletText(
+                                "%s[%d] %s = %s",
+                                dir,
+                                port->idx,
+                                entityDisplayName(reg, cEnt).c_str(),
+                                val.c_str());
                         }
                     }
                 }

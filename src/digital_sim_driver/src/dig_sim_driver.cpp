@@ -1365,8 +1365,8 @@ namespace Bess::SimEngine::Drivers::Digital {
             if (m_initialInputStates.size() < m_inputStates.size()) {
                 m_initialInputStates.insert(
                     m_initialInputStates.end(),
-                    m_inputStates.begin() +
-                        static_cast<std::ptrdiff_t>(m_initialInputStates.size()),
+                    m_inputStates.begin() + static_cast<std::ptrdiff_t>(
+                                                m_initialInputStates.size()),
                     m_inputStates.end());
             }
         } else {
@@ -1382,9 +1382,8 @@ namespace Bess::SimEngine::Drivers::Digital {
             if (m_initialOutputStates.size() < m_outputStates.size()) {
                 m_initialOutputStates.insert(
                     m_initialOutputStates.end(),
-                    m_outputStates.begin() +
-                        static_cast<std::ptrdiff_t>(
-                            m_initialOutputStates.size()),
+                    m_outputStates.begin() + static_cast<std::ptrdiff_t>(
+                                                 m_initialOutputStates.size()),
                     m_outputStates.end());
             }
         } else {

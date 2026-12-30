@@ -180,9 +180,10 @@ namespace Bess::UI {
         }
 
         const auto &mousePos = m_viewportCtx->inputCtx.mousePos;
-        const bool outOfBounds = mousePos.x < 0.f || mousePos.y < 0.f ||
-                                 mousePos.x >= m_viewportCtx->transform.size.x ||
-                                 mousePos.y >= m_viewportCtx->transform.size.y;
+        const bool outOfBounds =
+            mousePos.x < 0.f || mousePos.y < 0.f ||
+            mousePos.x >= m_viewportCtx->transform.size.x ||
+            mousePos.y >= m_viewportCtx->transform.size.y;
         if (outOfBounds && !hasMouseCapture()) {
             resetSceneCursor();
             return;
@@ -196,7 +197,8 @@ namespace Bess::UI {
 
         auto &inputCtx = m_viewportCtx->inputCtx;
         const auto effectiveCursor =
-            inputCtx.cursorRequest.cursor == Core::Viewport::SceneCursor::inherit
+            inputCtx.cursorRequest.cursor ==
+                    Core::Viewport::SceneCursor::inherit
                 ? Core::Viewport::SceneCursor::normal
                 : inputCtx.cursorRequest.cursor;
 

@@ -115,7 +115,8 @@ namespace Bess::UI {
                 } else if (const auto *probe =
                                reg.try_get<ECS::Comps::PortProbe>(ent)) {
                     flags |= 16u;
-                    hashCombine(eHash, static_cast<uint64_t>(probe->probedPortId));
+                    hashCombine(eHash,
+                                static_cast<uint64_t>(probe->probedPortId));
                 } else if (const auto *mon =
                                reg.try_get<ECS::Comps::MonitorNode>(ent)) {
                     flags |= 32u;
@@ -148,8 +149,9 @@ namespace Bess::UI {
                             static_cast<int>(sizeof(uint64_t)) &&
                         (payload->DataSize %
                          static_cast<int>(sizeof(uint64_t))) == 0) {
-                        const auto count = static_cast<size_t>(payload->DataSize) /
-                                           sizeof(uint64_t);
+                        const auto count =
+                            static_cast<size_t>(payload->DataSize) /
+                            sizeof(uint64_t);
                         const auto *raw =
                             static_cast<const uint64_t *>(payload->Data);
                         ids.reserve(count);
@@ -234,8 +236,8 @@ namespace Bess::UI {
                 ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
                 : nullptr;
         auto driver = session->hasSubSystem<Core::SceneDriver>()
-                            ? session->getSubSystem<Core::SceneDriver>()
-                            : nullptr;
+                          ? session->getSubSystem<Core::SceneDriver>()
+                          : nullptr;
         auto activeScene = driver ? driver->getActiveScene() : nullptr;
         auto sceneState = activeScene ? activeScene->getSceneState() : nullptr;
 
@@ -294,11 +296,9 @@ namespace Bess::UI {
 
         const bool anyTypeFilter = m_filterInputs || m_filterOutputs ||
                                    m_filterProbes || m_filterConnections;
-        const uint8_t filterMask =
-            static_cast<uint8_t>((m_filterInputs ? 1u : 0u) |
-                                 (m_filterOutputs ? 2u : 0u) |
-                                 (m_filterProbes ? 4u : 0u) |
-                                 (m_filterConnections ? 8u : 0u));
+        const uint8_t filterMask = static_cast<uint8_t>(
+            (m_filterInputs ? 1u : 0u) | (m_filterOutputs ? 2u : 0u) |
+            (m_filterProbes ? 4u : 0u) | (m_filterConnections ? 8u : 0u));
         const uint64_t fingerprint = computeExplorerFingerprint(reg);
 
         auto &cache = *m_cache;
@@ -352,9 +352,8 @@ namespace Bess::UI {
                         .searchText = lowerName,
                         .isSelected = isSelected,
                         .nameMatches =
-                            !anyTypeFilter &&
-                            (lowerQuery.empty() ||
-                             lowerName.contains(lowerQuery)),
+                            !anyTypeFilter && (lowerQuery.empty() ||
+                                               lowerName.contains(lowerQuery)),
                     };
                     for (const UUID &mId : groupNode->memberIds) {
                         if (mId == id) {
@@ -408,10 +407,10 @@ namespace Bess::UI {
                             .ent = ent,
                             .kind = ExplorerKind::simComp,
                             .baseName = baseName,
-                            .displayLabel = std::format(
-                                " {}   {}",
-                                resolveSimIcon(reg, ent, *handle),
-                                baseName),
+                            .displayLabel =
+                                std::format(" {}   {}",
+                                            resolveSimIcon(reg, ent, *handle),
+                                            baseName),
                             .searchText = lowerName,
                             .isSelected = isSelected,
                             .matchesFilter = matches,
@@ -433,19 +432,18 @@ namespace Bess::UI {
                         matches = false;
                     }
 
-                    cache.itemRows.emplace(
-                        id,
-                        ExplorerRow{
-                            .id = id,
-                            .ent = ent,
-                            .kind = ExplorerKind::probe,
-                            .baseName = baseName,
-                            .displayLabel = {},
-                            .searchText = lowerName,
-                            .isSelected = isSelected,
-                            .matchesFilter = matches,
-                            .isGroupable = true,
-                        });
+                    cache.itemRows.emplace(id,
+                                           ExplorerRow{
+                                               .id = id,
+                                               .ent = ent,
+                                               .kind = ExplorerKind::probe,
+                                               .baseName = baseName,
+                                               .displayLabel = {},
+                                               .searchText = lowerName,
+                                               .isSelected = isSelected,
+                                               .matchesFilter = matches,
+                                               .isGroupable = true,
+                                           });
                 } else if (const auto *monNode =
                                reg.try_get<ECS::Comps::MonitorNode>(ent)) {
                     ++cache.totalComponents;
@@ -453,8 +451,9 @@ namespace Bess::UI {
                         cache.selectedGroupableIds.push_back(id);
                     }
                     const auto *lbl = reg.try_get<ECS::Comps::Label>(ent);
-                    const std::string baseName =
-                        (lbl && !lbl->text.empty()) ? lbl->text : "Monitor Node";
+                    const std::string baseName = (lbl && !lbl->text.empty())
+                                                     ? lbl->text
+                                                     : "Monitor Node";
                     const std::string lowerName =
                         Common::Helpers::toLowerCase(baseName);
                     bool matches = !anyTypeFilter || m_filterProbes;
@@ -469,11 +468,11 @@ namespace Bess::UI {
                             .ent = ent,
                             .kind = ExplorerKind::monitorNode,
                             .baseName = baseName,
-                            .displayLabel = std::format(
-                                " {}   {} [{}]",
-                                Icons::FontAwesomeIcons::FA_DISPLAY,
-                                baseName,
-                                monNode->probedPortIds.size()),
+                            .displayLabel =
+                                std::format(" {}   {} [{}]",
+                                            Icons::FontAwesomeIcons::FA_DISPLAY,
+                                            baseName,
+                                            monNode->probedPortIds.size()),
                             .searchText = lowerName,
                             .isSelected = isSelected,
                             .matchesFilter = matches,
@@ -505,10 +504,10 @@ namespace Bess::UI {
                             .ent = ent,
                             .kind = ExplorerKind::textNode,
                             .baseName = baseName,
-                            .displayLabel = std::format(
-                                " {}   {}",
-                                Icons::FontAwesomeIcons::FA_FONT,
-                                baseName),
+                            .displayLabel =
+                                std::format(" {}   {}",
+                                            Icons::FontAwesomeIcons::FA_FONT,
+                                            baseName),
                             .searchText = lowerName,
                             .isSelected = isSelected,
                             .matchesFilter = matches,
@@ -536,10 +535,10 @@ namespace Bess::UI {
                             .ent = ent,
                             .kind = ExplorerKind::imageNode,
                             .baseName = baseName,
-                            .displayLabel = std::format(
-                                " {}   {}",
-                                Icons::FontAwesomeIcons::FA_IMAGE,
-                                baseName),
+                            .displayLabel =
+                                std::format(" {}   {}",
+                                            Icons::FontAwesomeIcons::FA_IMAGE,
+                                            baseName),
                             .searchText = lowerName,
                             .isSelected = isSelected,
                             .matchesFilter = matches,
@@ -553,9 +552,8 @@ namespace Bess::UI {
                     const std::string baseName =
                         (lbl && !lbl->text.empty())
                             ? lbl->text
-                            : std::format(
-                                  "Wire {}",
-                                  static_cast<uint64_t>(id) & 0xFFFFu);
+                            : std::format("Wire {}",
+                                          static_cast<uint64_t>(id) & 0xFFFFu);
                     const std::string lowerName =
                         Common::Helpers::toLowerCase(baseName);
                     if (!lowerQuery.empty() &&
@@ -569,10 +567,10 @@ namespace Bess::UI {
                             .ent = ent,
                             .kind = ExplorerKind::connection,
                             .baseName = baseName,
-                            .displayLabel = std::format(
-                                " {}   {}",
-                                Icons::FontAwesomeIcons::FA_LINK,
-                                baseName),
+                            .displayLabel =
+                                std::format(" {}   {}",
+                                            Icons::FontAwesomeIcons::FA_LINK,
+                                            baseName),
                             .searchText = lowerName,
                             .isSelected = isSelected,
                             .matchesFilter = true,
@@ -623,11 +621,10 @@ namespace Bess::UI {
 
             // Compute recursive visibility bottom-up with cycle protection so
             // parent folders remain visible when any nested item matches.
-            auto computeGroupVisibility =
-                [&](auto &self,
-                    const UUID &gId,
-                    bool ancestorNameMatched,
-                    HashSet<UUID> &visiting) -> bool {
+            auto computeGroupVisibility = [&](auto &self,
+                                              const UUID &gId,
+                                              bool ancestorNameMatched,
+                                              HashSet<UUID> &visiting) -> bool {
                 if (!visiting.insert(gId).second) {
                     return false;
                 }
@@ -656,16 +653,16 @@ namespace Bess::UI {
                 grp.visibleChildGroupIds.clear();
                 grp.visibleChildGroupIds.reserve(grp.childGroupIds.size());
                 for (const UUID &childGroupId : grp.childGroupIds) {
-                    if (self(self, childGroupId, inheritedNameMatch, visiting)) {
+                    if (self(
+                            self, childGroupId, inheritedNameMatch, visiting)) {
                         grp.visibleChildGroupIds.push_back(childGroupId);
                     }
                 }
 
                 visiting.erase(gId);
-                grp.hasVisibleContent =
-                    grp.nameMatches || inheritedNameMatch ||
-                    !grp.visibleChildGroupIds.empty() ||
-                    !grp.visibleMemberIds.empty();
+                grp.hasVisibleContent = grp.nameMatches || inheritedNameMatch ||
+                                        !grp.visibleChildGroupIds.empty() ||
+                                        !grp.visibleMemberIds.empty();
                 return grp.hasVisibleContent;
             };
 
@@ -760,90 +757,89 @@ namespace Bess::UI {
             }
         };
 
-        auto drawItemRow = [&](const ExplorerRow &row,
-                               size_t rowKey,
-                               int32_t currentIndex) {
-            const bool isModule =
-                reg.valid(row.ent) && reg.all_of<ECS::Comps::Module>(row.ent);
-            if (isModule) {
-                const auto &mc = ViewportTheme::colors.moduleColor;
-                ImGui::PushStyleColor(
-                    ImGuiCol_Text, ImVec4(mc.r, mc.g, mc.b, mc.a));
-            }
+        auto drawItemRow =
+            [&](const ExplorerRow &row, size_t rowKey, int32_t currentIndex) {
+                const bool isModule = reg.valid(row.ent) &&
+                                      reg.all_of<ECS::Comps::Module>(row.ent);
+                if (isModule) {
+                    const auto &mc = ViewportTheme::colors.moduleColor;
+                    ImGui::PushStyleColor(ImGuiCol_Text,
+                                          ImVec4(mc.r, mc.g, mc.b, mc.a));
+                }
 
-            std::string dynamicLabel;
-            const char *labelCStr = row.displayLabel.c_str();
-            if (row.kind == ExplorerKind::probe) {
-                std::string badge = "--";
-                if (reg.valid(row.ent)) {
-                    if (const auto *probe =
-                            reg.try_get<ECS::Comps::PortProbe>(row.ent);
-                        probe && probe->probedPortId != UUID::null) {
-                        const entt::entity pEnt =
-                            sceneState->findEntity(probe->probedPortId);
-                        if (pEnt != entt::null && reg.valid(pEnt)) {
-                            if (const auto *stateCache =
-                                    reg.try_get<ECS::Comps::PortStateCache>(
-                                        pEnt)) {
-                                badge = Core::Canvas::formatPortState(
-                                    stateCache->state,
-                                    Core::Canvas::PortStateFormat::compact);
+                std::string dynamicLabel;
+                const char *labelCStr = row.displayLabel.c_str();
+                if (row.kind == ExplorerKind::probe) {
+                    std::string badge = "--";
+                    if (reg.valid(row.ent)) {
+                        if (const auto *probe =
+                                reg.try_get<ECS::Comps::PortProbe>(row.ent);
+                            probe && probe->probedPortId != UUID::null) {
+                            const entt::entity pEnt =
+                                sceneState->findEntity(probe->probedPortId);
+                            if (pEnt != entt::null && reg.valid(pEnt)) {
+                                if (const auto *stateCache =
+                                        reg.try_get<ECS::Comps::PortStateCache>(
+                                            pEnt)) {
+                                    badge = Core::Canvas::formatPortState(
+                                        stateCache->state,
+                                        Core::Canvas::PortStateFormat::compact);
+                                }
                             }
                         }
                     }
+                    dynamicLabel =
+                        std::format(" {}   {} [{}]",
+                                    Icons::FontAwesomeIcons::FA_CROSSHAIRS,
+                                    row.baseName,
+                                    badge);
+                    labelCStr = dynamicLabel.c_str();
                 }
-                dynamicLabel = std::format(
-                    " {}   {} [{}]",
-                    Icons::FontAwesomeIcons::FA_CROSSHAIRS,
-                    row.baseName,
-                    badge);
-                labelCStr = dynamicLabel.c_str();
-            }
 
-            bool doubleClicked = false;
-            const bool clicked = drawLeafNode(rowKey,
-                                              row.id,
-                                              labelCStr,
-                                              row.isSelected,
-                                              totalSelected > 1,
-                                              &doubleClicked);
-            if (isModule) {
-                ImGui::PopStyleColor();
-            }
-
-            if (row.isGroupable && ImGui::BeginDragDropSource()) {
-                std::vector<uint64_t> payloadData;
-                if (row.isSelected && !cache.selectedGroupableIds.empty()) {
-                    payloadData.reserve(cache.selectedGroupableIds.size());
-                    for (const UUID &selId : cache.selectedGroupableIds) {
-                        payloadData.push_back(static_cast<uint64_t>(selId));
-                    }
-                } else {
-                    payloadData.push_back(static_cast<uint64_t>(row.id));
-                }
-                ImGui::SetDragDropPayload(
-                    "TREE_NODE_PAYLOAD",
-                    payloadData.data(),
-                    payloadData.size() * sizeof(uint64_t));
-                if (payloadData.size() == 1) {
-                    ImGui::TextUnformatted(labelCStr);
-                } else {
-                    ImGui::Text("Dragging %zu nodes", payloadData.size());
-                }
-                ImGui::EndDragDropSource();
-            }
-
-            if (clicked) {
-                handleRowSelection(row.id, currentIndex);
-            }
-            if (doubleClicked) {
+                bool doubleClicked = false;
+                const bool clicked = drawLeafNode(rowKey,
+                                                  row.id,
+                                                  labelCStr,
+                                                  row.isSelected,
+                                                  totalSelected > 1,
+                                                  &doubleClicked);
                 if (isModule) {
-                    pendingEnterModule = row.id;
-                } else {
-                    pendingFocusEntity = row.id;
+                    ImGui::PopStyleColor();
                 }
-            }
-        };
+
+                if (row.isGroupable && ImGui::BeginDragDropSource()) {
+                    std::vector<uint64_t> payloadData;
+                    if (row.isSelected && !cache.selectedGroupableIds.empty()) {
+                        payloadData.reserve(cache.selectedGroupableIds.size());
+                        for (const UUID &selId : cache.selectedGroupableIds) {
+                            payloadData.push_back(static_cast<uint64_t>(selId));
+                        }
+                    } else {
+                        payloadData.push_back(static_cast<uint64_t>(row.id));
+                    }
+                    ImGui::SetDragDropPayload("TREE_NODE_PAYLOAD",
+                                              payloadData.data(),
+                                              payloadData.size() *
+                                                  sizeof(uint64_t));
+                    if (payloadData.size() == 1) {
+                        ImGui::TextUnformatted(labelCStr);
+                    } else {
+                        ImGui::Text("Dragging %zu nodes", payloadData.size());
+                    }
+                    ImGui::EndDragDropSource();
+                }
+
+                if (clicked) {
+                    handleRowSelection(row.id, currentIndex);
+                }
+                if (doubleClicked) {
+                    if (isModule) {
+                        pendingEnterModule = row.id;
+                    } else {
+                        pendingFocusEntity = row.id;
+                    }
+                }
+            };
 
         const float footerHeight = ImGui::GetTextLineHeightWithSpacing() +
                                    (style.ItemSpacing.y * 2) +
@@ -899,15 +895,15 @@ namespace Bess::UI {
                     opened ? Icons::FontAwesomeIcons::FA_FOLDER_OPEN
                            : Icons::FontAwesomeIcons::FA_FOLDER;
                 std::string editableName = grp.baseName;
-                const auto [isOpen, clicked] = Widgets::EditableTreeNode(
-                    rowKey,
-                    editableName,
-                    grp.isSelected,
-                    groupTreeFlags,
-                    folderIcon,
-                    ViewportTheme::colors.groupColor,
-                    "",
-                    rawGroupId);
+                const auto [isOpen, clicked] =
+                    Widgets::EditableTreeNode(rowKey,
+                                              editableName,
+                                              grp.isSelected,
+                                              groupTreeFlags,
+                                              folderIcon,
+                                              ViewportTheme::colors.groupColor,
+                                              "",
+                                              rawGroupId);
 
                 if (editableName != grp.baseName && !editableName.empty()) {
                     pendingRenames.emplace_back(grp.id, editableName);
@@ -923,10 +919,10 @@ namespace Bess::UI {
                     } else {
                         payloadData.push_back(rawGroupId);
                     }
-                    ImGui::SetDragDropPayload(
-                        "TREE_NODE_PAYLOAD",
-                        payloadData.data(),
-                        payloadData.size() * sizeof(uint64_t));
+                    ImGui::SetDragDropPayload("TREE_NODE_PAYLOAD",
+                                              payloadData.data(),
+                                              payloadData.size() *
+                                                  sizeof(uint64_t));
                     if (payloadData.size() == 1) {
                         ImGui::Text("%s %s", folderIcon, grp.baseName.c_str());
                     } else {
@@ -1031,11 +1027,10 @@ namespace Bess::UI {
             }
 
             while (y < window->Pos.y + window->Size.y) {
-                drawList->AddRectFilled(
-                    ImVec2(x, y),
-                    ImVec2(x + window->Size.x, y + height),
-                    itemAltBg,
-                    0);
+                drawList->AddRectFilled(ImVec2(x, y),
+                                        ImVec2(x + window->Size.x, y + height),
+                                        itemAltBg,
+                                        0);
                 y += height * 2;
             }
 
@@ -1073,13 +1068,12 @@ namespace Bess::UI {
             };
 
             for (auto &[entId, newName] : pendingRenames) {
-                actionSys->executeAction(
-                    "scene.rename_entity",
-                    makeCtx(),
-                    Actions::RenameEntityPayload{
-                        .entityId = entId,
-                        .name = std::move(newName),
-                    });
+                actionSys->executeAction("scene.rename_entity",
+                                         makeCtx(),
+                                         Actions::RenameEntityPayload{
+                                             .entityId = entId,
+                                             .name = std::move(newName),
+                                         });
             }
 
             for (auto &drop : pendingDrops) {
@@ -1092,7 +1086,8 @@ namespace Bess::UI {
                             .addMembers = std::move(drop.memberIds),
                         });
                 } else {
-                    // Dropping onto root removes items from their current group.
+                    // Dropping onto root removes items from their current
+                    // group.
                     std::vector<std::pair<UUID, std::vector<UUID>>> removals;
                     reg.view<ECS::Comps::Id, ECS::Comps::GroupNode>().each(
                         [&](entt::entity,
@@ -1129,22 +1124,21 @@ namespace Bess::UI {
                         .moduleEntityId = pendingEnterModule,
                     });
             } else if (pendingFocusEntity != UUID::null) {
-                actionSys->executeAction(
-                    "scene.select_entities",
-                    makeCtx(),
-                    Actions::SelectEntitiesPayload{
-                        .entityIds = {pendingFocusEntity},
-                        .clearExisting = true,
-                        .toggle = false,
-                    });
-                if (auto viewportPanel = UIMain::getActiveSceneViewportPanel()) {
+                actionSys->executeAction("scene.select_entities",
+                                         makeCtx(),
+                                         Actions::SelectEntitiesPayload{
+                                             .entityIds = {pendingFocusEntity},
+                                             .clearExisting = true,
+                                             .toggle = false,
+                                         });
+                if (auto viewportPanel =
+                        UIMain::getActiveSceneViewportPanel()) {
                     viewportPanel->focusCameraOnSelected();
                 }
             } else if (pendingSelection.has_value()) {
-                actionSys->executeAction(
-                    "scene.select_entities",
-                    makeCtx(),
-                    std::move(*pendingSelection));
+                actionSys->executeAction("scene.select_entities",
+                                         makeCtx(),
+                                         std::move(*pendingSelection));
             }
         }
 
@@ -1192,8 +1186,9 @@ namespace Bess::UI {
             }
 
             if (actionSys && activeScene && sceneState) {
-                const auto sceneCtx = Core::ActionSystem::ActionExecCtx::forScene(
-                    session, sceneState.get(), activeScene->getSceneId());
+                const auto sceneCtx =
+                    Core::ActionSystem::ActionExecCtx::forScene(
+                        session, sceneState.get(), activeScene->getSceneId());
                 if (actionSys->canExecute("scene.add_group", sceneCtx) &&
                     ImGui::MenuItem("Group Selected", "Ctrl+G")) {
                     actionSys->executeAction("scene.add_group", sceneCtx);
@@ -1341,20 +1336,18 @@ namespace Bess::UI {
             appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
                 ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
                 : nullptr;
-        auto driver =
-            (session && session->hasSubSystem<Core::SceneDriver>())
-                ? session->getSubSystem<Core::SceneDriver>()
-                : nullptr;
+        auto driver = (session && session->hasSubSystem<Core::SceneDriver>())
+                          ? session->getSubSystem<Core::SceneDriver>()
+                          : nullptr;
         auto activeScene = driver ? driver->getActiveScene() : nullptr;
         if (!actionSys || !activeScene || !activeScene->getSceneState()) {
             return;
         }
-        actionSys->executeAction(
-            "scene.add_group",
-            Core::ActionSystem::ActionExecCtx::forScene(
-                session,
-                activeScene->getSceneState().get(),
-                activeScene->getSceneId()));
+        actionSys->executeAction("scene.add_group",
+                                 Core::ActionSystem::ActionExecCtx::forScene(
+                                     session,
+                                     activeScene->getSceneState().get(),
+                                     activeScene->getSceneId()));
     }
 
     void ProjectExplorer::groupOnNets() {
@@ -1366,19 +1359,17 @@ namespace Bess::UI {
             appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
                 ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
                 : nullptr;
-        auto driver =
-            (session && session->hasSubSystem<Core::SceneDriver>())
-                ? session->getSubSystem<Core::SceneDriver>()
-                : nullptr;
+        auto driver = (session && session->hasSubSystem<Core::SceneDriver>())
+                          ? session->getSubSystem<Core::SceneDriver>()
+                          : nullptr;
         auto activeScene = driver ? driver->getActiveScene() : nullptr;
         if (!actionSys || !activeScene || !activeScene->getSceneState()) {
             return;
         }
-        actionSys->executeAction(
-            "scene.group_on_nets",
-            Core::ActionSystem::ActionExecCtx::forScene(
-                session,
-                activeScene->getSceneState().get(),
-                activeScene->getSceneId()));
+        actionSys->executeAction("scene.group_on_nets",
+                                 Core::ActionSystem::ActionExecCtx::forScene(
+                                     session,
+                                     activeScene->getSceneState().get(),
+                                     activeScene->getSceneId()));
     }
 } // namespace Bess::UI

@@ -89,8 +89,8 @@ namespace Bess::Core::Canvas::Layout {
             }
 
             const size_t longestSide = std::max(inputCount, outputCount);
-            const float estimatedWidth = std::max(
-                120.f, 28.f + (static_cast<float>(name.size()) * 9.f));
+            const float estimatedWidth =
+                std::max(120.f, 28.f + (static_cast<float>(name.size()) * 9.f));
             const float estimatedHeight =
                 52.f +
                 (static_cast<float>(std::max<size_t>(1, longestSide)) * 32.f);
@@ -109,10 +109,10 @@ namespace Bess::Core::Canvas::Layout {
 
         std::vector<LayoutNode> collectLayoutNodes(ISceneState &sceneState) {
             auto &reg = sceneState.getRegistry();
-            auto view = reg.view<ECS::Comps::SimEngineHandle,
-                                 ECS::Comps::Transform,
-                                 ECS::Comps::Id>(
-                entt::exclude<ECS::Comps::Parent>);
+            auto view =
+                reg.view<ECS::Comps::SimEngineHandle,
+                         ECS::Comps::Transform,
+                         ECS::Comps::Id>(entt::exclude<ECS::Comps::Parent>);
 
             std::vector<LayoutNode> nodes;
             for (const entt::entity entity : view) {
@@ -601,11 +601,11 @@ namespace Bess::Core::Canvas::Layout {
         }
     } // namespace
 
-    HierarchicalLayoutResult applyHierarchicalLayout(
-        ISceneState &sceneState,
-        ::Bess::SimEngine::SimulationEngine &simEngine,
-        TxnContext *txnCtx,
-        const HierarchicalLayoutOptions &options) {
+    HierarchicalLayoutResult
+    applyHierarchicalLayout(ISceneState &sceneState,
+                            ::Bess::SimEngine::SimulationEngine &simEngine,
+                            TxnContext *txnCtx,
+                            const HierarchicalLayoutOptions &options) {
         HierarchicalLayoutResult result;
 
         auto nodes = collectLayoutNodes(sceneState);

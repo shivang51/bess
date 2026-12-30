@@ -123,8 +123,8 @@ namespace Bess::Core::Canvas::Connections {
         std::optional<::Bess::SimEngine::PortDirection> preferredDir =
             std::nullopt);
 
-    // Finds the closest ConnectionJoint entity within `hitRadius` of `worldPos`,
-    // skipping `excludeJointId` if non-null.
+    // Finds the closest ConnectionJoint entity within `hitRadius` of
+    // `worldPos`, skipping `excludeJointId` if non-null.
     BESS_API entt::entity findJointAtWorldPos(const ISceneState &state,
                                               entt::registry &reg,
                                               const glm::vec2 &worldPos,
@@ -206,7 +206,8 @@ namespace Bess::Core::Canvas::Connections {
     // Detaches surviving ports, joints, host wires, parent child lists, and
     // probes from every entity in `toDelete`, then stops animations and
     // destroys those entities (recording removals with Id last when `txnCtx` is
-    // active). Optionally collects surviving parent nodes whose ports lost wires.
+    // active). Optionally collects surviving parent nodes whose ports lost
+    // wires.
     BESS_API void detachAndDestroyEntities(
         ISceneState &state,
         entt::registry &reg,
@@ -219,10 +220,10 @@ namespace Bess::Core::Canvas::Connections {
     BESS_API void computeWireRoute(const WireRouteInput &input,
                                    std::vector<glm::vec2> &outPoints);
 
-    // Computes preview wire waypoints while dragging a new connection. Suppresses
-    // zero-length previews on the start slot, draws a direct line to free cursor
-    // positions without auto-aligning or looping around the start node, and uses
-    // the full routed wire once snapped to a target endpoint.
+    // Computes preview wire waypoints while dragging a new connection.
+    // Suppresses zero-length previews on the start slot, draws a direct line to
+    // free cursor positions without auto-aligning or looping around the start
+    // node, and uses the full routed wire once snapped to a target endpoint.
     BESS_API bool
     computeConnectionPreviewRoute(const WireRouteInput &routeIn,
                                   bool hasHoverTarget,

@@ -2,8 +2,8 @@
 #include "bess_core/renderer/renderer_2d.h"
 #include "bess_core/renderer/renderer_types.h"
 #include "bess_core/scene/camera.h"
-#include "bess_core/scene/scene_state/components/styles/comp_style.h"
 #include "bess_core/scene/connection_ops.h"
+#include "bess_core/scene/scene_state/components/styles/comp_style.h"
 #include "bess_core/settings/viewport_theme.h"
 
 #include <algorithm>
@@ -36,11 +36,8 @@ namespace Bess::Core::Canvas::MonitorOps {
             };
         }
 
-        Rect2D insetRect(const Rect2D &r,
-                         float left,
-                         float top,
-                         float right,
-                         float bottom) {
+        Rect2D insetRect(
+            const Rect2D &r, float left, float top, float right, float bottom) {
             return {
                 .left = r.left + left,
                 .top = r.top + top,
@@ -142,9 +139,8 @@ namespace Bess::Core::Canvas::MonitorOps {
             return true;
         }
 
-        bool clipLineToRect(glm::vec2 &start,
-                            glm::vec2 &end,
-                            const Rect2D &rect) {
+        bool
+        clipLineToRect(glm::vec2 &start, glm::vec2 &end, const Rect2D &rect) {
             if (!rect.isValid()) {
                 return false;
             }
@@ -202,8 +198,8 @@ namespace Bess::Core::Canvas::MonitorOps {
             }
             const float insetY = std::min(10.f, plot.height() * 0.18f);
             const float usable = std::max(1.f, plot.height() - insetY * 2.f);
-            const float lane = (static_cast<float>(idx) + 0.5f) /
-                               static_cast<float>(count);
+            const float lane =
+                (static_cast<float>(idx) + 0.5f) / static_cast<float>(count);
             return plot.top + insetY + usable * lane;
         }
 
@@ -432,10 +428,9 @@ namespace Bess::Core::Canvas::MonitorOps {
 
         const float axisLeft = layout.compact ? 34.f : 44.f;
         const float axisBottom = layout.compact ? 15.f : 19.f;
-        const float legendTop =
-            (mon.showLegend && !mon.probedPortIds.empty())
-                ? (layout.compact ? 16.f : 20.f)
-                : 7.f;
+        const float legendTop = (mon.showLegend && !mon.probedPortIds.empty())
+                                    ? (layout.compact ? 16.f : 20.f)
+                                    : 7.f;
         layout.plot =
             insetRect(layout.frame, axisLeft, legendTop, 8.f, axisBottom);
         if (!layout.plot.isValid()) {
@@ -568,7 +563,8 @@ namespace Bess::Core::Canvas::MonitorOps {
         bool anyActiveMonitor = false;
         for (const entt::entity ent : monView) {
             const auto &mon = monView.get<ECS::Comps::MonitorNode>(ent);
-            auto &cache = reg.get_or_emplace<ECS::Comps::MonitorTraceCache>(ent);
+            auto &cache =
+                reg.get_or_emplace<ECS::Comps::MonitorTraceCache>(ent);
 
             // Drop cached traces whose ports were removed from this monitor.
             for (auto it = cache.traces.begin(); it != cache.traces.end();) {
@@ -590,7 +586,8 @@ namespace Bess::Core::Canvas::MonitorOps {
         const auto stampData = sim.getStampData();
         for (const entt::entity ent : monView) {
             const auto &mon = monView.get<ECS::Comps::MonitorNode>(ent);
-            auto &cache = reg.get_or_emplace<ECS::Comps::MonitorTraceCache>(ent);
+            auto &cache =
+                reg.get_or_emplace<ECS::Comps::MonitorTraceCache>(ent);
             if (countVisibleProbes(mon) == 0) {
                 continue;
             }
@@ -629,8 +626,8 @@ namespace Bess::Core::Canvas::MonitorOps {
 
                 auto &cur = series.cursor;
                 const bool sourceChanged =
-                    cur.simCompId != port->simId ||
-                    cur.portIdx != port->idx || cur.isInput != isInput ||
+                    cur.simCompId != port->simId || cur.portIdx != port->idx ||
+                    cur.isInput != isInput ||
                     cur.generation != history->generation ||
                     cur.sourceSampleCount > samples.size() ||
                     (cur.sourceSampleCount > 0 &&
@@ -857,10 +854,9 @@ namespace Bess::Core::Canvas::MonitorOps {
             {
                 const Rect2D hdrBg =
                     insetRect(dc.layout.header, 1.f, 1.f, 1.f, 0.f);
-                const Color hdrColor =
-                    ViewportTheme::isDark
-                        ? Color(0.11f, 0.13f, 0.17f, 0.95f)
-                        : Color(0.91f, 0.93f, 0.96f, 0.95f);
+                const Color hdrColor = ViewportTheme::isDark
+                                           ? Color(0.11f, 0.13f, 0.17f, 0.95f)
+                                           : Color(0.91f, 0.93f, 0.96f, 0.95f);
                 drawQuadRect(dc.renderer,
                              hdrBg,
                              dc.baseZ + 0.0005f,
@@ -907,9 +903,9 @@ namespace Bess::Core::Canvas::MonitorOps {
 
             const bool liveHovered =
                 dc.hoveredInfo == PickingTags::kMonitorLiveButton;
-            const Color liveAccent =
-                dc.mon.followLatest ? Color::fromRGBA8(52, 211, 153)
-                                    : Color::fromRGBA8(251, 191, 36);
+            const Color liveAccent = dc.mon.followLatest
+                                         ? Color::fromRGBA8(52, 211, 153)
+                                         : Color::fromRGBA8(251, 191, 36);
             const Color liveBg =
                 liveHovered
                     ? liveAccent.withAlpha(0.28f)
@@ -948,7 +944,8 @@ namespace Bess::Core::Canvas::MonitorOps {
             const Color resetBg =
                 resetHovered
                     ? ViewportTheme::sceneWidgetsColors.surfaceHover
-                    : ViewportTheme::sceneWidgetsColors.surface.withAlpha(0.85f);
+                    : ViewportTheme::sceneWidgetsColors.surface.withAlpha(
+                          0.85f);
             const PickingId resetPickId{dc.rtId,
                                         PickingTags::kMonitorResetButton};
             drawQuadRect(dc.renderer,
@@ -979,9 +976,8 @@ namespace Bess::Core::Canvas::MonitorOps {
             const float tScale = sanitizeTimeScale(dc.mon.timeScale);
             const std::string summary =
                 visibleTraceCount == dc.mon.probedPortIds.size()
-                    ? std::format("{} ch  {:.1f}x",
-                                  dc.mon.probedPortIds.size(),
-                                  tScale)
+                    ? std::format(
+                          "{} ch  {:.1f}x", dc.mon.probedPortIds.size(), tScale)
                     : std::format("{}/{} ch  {:.1f}x",
                                   visibleTraceCount,
                                   dc.mon.probedPortIds.size(),
@@ -1010,15 +1006,14 @@ namespace Bess::Core::Canvas::MonitorOps {
             const Color plotBg = ViewportTheme::isDark
                                      ? Color(0.018f, 0.022f, 0.030f, 0.99f)
                                      : Color(0.995f, 0.997f, 1.f, 0.99f);
-            drawQuadRect(
-                dc.renderer,
-                dc.layout.frame,
-                dc.baseZ + 0.001f,
-                frameBg,
-                dc.bodyPickId,
-                glm::vec4(4.f),
-                ViewportTheme::colors.componentBorder.withAlpha(0.7f),
-                glm::vec4(1.f));
+            drawQuadRect(dc.renderer,
+                         dc.layout.frame,
+                         dc.baseZ + 0.001f,
+                         frameBg,
+                         dc.bodyPickId,
+                         glm::vec4(4.f),
+                         ViewportTheme::colors.componentBorder.withAlpha(0.7f),
+                         glm::vec4(1.f));
             drawQuadRect(dc.renderer,
                          dc.layout.plot,
                          dc.baseZ + 0.0015f,
@@ -1032,8 +1027,9 @@ namespace Bess::Core::Canvas::MonitorOps {
                 return;
             }
             const float gridZ = dc.baseZ + 0.0020f;
-            const Color gridCol = ViewportTheme::colors.gridMajorColor.withAlpha(
-                ViewportTheme::isDark ? 0.20f : 0.45f);
+            const Color gridCol =
+                ViewportTheme::colors.gridMajorColor.withAlpha(
+                    ViewportTheme::isDark ? 0.20f : 0.45f);
             const Color axisCol =
                 ViewportTheme::colors.componentBorder.withAlpha(0.85f);
             const Color mutedCol = ViewportTheme::sceneWidgetsColors.textMuted;
@@ -1042,11 +1038,10 @@ namespace Bess::Core::Canvas::MonitorOps {
             if (dc.layout.allDigital) {
                 yTicks = {1.f, 0.f};
             } else {
-                const auto niceY = makeAnchoredTicks(
-                    dc.layout.valueMin,
-                    dc.layout.valueMax,
-                    dc.layout.compact ? 2 : 4,
-                    dc.layout.compact ? 4 : 6);
+                const auto niceY = makeAnchoredTicks(dc.layout.valueMin,
+                                                     dc.layout.valueMax,
+                                                     dc.layout.compact ? 2 : 4,
+                                                     dc.layout.compact ? 4 : 6);
                 for (double v : niceY) {
                     yTicks.push_back(static_cast<float>(v));
                 }
@@ -1060,9 +1055,9 @@ namespace Bess::Core::Canvas::MonitorOps {
                     y > dc.layout.plot.bottom + 1.f) {
                     continue;
                 }
-                const std::string lbl =
-                    dc.layout.allDigital ? (val >= 0.5f ? "1" : "0")
-                                         : formatTraceValue(val, false);
+                const std::string lbl = dc.layout.allDigital
+                                            ? (val >= 0.5f ? "1" : "0")
+                                            : formatTraceValue(val, false);
                 const auto lblSz = dc.renderer.measureText(
                     lbl, {.fontSize = dc.layout.labelFontSize});
                 if (y < prevYLabel + lblSz.y + 2.f) {
@@ -1111,10 +1106,10 @@ namespace Bess::Core::Canvas::MonitorOps {
                     const std::string lbl = formatTimeSeconds(t);
                     const auto lblSz = dc.renderer.measureText(
                         lbl, {.fontSize = dc.layout.labelFontSize});
-                    const float normX = std::clamp(
-                        (tx - dc.layout.plot.left) / dc.layout.plot.width(),
-                        0.f,
-                        1.f);
+                    const float normX = std::clamp((tx - dc.layout.plot.left) /
+                                                       dc.layout.plot.width(),
+                                                   0.f,
+                                                   1.f);
                     float x = tx - (lblSz.x * normX);
                     x = std::clamp(
                         x,
@@ -1241,10 +1236,9 @@ namespace Bess::Core::Canvas::MonitorOps {
                     --firstVis;
                 }
                 const auto pastVis = std::upper_bound(
-                    firstVis,
-                    data.end(),
-                    viewEnd,
-                    [](TimeNs t, const auto &s) { return t < s.first; });
+                    firstVis, data.end(), viewEnd, [](TimeNs t, const auto &s) {
+                        return t < s.first;
+                    });
                 if (firstVis == pastVis) {
                     ++traceIdx;
                     continue;
@@ -1257,18 +1251,18 @@ namespace Bess::Core::Canvas::MonitorOps {
                 const size_t sampleCount = pastIdx - firstIdx;
 
                 std::vector<size_t> indices;
-                const size_t directLimit =
-                    static_cast<size_t>(std::max(2.f, std::ceil(plotPxW * 2.f)));
+                const size_t directLimit = static_cast<size_t>(
+                    std::max(2.f, std::ceil(plotPxW * 2.f)));
                 if (sampleCount <= directLimit) {
                     indices.reserve(sampleCount);
                     for (size_t i = firstIdx; i < pastIdx; ++i) {
                         indices.push_back(i);
                     }
                 } else {
-                    const size_t buckets = std::min(
-                        sampleCount,
-                        static_cast<size_t>(
-                            std::max(1.f, std::ceil(plotPxW * 0.5f))));
+                    const size_t buckets =
+                        std::min(sampleCount,
+                                 static_cast<size_t>(
+                                     std::max(1.f, std::ceil(plotPxW * 0.5f))));
                     indices.reserve((buckets * 4u) + 2u);
                     for (size_t b = 0; b < buckets; ++b) {
                         const size_t b0 =
@@ -1294,8 +1288,10 @@ namespace Bess::Core::Canvas::MonitorOps {
                             }
                             hasFin = true;
                         }
-                        std::array<size_t, 4> cands{
-                            b0, hasFin ? minI : b0, hasFin ? maxI : b0, b1 - 1u};
+                        std::array<size_t, 4> cands{b0,
+                                                    hasFin ? minI : b0,
+                                                    hasFin ? maxI : b0,
+                                                    b1 - 1u};
                         std::ranges::sort(cands);
                         for (size_t idxVal : cands) {
                             if (indices.empty() || indices.back() != idxVal) {
@@ -1308,39 +1304,37 @@ namespace Bess::Core::Canvas::MonitorOps {
                 bool pathOpen = false;
                 bool hasLast = false;
                 glm::vec2 lastPt{0.f};
-                const auto appendSeg = [&](double tA,
-                                           float vA,
-                                           double tB,
-                                           float vB) {
-                    if (!std::isfinite(tA) || !std::isfinite(tB) ||
-                        !std::isfinite(vA) || !std::isfinite(vB)) {
-                        hasLast = false;
-                        return;
-                    }
-                    glm::vec2 p0 = dc.pointFor(tA, vA);
-                    glm::vec2 p1 = dc.pointFor(tB, vB);
-                    if (!clipLineToRect(p0, p1, dc.layout.lineClip)) {
-                        hasLast = false;
-                        return;
-                    }
-                    if (!pathOpen) {
-                        dc.renderer.beginPath({
-                            .strokeColor = col,
-                            .strokeSize = kTraceStroke,
-                            .renderFill = false,
-                            .zIndex = traceZ,
-                            .id = dc.plotPickId,
-                            .closePath = false,
-                        });
-                        pathOpen = true;
-                    }
-                    if (!hasLast || glm::length(lastPt - p0) > 1e-4f) {
-                        dc.renderer.pathMoveTo(p0);
-                    }
-                    dc.renderer.pathLineTo(p1, kTraceStroke);
-                    lastPt = p1;
-                    hasLast = true;
-                };
+                const auto appendSeg =
+                    [&](double tA, float vA, double tB, float vB) {
+                        if (!std::isfinite(tA) || !std::isfinite(tB) ||
+                            !std::isfinite(vA) || !std::isfinite(vB)) {
+                            hasLast = false;
+                            return;
+                        }
+                        glm::vec2 p0 = dc.pointFor(tA, vA);
+                        glm::vec2 p1 = dc.pointFor(tB, vB);
+                        if (!clipLineToRect(p0, p1, dc.layout.lineClip)) {
+                            hasLast = false;
+                            return;
+                        }
+                        if (!pathOpen) {
+                            dc.renderer.beginPath({
+                                .strokeColor = col,
+                                .strokeSize = kTraceStroke,
+                                .renderFill = false,
+                                .zIndex = traceZ,
+                                .id = dc.plotPickId,
+                                .closePath = false,
+                            });
+                            pathOpen = true;
+                        }
+                        if (!hasLast || glm::length(lastPt - p0) > 1e-4f) {
+                            dc.renderer.pathMoveTo(p0);
+                        }
+                        dc.renderer.pathLineTo(p1, kTraceStroke);
+                        lastPt = p1;
+                        hasLast = true;
+                    };
 
                 for (size_t i = 0; i + 1u < indices.size(); ++i) {
                     const auto &[t0, v0] = data[indices[i]];
@@ -1406,16 +1400,15 @@ namespace Bess::Core::Canvas::MonitorOps {
                     if (const auto it = dc.cache->traces.find(portId);
                         it != dc.cache->traces.end() &&
                         !it->second.samples.empty()) {
-                        valStr = formatTraceValue(
-                            it->second.samples.back().second,
-                            it->second.isDigital);
+                        valStr =
+                            formatTraceValue(it->second.samples.back().second,
+                                             it->second.isDigital);
                     }
                 }
                 const std::string chipTxt = std::format("{} {}", name, valStr);
                 const auto txtSz = dc.renderer.measureText(
                     chipTxt, {.fontSize = dc.layout.labelFontSize});
-                const float chipW =
-                    txtSz.x + (chipPadX * 2.f) + swatchW + 5.f;
+                const float chipW = txtSz.x + (chipPadX * 2.f) + swatchW + 5.f;
 
                 if (x + chipW > dc.layout.frame.right - 6.f ||
                     idx >= PickingTags::kMonitorLegendMaxCount) {
@@ -1433,9 +1426,8 @@ namespace Bess::Core::Canvas::MonitorOps {
                     break;
                 }
 
-                const uint32_t chipTag =
-                    PickingTags::kMonitorLegendBase +
-                    static_cast<uint32_t>(idx);
+                const uint32_t chipTag = PickingTags::kMonitorLegendBase +
+                                         static_cast<uint32_t>(idx);
                 const PickingId chipPickId{dc.rtId, chipTag};
                 const bool chipHovered = dc.hoveredInfo == chipTag;
                 const Color col = traceColorForIndex(idx);
@@ -1587,11 +1579,10 @@ namespace Bess::Core::Canvas::MonitorOps {
                             portDisplayName(dc.sceneState, dc.reg, portId), 12);
                         rows.push_back({
                             c,
-                            std::format(
-                                "{}: {}",
-                                lbl,
-                                formatTraceValue(sampled,
-                                                 it->second.isDigital)),
+                            std::format("{}: {}",
+                                        lbl,
+                                        formatTraceValue(sampled,
+                                                         it->second.isDigital)),
                         });
                     } else {
                         ++extraHidden;
@@ -1757,10 +1748,9 @@ namespace Bess::Core::Canvas::MonitorOps {
         const auto *cache = reg.try_get<ECS::Comps::MonitorTraceCache>(entity);
         const auto *labelComp = reg.try_get<ECS::Comps::Label>(entity);
         const auto *hovered = reg.try_get<ECS::Comps::EntityHovered>(entity);
-        const std::string title =
-            (labelComp && !labelComp->text.empty())
-                ? labelComp->text
-                : std::string("Monitor Node");
+        const std::string title = (labelComp && !labelComp->text.empty())
+                                      ? labelComp->text
+                                      : std::string("Monitor Node");
 
         const uint32_t rtId = static_cast<uint32_t>(entity);
         const uint32_t hoveredInfo = hovered ? hovered->pickingInfo : 0u;
@@ -1832,8 +1822,8 @@ namespace Bess::Core::Canvas::MonitorOps {
             layout.maxTimePanSec <= 0.0 || layout.visibleTimeSpanSec <= 0.0) {
             return false;
         }
-        const double secPerUnit =
-            layout.visibleTimeSpanSec / static_cast<double>(layout.plot.width());
+        const double secPerUnit = layout.visibleTimeSpanSec /
+                                  static_cast<double>(layout.plot.width());
         if (mon.followLatest || !std::isfinite(mon.viewEndTimeSeconds)) {
             mon.viewEndTimeSeconds = layout.timeEndSec;
         }
@@ -1842,8 +1832,7 @@ namespace Bess::Core::Canvas::MonitorOps {
             mon.viewTimeSpanSeconds = layout.visibleTimeSpanSec;
         }
         mon.followLatest = false;
-        mon.viewEndTimeSeconds -=
-            static_cast<double>(deltaWorldX) * secPerUnit;
+        mon.viewEndTimeSeconds -= static_cast<double>(deltaWorldX) * secPerUnit;
         const double minEndSec = layout.maxTimeSec - layout.maxTimePanSec;
         mon.viewEndTimeSeconds =
             std::clamp(mon.viewEndTimeSeconds, minEndSec, layout.maxTimeSec);

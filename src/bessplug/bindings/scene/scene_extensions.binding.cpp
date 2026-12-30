@@ -2,6 +2,9 @@
 #include "bess_core/g_app_context.h"
 #include "bess_core/project_session/project_session.h"
 #include "bess_core/renderer/renderer_2d.h"
+#include "bess_core/scene/component_extension_registry.h"
+#include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/node_ui_registry.h"
 #include "bess_core/scene/scene_ui/controls/button_comp.h"
 #include "bess_core/scene/scene_ui/controls/checkbox_comp.h"
 #include "bess_core/scene/scene_ui/controls/container_comp.h"
@@ -14,17 +17,14 @@
 #include "bess_core/scene/scene_ui/controls/toggle_btn_comp.h"
 #include "bess_core/scene/scene_ui/ui_view.h"
 #include "bess_core/scene/schematic_diagram.h"
-#include "bess_core/scene/component_extension_registry.h"
-#include "bess_core/scene/entt_components.h"
-#include "bess_core/scene/node_ui_registry.h"
 #include "bess_core/scene/schematic_symbol_registry.h"
 #include "bess_core/scene/slot_ops.h"
 #include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/bess_uuid.h"
 #include "common/logger.h"
-#include "json/json.h"
 #include "plugin_manager.h"
+#include "json/json.h"
 
 #include <deque>
 #include <memory>
@@ -159,9 +159,8 @@ namespace {
             }
             auto &appCtx = Bess::GAppContext::getInstance();
             auto actions = raw->actions;
-            if (!actions &&
-                appCtx.hasSubSystem<
-                    Bess::Core::ActionSystem::ActionSubSystem>()) {
+            if (!actions && appCtx.hasSubSystem<
+                                Bess::Core::ActionSystem::ActionSubSystem>()) {
                 actions = appCtx.getSubSystem<
                     Bess::Core::ActionSystem::ActionSubSystem>();
             }
@@ -329,8 +328,12 @@ void bind_scene_extensions(py::module_ &m) {
                         invokeSafeVoid(safeCb, "slider.changed", val);
                     };
                 }
-                return self.slider(
-                    label, value, minValue, maxValue, cppCb, makeCompConfig(style));
+                return self.slider(label,
+                                   value,
+                                   minValue,
+                                   maxValue,
+                                   cppCb,
+                                   makeCompConfig(style));
             },
             py::arg("label") = "",
             py::arg("value") = 0.f,
@@ -473,7 +476,8 @@ void bind_scene_extensions(py::module_ &m) {
         .def_readonly("scene_id", &CoreCanvas::NodePropertiesCtx::sceneId)
         .def_readonly("comp_def", &CoreCanvas::NodePropertiesCtx::compDef)
         .def_readonly("name", &CoreCanvas::NodePropertiesCtx::name)
-        .def_readonly("input_states", &CoreCanvas::NodePropertiesCtx::inputStates)
+        .def_readonly("input_states",
+                      &CoreCanvas::NodePropertiesCtx::inputStates)
         .def_readonly("output_states",
                       &CoreCanvas::NodePropertiesCtx::outputStates);
 
@@ -528,8 +532,8 @@ void bind_scene_extensions(py::module_ &m) {
         "unregister_schematic_symbol",
         [](const std::string &key) {
             if (CoreCanvas::SchematicSymbolRegistry::isAlive()) {
-                CoreCanvas::SchematicSymbolRegistry::instance().unregisterSymbol(
-                    key);
+                CoreCanvas::SchematicSymbolRegistry::instance()
+                    .unregisterSymbol(key);
             }
         },
         py::arg("key"));
@@ -548,8 +552,8 @@ void bind_scene_extensions(py::module_ &m) {
                 return false;
             }
             SafePyCallable safeBuild(std::move(buildFn));
-            auto cppBuild =
-                [safeBuild, compDefName](const CoreCanvas::NodeUICtx &ctx)
+            auto cppBuild = [safeBuild,
+                             compDefName](const CoreCanvas::NodeUICtx &ctx)
                 -> std::shared_ptr<UI::UISceneComponent> {
                 if (!safeBuild || !Py_IsInitialized()) {
                     return nullptr;
@@ -581,10 +585,10 @@ void bind_scene_extensions(py::module_ &m) {
                 cppSync = nullptr;
             if (!syncFn.is_none()) {
                 SafePyCallable safeSync(std::move(syncFn));
-                cppSync = [safeSync, compDefName](
-                              const CoreCanvas::NodeUICtx &ctx,
-                              UI::UISceneComponent &root,
-                              uint64_t simRevision) {
+                cppSync = [safeSync,
+                           compDefName](const CoreCanvas::NodeUICtx &ctx,
+                                        UI::UISceneComponent &root,
+                                        uint64_t simRevision) {
                     if (!safeSync || !Py_IsInitialized()) {
                         return;
                     }
@@ -604,14 +608,14 @@ void bind_scene_extensions(py::module_ &m) {
                 };
             }
 
-            return CoreCanvas::NodeUIRegistry::instance().registerForCompDefName(
-                compDefName,
-                std::move(cppBuild),
-                std::move(cppSync),
-                priority,
-                autoFit,
-                ownerPlugin,
-                syncEveryFrame);
+            return CoreCanvas::NodeUIRegistry::instance()
+                .registerForCompDefName(compDefName,
+                                        std::move(cppBuild),
+                                        std::move(cppSync),
+                                        priority,
+                                        autoFit,
+                                        ownerPlugin,
+                                        syncEveryFrame);
         },
         py::arg("comp_def_name"),
         py::arg("build"),
@@ -722,8 +726,9 @@ void bind_scene_extensions(py::module_ &m) {
                 return false;
             }
             auto session = appCtx.getSubSystem<Bess::ProjectSession>();
-            auto actions = appCtx.getSubSystem<
-                Bess::Core::ActionSystem::ActionSubSystem>();
+            auto actions =
+                appCtx
+                    .getSubSystem<Bess::Core::ActionSystem::ActionSubSystem>();
 
             auto scene = sceneId != Bess::UUID::null
                              ? session->scenes().getSceneWithId(sceneId)

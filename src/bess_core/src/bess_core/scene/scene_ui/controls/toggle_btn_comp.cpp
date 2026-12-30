@@ -56,15 +56,16 @@ namespace Bess::Canvas::UI {
             std::max(0.f, (trackSize.y - m_thumbSize.y) * 0.5f);
         const float borderInset = m_toggled ? m_style.metrics.borderSize.right
                                             : m_style.metrics.borderSize.left;
-        const float thumbOffsetX = (trackSize.x * 0.5f) - (m_thumbSize.x * 0.5f) -
-                                   thumbInset - borderInset;
+        const float thumbOffsetX = (trackSize.x * 0.5f) -
+                                   (m_thumbSize.x * 0.5f) - thumbInset -
+                                   borderInset;
         trackProps.position.x += m_toggled ? thumbOffsetX : -thumbOffsetX;
         trackProps.size = m_thumbSize;
         trackProps.zIndex += kToggleLayerStepZ;
         trackProps.thickness = glm::vec4(0.f);
-        trackProps.radius = glm::min(
-            trackProps.radius,
-            glm::vec4(std::min(m_thumbSize.x, m_thumbSize.y) * 0.5f));
+        trackProps.radius =
+            glm::min(trackProps.radius,
+                     glm::vec4(std::min(m_thumbSize.x, m_thumbSize.y) * 0.5f));
         trackProps.shadow = Core::Renderer::ShadowProps{};
         trackProps.color = m_toggled ? m_thumbOnColor : m_thumbOffColor;
 
@@ -169,9 +170,11 @@ namespace Bess::Canvas::UI {
         if (!m_customStyle.borderRadius.has_value()) {
             m_style.metrics.borderRadius = glm::vec4(m_trackSize.y * 0.5f);
         }
-        m_trackOffColor = m_customTrackOffColor.value_or(colors.secondaryContainer);
+        m_trackOffColor =
+            m_customTrackOffColor.value_or(colors.secondaryContainer);
         m_trackOnColor = m_customTrackOnColor.value_or(colors.primary);
-        m_thumbOffColor = m_customThumbOffColor.value_or(colors.onSecondaryContainer);
+        m_thumbOffColor =
+            m_customThumbOffColor.value_or(colors.onSecondaryContainer);
         m_thumbOnColor = m_customThumbOnColor.value_or(colors.onPrimary);
     }
 } // namespace Bess::Canvas::UI

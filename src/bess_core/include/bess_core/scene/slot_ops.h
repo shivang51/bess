@@ -20,15 +20,16 @@ namespace Bess::Core::Canvas {
         verbose,
     };
 
-    // Formats a simulation port's value for badges, readouts, or inspector rows.
+    // Formats a simulation port's value for badges, readouts, or inspector
+    // rows.
     BESS_API std::string
     formatPortState(const ::Bess::SimEngine::PortState &state,
                     PortStateFormat format = PortStateFormat::compact);
 } // namespace Bess::Core::Canvas
 
 namespace Bess::Core::Canvas::Slots {
-    // Hard cap on dynamically grown ports per side so scripts or runaway actions
-    // cannot exhaust memory or break layout.
+    // Hard cap on dynamically grown ports per side so scripts or runaway
+    // actions cannot exhaust memory or break layout.
     constexpr size_t kMaxResizablePorts = 512;
 
     // Returns real (non-trigger) child port entities on `dir`, sorted by index.

@@ -343,8 +343,8 @@ namespace Bess {
         Status status = Status::ok();
         try {
             Core::Utils::Buffer encoded;
-            status = archive->encodeProject(
-                *m_doc, m_scenes.get(), *m_sim, encoded);
+            status =
+                archive->encodeProject(*m_doc, m_scenes.get(), *m_sim, encoded);
             if (status) {
                 status = archive->writeFile(
                     path, encoded, m->opts.doc.maxBytes, m->opts.doc.mkDirs);
@@ -427,8 +427,8 @@ namespace Bess {
         Core::Utils::Buffer oldSnap;
         DocInfo oldInfo;
         try {
-            status = archive->encodeProject(
-                *m_doc, m_scenes.get(), *m_sim, oldSnap);
+            status =
+                archive->encodeProject(*m_doc, m_scenes.get(), *m_sim, oldSnap);
             if (!status) {
                 std::lock_guard lock(m->mu);
                 m->busy = false;
@@ -450,14 +450,14 @@ namespace Bess {
         }
 
         auto rollbackLoad = [&]() -> Status {
-            const Status roll = archive->decodeProject(
-                oldSnap, *m_doc, m_scenes.get(), *m_sim);
+            const Status roll =
+                archive->decodeProject(oldSnap, *m_doc, m_scenes.get(), *m_sim);
             m_doc->m_info = oldInfo;
             return roll;
         };
 
-        status = archive->decodeProject(
-            nextBin, *m_doc, m_scenes.get(), *m_sim);
+        status =
+            archive->decodeProject(nextBin, *m_doc, m_scenes.get(), *m_sim);
 
         if (!status) {
             const auto roll = rollbackLoad();

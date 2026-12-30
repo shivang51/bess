@@ -98,18 +98,18 @@ namespace Bess::UI {
         if (!m_wasRendered)
             return;
 
-        auto session = GAppContext::getInstance()
-                           .getSubSystem<Bess::ProjectSession>();
+        auto session =
+            GAppContext::getInstance().getSubSystem<Bess::ProjectSession>();
         if (!session) {
             return;
         }
         auto driver = session->hasSubSystem<Core::SceneDriver>()
-                            ? session->getSubSystem<Core::SceneDriver>()
-                            : nullptr;
+                          ? session->getSubSystem<Core::SceneDriver>()
+                          : nullptr;
         if (driver) {
             if (m_viewportCtx->updateSceneId != UUID::null) {
-                if (auto targetScene = driver->getSceneWithId(
-                        m_viewportCtx->updateSceneId)) {
+                if (auto targetScene =
+                        driver->getSceneWithId(m_viewportCtx->updateSceneId)) {
                     driver->setActiveSceneId(targetScene->getSceneId());
                     setAttachedScene(targetScene);
                 }
@@ -216,10 +216,9 @@ namespace Bess::UI {
         auto session = appCtx.hasSubSystem<Bess::ProjectSession>()
                            ? appCtx.getSubSystem<Bess::ProjectSession>()
                            : nullptr;
-        auto driver =
-            (session && session->hasSubSystem<Core::SceneDriver>())
-                ? session->getSubSystem<Core::SceneDriver>()
-                : nullptr;
+        auto driver = (session && session->hasSubSystem<Core::SceneDriver>())
+                          ? session->getSubSystem<Core::SceneDriver>()
+                          : nullptr;
         const bool isPaused = driver && driver->getIsPaused();
         if (!isPaused) {
             renderAttachedScene();
@@ -267,8 +266,8 @@ namespace Bess::UI {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4, 4));
         if (m_viewportCtx->drawMode !=
                 Core::Viewport::ViewportDrawMode::connection &&
-            ImGui::BeginPopupContextWindow(
-                "ViewportContextMenu", ImGuiPopupFlags_MouseButtonRight)) {
+            ImGui::BeginPopupContextWindow("ViewportContextMenu",
+                                           ImGuiPopupFlags_MouseButtonRight)) {
             if (ImGui::IsWindowAppearing() && m_camera) {
                 m_contextPopupWorldPos = getSceneMousePos();
             }
@@ -279,19 +278,17 @@ namespace Bess::UI {
                 appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
                     ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
                     : nullptr;
-            auto *sceneState =
-                m_attachedScene ? m_attachedScene->getSceneState().get()
-                                  : nullptr;
+            auto *sceneState = m_attachedScene
+                                   ? m_attachedScene->getSceneState().get()
+                                   : nullptr;
             const UUID sceneId =
-                m_attachedScene ? m_attachedScene->getSceneId()
-                                  : UUID::null;
+                m_attachedScene ? m_attachedScene->getSceneId() : UUID::null;
 
             size_t selItems = 0;
             if (sceneState) {
-                selItems =
-                    sceneState->getRegistry()
-                        .view<Core::Canvas::ECS::Comps::Selected>()
-                        .size();
+                selItems = sceneState->getRegistry()
+                               .view<Core::Canvas::ECS::Comps::Selected>()
+                               .size();
             }
 
             auto makeCtx = [&]() {
@@ -357,8 +354,8 @@ namespace Bess::UI {
                                   "Ctrl-M",
                                   false,
                                   canCreateModule)) {
-                actionSys->executeAction(
-                    "scene.create_module_from_selection", makeCtx());
+                actionSys->executeAction("scene.create_module_from_selection",
+                                         makeCtx());
             }
 
             ImGui::Separator();
@@ -521,10 +518,9 @@ namespace Bess::UI {
             appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
                 ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
                 : nullptr;
-        auto driver =
-            (session && session->hasSubSystem<Core::SceneDriver>())
-                ? session->getSubSystem<Core::SceneDriver>()
-                : nullptr;
+        auto driver = (session && session->hasSubSystem<Core::SceneDriver>())
+                          ? session->getSubSystem<Core::SceneDriver>()
+                          : nullptr;
 
         const std::vector<UUID> scenePath =
             (driver && m_attachedScene)
@@ -555,10 +551,10 @@ namespace Bess::UI {
                 }
 
                 const auto crumbScene = driver->getSceneWithId(crumbSceneId);
-                const auto parentScene = driver->getSceneWithId(scenePath[i - 1]);
+                const auto parentScene =
+                    driver->getSceneWithId(scenePath[i - 1]);
                 std::string crumbName = "Module";
-                if (crumbScene && parentScene &&
-                    parentScene->getSceneState()) {
+                if (crumbScene && parentScene && parentScene->getSceneState()) {
                     const auto &pState = *parentScene->getSceneState();
                     const auto &pReg = pState.getRegistry();
                     const entt::entity modEnt =
@@ -828,8 +824,9 @@ namespace Bess::UI {
                 includePoint(center - half);
                 includePoint(center + half);
             }
-            if (const auto *cache = reg.try_get<
-                    Core::Canvas::ECS::Comps::ConnectionRouteCache>(ent)) {
+            if (const auto *cache =
+                    reg.try_get<Core::Canvas::ECS::Comps::ConnectionRouteCache>(
+                        ent)) {
                 for (const auto &pt : cache->points) {
                     includePoint(pt);
                 }

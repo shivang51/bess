@@ -399,10 +399,9 @@ namespace Bess::Pages {
             appCtx.hasSubSystem<Core::ActionSystem::ActionSubSystem>()
                 ? appCtx.getSubSystem<Core::ActionSystem::ActionSubSystem>()
                 : nullptr;
-        auto driver =
-            session && session->hasSubSystem<Core::SceneDriver>()
-                ? session->getSubSystem<Core::SceneDriver>()
-                : nullptr;
+        auto driver = session && session->hasSubSystem<Core::SceneDriver>()
+                          ? session->getSubSystem<Core::SceneDriver>()
+                          : nullptr;
         auto activeScene = driver ? driver->getActiveScene() : nullptr;
 
         if (!actionSys || !activeScene || !activeScene->getSceneState()) {

@@ -473,7 +473,8 @@ namespace Bess::Core::Canvas::ECS::PickingTags {
     // Left-edge attach ring on a PortProbe entity.
     constexpr uint32_t kProbeAnchorInfo = 1u;
 
-    // Shared corner resize handle tags for resizable box nodes (Image, Monitor).
+    // Shared corner resize handle tags for resizable box nodes (Image,
+    // Monitor).
     constexpr uint32_t kBoxResizeTL = 1u;
     constexpr uint32_t kBoxResizeTR = 2u;
     constexpr uint32_t kBoxResizeBR = 3u;

@@ -36,11 +36,11 @@ namespace Bess::UI {
         void destroy() override;
 
       private:
-        void plotSignals(
-            const std::vector<std::pair<int, LabeledSignal>> &signals,
-            double nowSec,
-            bool requestFitAll,
-            float plotHeight = 140.0f);
+        void
+        plotSignals(const std::vector<std::pair<int, LabeledSignal>> &signals,
+                    double nowSec,
+                    bool requestFitAll,
+                    float plotHeight = 140.0f);
 
       private:
         static GraphViewWindowData s_data;

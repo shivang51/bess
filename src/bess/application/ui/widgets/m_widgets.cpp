@@ -414,9 +414,8 @@ namespace Bess::UI::Widgets {
         ImGuiWindow *window = g.CurrentWindow;
 
         const int stableId =
-            payloadId != 0
-                ? static_cast<int>(payloadId ^ (payloadId >> 32))
-                : static_cast<int>(key);
+            payloadId != 0 ? static_cast<int>(payloadId ^ (payloadId >> 32))
+                           : static_cast<int>(key);
         ImGui::PushID(stableId);
 
         const float rowHeight = g.FontSize + (g.Style.FramePadding.y * 2.0f);

@@ -82,9 +82,9 @@ namespace Bess::Wgpu {
                               const PathInstance &b) noexcept {
             return a.position[0] == b.position[0] &&
                    a.position[1] == b.position[1] &&
-                   a.position[2] == b.position[2] &&
-                   a.scale[0] == b.scale[0] && a.scale[1] == b.scale[1] &&
-                   a.rotation == b.rotation && a.flags == b.flags;
+                   a.position[2] == b.position[2] && a.scale[0] == b.scale[0] &&
+                   a.scale[1] == b.scale[1] && a.rotation == b.rotation &&
+                   a.flags == b.flags;
         }
 
         float pathObjectScale(const PathProps &props) {
@@ -735,13 +735,14 @@ namespace Bess::Wgpu {
             setStrokeVertex(vertices[base + 2], c, props, alphaC);
         }
 
-        void appendRoundCap(std::vector<PathCoverVertex> &vertices,
-                            const glm::vec2 &center,
-                            const glm::vec2 &capDirection,
-                            const PathProps &props,
-                            const StrokeMeshParams &mesh,
-                            float halfWidth,
-                            std::vector<PathCoverVertex> *fringeVertices = nullptr) {
+        void
+        appendRoundCap(std::vector<PathCoverVertex> &vertices,
+                       const glm::vec2 &center,
+                       const glm::vec2 &capDirection,
+                       const PathProps &props,
+                       const StrokeMeshParams &mesh,
+                       float halfWidth,
+                       std::vector<PathCoverVertex> *fringeVertices = nullptr) {
             constexpr float pi = std::numbers::pi_v<float>;
             const glm::vec2 dir = safeNormalize(capDirection);
             const int segments =
@@ -789,15 +790,16 @@ namespace Bess::Wgpu {
             }
         }
 
-        void appendRoundJoin(std::vector<PathCoverVertex> &vertices,
-                             const glm::vec2 &center,
-                             const glm::vec2 &prevOuterNormal,
-                             const glm::vec2 &nextOuterNormal,
-                             float prevHalfWidth,
-                             float nextHalfWidth,
-                             const PathProps &props,
-                             const StrokeMeshParams &mesh,
-                             std::vector<PathCoverVertex> *fringeVertices = nullptr) {
+        void appendRoundJoin(
+            std::vector<PathCoverVertex> &vertices,
+            const glm::vec2 &center,
+            const glm::vec2 &prevOuterNormal,
+            const glm::vec2 &nextOuterNormal,
+            float prevHalfWidth,
+            float nextHalfWidth,
+            const PathProps &props,
+            const StrokeMeshParams &mesh,
+            std::vector<PathCoverVertex> *fringeVertices = nullptr) {
             float delta =
                 std::atan2((prevOuterNormal.x * nextOuterNormal.y) -
                                (prevOuterNormal.y * nextOuterNormal.x),
@@ -938,8 +940,9 @@ namespace Bess::Wgpu {
             std::vector<PathCoverVertex> fringeVertices;
             fringeVertices.reserve(segmentCount * 12u);
 
-            // Build non-overlapping joins: smooth bends share a watertight miter
-            // seam; sharper bends share the inner seam and emit disjoint bridge
+            // Build non-overlapping joins: smooth bends share a watertight
+            // miter seam; sharper bends share the inner seam and emit disjoint
+            // bridge
             // + outer join triangles so translucent strokes never double-blend.
             for (size_t join = 0; join < joinCount; ++join) {
                 const size_t prevIdx = join;
@@ -985,17 +988,18 @@ namespace Bess::Wgpu {
 
                 const float innerSign = turn > 0.f ? 1.f : -1.f;
                 const float outerSign = -innerSign;
-                const float cosHalf = std::sqrt(std::max((1.f + dot) * 0.5f, 0.f));
-                const float sinHalf = std::sqrt(std::max((1.f - dot) * 0.5f, 0.f));
+                const float cosHalf =
+                    std::sqrt(std::max((1.f + dot) * 0.5f, 0.f));
+                const float sinHalf =
+                    std::sqrt(std::max((1.f - dot) * 0.5f, 0.f));
                 const glm::vec2 innerBisector =
                     safeNormalize((n0 + n1) * innerSign);
 
                 const float budgetPrev = prevQ.length * 0.45f;
                 const float budgetNext = nextQ.length * 0.45f;
 
-                auto computeInnerSeam = [&](float width0,
-                                            float width1,
-                                            glm::vec2 &outPt) -> bool {
+                auto computeInnerSeam =
+                    [&](float width0, float width1, glm::vec2 &outPt) -> bool {
                     if (width0 <= 0.f && width1 <= 0.f) {
                         outPt = P;
                         return true;

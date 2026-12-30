@@ -265,12 +265,11 @@ void bind_dig_sim_driver(py::module_ &m) {
             py::overload_cast<>(&Digital::DigCompDef::getAutoReschedule),
             py::overload_cast<const bool &>(
                 &Digital::DigCompDef::setAutoReschedule))
-        .def_property(
-            "sim_fn",
-            py::overload_cast<>(&Digital::DigCompDef::getSimFn),
-            [](Digital::DigCompDef &self, py::object fn) {
-                self.setSimFn(wrapPyDigSimFn(std::move(fn)));
-            })
+        .def_property("sim_fn",
+                      py::overload_cast<>(&Digital::DigCompDef::getSimFn),
+                      [](Digital::DigCompDef &self, py::object fn) {
+                          self.setSimFn(wrapPyDigSimFn(std::move(fn)));
+                      })
         .def_property(
             "keep_io_count_eq",
             py::overload_cast<>(&Digital::DigCompDef::getKeepIOCountEq),

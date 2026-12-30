@@ -50,7 +50,8 @@ namespace Bess::Core::Canvas::Groups {
                                    const UUID &groupId,
                                    HashSet<UUID> &visitedGroups,
                                    OrderedSet<UUID> &outMembers) {
-            if (groupId == UUID::null || !visitedGroups.insert(groupId).second) {
+            if (groupId == UUID::null ||
+                !visitedGroups.insert(groupId).second) {
                 return;
             }
             const entt::entity gEnt = state.findEntity(groupId);
@@ -241,25 +242,24 @@ namespace Bess::Core::Canvas::Groups {
 
         // Deepest nested groups update first so enclosing groups see final
         // child bounds in the same frame.
-        std::ranges::sort(entries,
-                          [](const GroupDepthEntry &a,
-                             const GroupDepthEntry &b) {
-                              if (a.depth != b.depth) {
-                                  return a.depth > b.depth;
-                              }
-                              return static_cast<uint64_t>(a.id) <
-                                     static_cast<uint64_t>(b.id);
-                          });
+        std::ranges::sort(
+            entries, [](const GroupDepthEntry &a, const GroupDepthEntry &b) {
+                if (a.depth != b.depth) {
+                    return a.depth > b.depth;
+                }
+                return static_cast<uint64_t>(a.id) <
+                       static_cast<uint64_t>(b.id);
+            });
 
         for (const auto &entry : entries) {
             const auto &grp = groupView.get<ECS::Comps::GroupNode>(entry.ent);
             auto &tf = groupView.get<ECS::Comps::Transform>(entry.ent);
-            const auto [center, scale] = computeGroupFrameBounds(
-                state,
-                reg,
-                grp.memberIds,
-                grp.padding,
-                {tf.position.x, tf.position.y});
+            const auto [center, scale] =
+                computeGroupFrameBounds(state,
+                                        reg,
+                                        grp.memberIds,
+                                        grp.padding,
+                                        {tf.position.x, tf.position.y});
             bool anyValidMember = false;
             for (const UUID &mId : grp.memberIds) {
                 const entt::entity mEnt = state.findEntity(mId);

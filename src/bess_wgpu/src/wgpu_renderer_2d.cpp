@@ -1894,8 +1894,7 @@ namespace Bess::Wgpu {
 
         RenderPassStateCache passState;
 
-        auto renderBatch = [&](PrimitiveBatch &batch,
-                               uint32_t instanceOffset) {
+        auto renderBatch = [&](PrimitiveBatch &batch, uint32_t instanceOffset) {
             if (batch.empty()) {
                 return;
             }
@@ -2064,11 +2063,10 @@ namespace Bess::Wgpu {
                     : (transparent
                            ? RenderPipelineKind::PathCoverTransparentNoPicking
                            : RenderPipelineKind::PathCoverOpaqueNoPicking);
-            passState.setPipeline(
-                renderPass,
-                {coverKind, 0},
-                m_impl->pathPipeline->getCoverPipeline(transparent,
-                                                       range.writePicking));
+            passState.setPipeline(renderPass,
+                                  {coverKind, 0},
+                                  m_impl->pathPipeline->getCoverPipeline(
+                                      transparent, range.writePicking));
             renderPass.SetVertexBuffer(
                 0,
                 m_impl->pathPipeline->getCoverVertexBuffer(),
@@ -2129,11 +2127,10 @@ namespace Bess::Wgpu {
                     : (transparent
                            ? RenderPipelineKind::PathStrokeTransparentNoPicking
                            : RenderPipelineKind::PathStrokeOpaqueNoPicking);
-            passState.setPipeline(
-                renderPass,
-                {strokeKind, 0},
-                m_impl->pathPipeline->getStrokePipeline(transparent,
-                                                        range.writePicking));
+            passState.setPipeline(renderPass,
+                                  {strokeKind, 0},
+                                  m_impl->pathPipeline->getStrokePipeline(
+                                      transparent, range.writePicking));
             renderPass.SetVertexBuffer(
                 0,
                 m_impl->pathPipeline->getStrokeVertexBuffer(),
@@ -2807,8 +2804,7 @@ namespace Bess::Wgpu {
                 pathProps.zIndex = props.zIndex;
                 pathProps.id = props.id;
                 pathProps.renderPass =
-                    props.renderPass ==
-                            Core::Renderer::QuadRenderPass::Opaque
+                    props.renderPass == Core::Renderer::QuadRenderPass::Opaque
                         ? Core::Renderer::QuadRenderPass::Opaque
                         : Core::Renderer::QuadRenderPass::Transparent;
                 pathProps.transformMode = props.transformMode;
@@ -2949,17 +2945,18 @@ namespace Bess::Wgpu {
         drawOutlineText();
     }
 
-    static float msdfIconAdvance(uint32_t codepoint, float fontSize, void *user) {
+    static float
+    msdfIconAdvance(uint32_t codepoint, float fontSize, void *user) {
         auto *atlas = static_cast<MsdfFontAtlas *>(user);
         if (atlas == nullptr || fontSize <= 0.f) {
             return -1.f;
         }
-        const Text::MsdfPlacedGlyph placed = Text::placeMsdfCodepoint(
-            codepoint,
-            glm::vec2{0.f},
-            FontProps{.fontSize = fontSize},
-            *atlas,
-            nullptr);
+        const Text::MsdfPlacedGlyph placed =
+            Text::placeMsdfCodepoint(codepoint,
+                                     glm::vec2{0.f},
+                                     FontProps{.fontSize = fontSize},
+                                     *atlas,
+                                     nullptr);
         return placed.found ? placed.advance : -1.f;
     }
 
@@ -2979,12 +2976,12 @@ namespace Bess::Wgpu {
             shouldUseBitmapText(projectedPixelSize, pixelSpace.axisAligned) &&
             Text::ensureBitmapTextGlyphs(
                 text, projectedPixelSize, *m_impl->bitmapFontAtlas)) {
-            const glm::vec2 measured = Text::measureBitmapText(
-                text,
-                props,
-                pixelSpace,
-                *m_impl->bitmapFontAtlas,
-                m_impl->msdfFontAtlas.get());
+            const glm::vec2 measured =
+                Text::measureBitmapText(text,
+                                        props,
+                                        pixelSpace,
+                                        *m_impl->bitmapFontAtlas,
+                                        m_impl->msdfFontAtlas.get());
             if (measured.x > 0.f || measured.y > 0.f) {
                 return measured;
             }

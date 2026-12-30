@@ -247,10 +247,10 @@ namespace Bess::Core::Canvas::Connections {
                                  kGateLoopMargin);
         }
         if (input.hasEndBounds) {
-            enterX = std::min(enterX,
-                              input.endParentPos.x -
-                                  (input.endParentSize.x * 0.5f) -
-                                  kGateLoopMargin);
+            enterX =
+                std::min(enterX,
+                         input.endParentPos.x - (input.endParentSize.x * 0.5f) -
+                             kGateLoopMargin);
         }
 
         float topCorridorY = std::min(start.y, end.y) - kGateLoopMargin * 2.f;
@@ -268,14 +268,14 @@ namespace Bess::Core::Canvas::Connections {
                                            kGateLoopMargin);
         }
         if (input.hasEndBounds) {
-            topCorridorY = std::min(topCorridorY,
-                                    input.endParentPos.y -
-                                        (input.endParentSize.y * 0.5f) -
-                                        kGateLoopMargin);
-            bottomCorridorY = std::max(bottomCorridorY,
-                                       input.endParentPos.y +
-                                           (input.endParentSize.y * 0.5f) +
-                                           kGateLoopMargin);
+            topCorridorY =
+                std::min(topCorridorY,
+                         input.endParentPos.y - (input.endParentSize.y * 0.5f) -
+                             kGateLoopMargin);
+            bottomCorridorY =
+                std::max(bottomCorridorY,
+                         input.endParentPos.y + (input.endParentSize.y * 0.5f) +
+                             kGateLoopMargin);
         }
 
         const float topCost =
@@ -470,13 +470,13 @@ namespace Bess::Core::Canvas::Connections {
             const glm::vec2 &tailStart = currentPoints[k];
             const glm::vec2 &tailEnd = currentPoints[k + 1];
 
-            conn.segments[k - 1].delta =
-                (oppTail == Ori::horizontal) ? (tailStart.x - prevPt.x)
+            conn.segments[k - 1].delta = (oppTail == Ori::horizontal)
+                                             ? (tailStart.x - prevPt.x)
                                              : (tailStart.y - prevPt.y);
 
-            const float tailLen =
-                (oriTail == Ori::horizontal) ? (tailEnd.x - tailStart.x)
-                                             : (tailEnd.y - tailStart.y);
+            const float tailLen = (oriTail == Ori::horizontal)
+                                      ? (tailEnd.x - tailStart.x)
+                                      : (tailEnd.y - tailStart.y);
 
             if (std::abs(tailLen) >= kMinSplitSegLen) {
                 const float sign = tailLen >= 0.f ? 1.f : -1.f;
@@ -566,9 +566,8 @@ namespace Bess::Core::Canvas::Connections {
                                PickingId::invalid());
             } else {
                 for (size_t i = 1; i < points.size(); ++i) {
-                    r->pathLineTo(points[i],
-                                  glowProps.strokeSize,
-                                  PickingId::invalid());
+                    r->pathLineTo(
+                        points[i], glowProps.strokeSize, PickingId::invalid());
                 }
             }
             r->endPath();
@@ -591,7 +590,8 @@ namespace Bess::Core::Canvas::Connections {
         r->pathMoveTo(points.front());
 
         if (mode == ECS::Comps::WireRouteMode::bezier && points.size() == 4) {
-            r->pathCubicTo(points[1], points[2], points[3], thickness, pickingId);
+            r->pathCubicTo(
+                points[1], points[2], points[3], thickness, pickingId);
         } else {
             for (size_t i = 1; i < points.size(); ++i) {
                 const uint32_t segIdx = static_cast<uint32_t>(i - 1);
@@ -661,8 +661,9 @@ namespace Bess::Core::Canvas::Connections {
             cache.cachedPathPickId.runtimeId != pickingId.runtimeId ||
             cache.cachedPathPickId.info != pickingId.info;
         const bool needRebuild =
-            !cache.cachedPath || cache.cachedPathVersion != cache.routeVersion ||
-            pickChanged || cache.cachedPathHoveredSeg != hoveredSegIdx ||
+            !cache.cachedPath ||
+            cache.cachedPathVersion != cache.routeVersion || pickChanged ||
+            cache.cachedPathHoveredSeg != hoveredSegIdx ||
             cache.cachedPathThickness != thickness;
 
         if (needRebuild) {

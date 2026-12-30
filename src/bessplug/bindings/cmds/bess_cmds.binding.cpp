@@ -133,9 +133,9 @@ findDigCompBySceneId(uint64_t compId);
 bool extractCompId(const py::object &idObj, uint64_t &outId);
 Bess::UUID findSceneEntityIdBySimId(const Bess::UUID &simId);
 bool tryDispatchSetInputState(const Bess::UUID &entityId,
-                                int slotIdx,
-                                const Bess::SimEngine::LogicState &state,
-                                CmdResult &outResult);
+                              int slotIdx,
+                              const Bess::SimEngine::LogicState &state,
+                              CmdResult &outResult);
 void bind_cmd_results(py::module &m);
 void bind_async_script_status(py::module &m);
 void bind_script_logger(py::module &m);
@@ -836,9 +836,9 @@ Bess::UUID findSceneEntityIdBySimId(const Bess::UUID &simId) {
 }
 
 bool tryDispatchSetInputState(const Bess::UUID &entityId,
-                                int slotIdx,
-                                const Bess::SimEngine::LogicState &state,
-                                CmdResult &outResult) {
+                              int slotIdx,
+                              const Bess::SimEngine::LogicState &state,
+                              CmdResult &outResult) {
     auto &appCtx = Bess::GAppContext::getInstance();
     if (!appCtx.hasSubSystem<Bess::ProjectSession>() ||
         !appCtx.hasSubSystem<Bess::Core::ActionSystem::ActionSubSystem>()) {

@@ -104,10 +104,11 @@ namespace Bess::Core::Canvas::MonitorOps {
                                  const ECS::Comps::MonitorTraceCache *cache,
                                  float wheelDeltaY);
 
-    BESS_API bool panTimeByWorldDelta(ECS::Comps::MonitorNode &mon,
-                                      const ECS::Comps::Transform &tf,
-                                      const ECS::Comps::MonitorTraceCache *cache,
-                                      float deltaWorldX);
+    BESS_API bool
+    panTimeByWorldDelta(ECS::Comps::MonitorNode &mon,
+                        const ECS::Comps::Transform &tf,
+                        const ECS::Comps::MonitorTraceCache *cache,
+                        float deltaWorldX);
 
     BESS_API void resetMonitorView(ECS::Comps::MonitorNode &mon);
 
