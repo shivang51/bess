@@ -28,6 +28,7 @@ namespace Bess::Canvas {
         std::vector<Path> &getPathsMut();
 
         void normalizePaths();
+        bool isNormalized() const;
 
         bool getShowName() const;
         void setShowName(bool show);
@@ -45,5 +46,6 @@ namespace Bess::Canvas {
         glm::vec2 m_size; // bounding box size
         bool m_showName = true;
         float m_strokeSize = 0.f;
+        bool m_normalized = false;
     };
 }; // namespace Bess::Canvas

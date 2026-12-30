@@ -79,6 +79,16 @@ fn primitive_camera_clip_position(world: vec2f, z_index: f32) -> vec4f {
     return clip;
 }
 
+fn circle_pixel_world() -> f32 {
+    let safe_viewport = max(frame.viewport, vec2f(1.0, 1.0));
+    let xAxis = vec2f(frame.camera_transform[0].x * safe_viewport.x,
+                      frame.camera_transform[0].y * safe_viewport.y) * 0.5;
+    let yAxis = vec2f(frame.camera_transform[1].x * safe_viewport.x,
+                      frame.camera_transform[1].y * safe_viewport.y) * 0.5;
+    let screenScale = max(max(length(xAxis), length(yAxis)), 0.0001);
+    return 1.0 / screenScale;
+}
+
 @vertex
 fn vs_main(@builtin(vertex_index) vertex_index: u32,
            @builtin(instance_index) instance_index: u32) -> VertexOut {
@@ -88,7 +98,17 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32,
     let local = corners[vertex_index];
     let q = primitives[instance_index];
     let local_coord = local - vec2f(0.5, 0.5);
-    let centered = local_coord * q.size;
+    var drawSize = q.size;
+    if (q.primitive_type == PRIMITIVE_TYPE_CIRCLE) {
+        var pixelWorld = 1.0;
+        if ((q.flags & PRIMITIVE_FLAG_APPLY_CAMERA_TRANSFORM) != 0u) {
+            pixelWorld = circle_pixel_world();
+        }
+        // Three screen pixels of room outside the radius for the coverage ramp.
+        let pad = pixelWorld * 3.0;
+        drawSize = q.size + vec2f(pad * 2.0);
+    }
+    let centered = local_coord * drawSize;
     
     let s = sin(q.angle);
     let c = cos(q.angle);
@@ -102,9 +122,9 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32,
     } else {
         out.position = primitive_screen_clip_position(world, q.position.z);
     }
-    out.local_pos = local * q.size;
+    out.local_pos = local * drawSize;
     out.local_coord = local_coord;
-    out.size = q.size;
+    out.size = drawSize;
     out.color = q.color;
     out.radius = q.border_radius;
     out.border_size = q.border_size;
@@ -215,21 +235,35 @@ fn shadeQuad(in: VertexOut, fw: vec2f) -> vec4f {
     return color;
 }
 
-fn shadeCircle(in: VertexOut, fw: vec2f) -> vec4f {
+fn shadeCircle(in: VertexOut, aa: f32) -> vec4f {
+    let dist = length(in.local_coord);
+    let extent = max(in.size.x, 0.0001);
     let outerRadius = max(in.primitive_data.x, 0.0);
+    let outerEdge = clamp(outerRadius / extent, 0.0, 0.5);
     let innerRadius = clamp(in.primitive_data.y, 0.0, outerRadius);
-    var innerRatio = 0.0;
-    if (outerRadius > 0.0) {
-        innerRatio = innerRadius / outerRadius;
+
+    // One-sided ramp: partial coverage stays outside the fill. A centered
+    // ramp darkens the stroke, because those pixels blend with the clear color.
+    var mask = 1.0 - smoothstep(outerEdge, outerEdge + aa, dist);
+    var outsideFill = dist > outerEdge;
+    if (innerRadius > 0.0) {
+        let innerEdge = innerRadius / extent;
+        mask = mask * smoothstep(innerEdge - aa, innerEdge, dist);
+        outsideFill = outsideFill || dist < innerEdge;
     }
 
-    let dist = length(in.local_coord);
-    let aa = aaWidth(fw);
-    let outerMask = 1.0 - smoothstep(0.5 - aa, 0.5 + aa, dist);
-    let innerMask = smoothstep((innerRatio * 0.5) - aa, (innerRatio * 0.5) + aa, dist);
-    let mask = outerMask * innerMask;
-
-    if (mask < 0.001) {
+    // primitive_data.z: 0 soft, 1 hard fill, 2 fringe only.
+    let mode = in.primitive_data.z;
+    if (mode > 1.5) {
+        if (!outsideFill || mask < 0.001) {
+            discard;
+        }
+    } else if (mode > 0.5) {
+        if (outsideFill) {
+            discard;
+        }
+        return in.color;
+    } else if (mask < 0.001) {
         discard;
     }
 
@@ -270,11 +304,11 @@ fn shadeLine(in: VertexOut, fw: vec2f) -> vec4f {
 fn compute_color(in: VertexOut) -> vec4f {
 
     let fw_local_px = fwidth(in.local_coord * in.size);
-    let fw_circle = fwidth(in.local_coord);
+    let circle_aa = max(fwidth(length(in.local_coord)), 0.000001);
     if (in.primitive_type == PRIMITIVE_TYPE_QUAD) {
         return shadeQuad(in, fw_local_px);
     } else if (in.primitive_type == PRIMITIVE_TYPE_CIRCLE) {
-        return shadeCircle(in, fw_circle);
+        return shadeCircle(in, circle_aa);
     } else if (in.primitive_type == PRIMITIVE_TYPE_LINE) {
         return shadeLine(in, fw_local_px);
     }

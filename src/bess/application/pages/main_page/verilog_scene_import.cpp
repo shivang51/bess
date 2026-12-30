@@ -1,463 +1,75 @@
 #include "pages/main_page/verilog_scene_import.h"
 
-#include "bess_core/g_app_context.h"
-#include "bess_core/scene/scene.h"
-#include "bess_core/scene_driver.h"
-#include "common/bess_assert.h"
-#include "dig_module_def.h"
-#include "dig_sim_driver.h"
-#include "event_dispatcher.h"
-#include "pages/main_page/scene_components/connection_scene_component.h"
-#include "pages/main_page/scene_components/module_scene_component.h"
-#include "pages/main_page/scene_components/sim_scene_component.h"
-#include "pages/main_page/scene_components/slot_scene_component.h"
-#include "pages/main_page/services/hierarchical_scene_layout.h"
-#include "simulation_engine.h"
+#include "bess_core/scene/connection_ops.h"
+#include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
+#include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
+#include "common/logger.h"
+
 #include <algorithm>
-#include <chrono>
-#include <cstdint>
-#include <functional>
-#include <limits>
 #include <optional>
-#include <thread>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 namespace Bess::Pages {
     namespace {
-        using namespace Bess::Canvas;
-        using namespace Bess::SimEngine;
-        using namespace Bess::Verilog;
+        namespace Act = Core::ActionSystem;
+        namespace ActPayloads = Core::ActionSystem::Actions;
+        using SimEngine::ConnectionBundle;
+        using SimEngine::PortDirection;
+        using SimEngine::PortRef;
+        using SimEngine::SignalKind;
+        using SimEngine::SimulationState;
+        using Verilog::ImportedModuleInstance;
+        using Verilog::ImportedSlotEndpoint;
+        using Verilog::SimEngineImportResult;
 
-        struct ImportedSceneComponent {
-            std::shared_ptr<SimulationSceneComponent> component;
-            std::vector<std::shared_ptr<SceneComponent>> children;
+        struct ImportedModuleRecord {
+            std::string instancePath;
+            UUID ownerSceneId = UUID::null;
+            UUID modEntityId = UUID::null;
+            UUID wrapperSimId = UUID::null;
+            UUID innerSceneId = UUID::null;
+            UUID inputEntityId = UUID::null;
+            UUID outputEntityId = UUID::null;
+            UUID moduleInputSimId = UUID::null;
+            UUID moduleOutputSimId = UUID::null;
         };
 
-        struct ImportedModuleSceneComponent {
-            std::shared_ptr<ModuleSceneComponent> component;
-            std::vector<std::shared_ptr<SceneComponent>> children;
-        };
+        struct SimStateRestoreGuard {
+            std::shared_ptr<ProjectSession> session;
+            Act::ActionSubSystem *actionSys = nullptr;
+            SimulationState previousState = SimulationState::paused;
+            bool active = false;
 
-        std::string leafInstanceName(std::string_view path) {
-            const auto separator = path.rfind('/');
-            if (separator == std::string_view::npos) {
-                return std::string(path);
+            ~SimStateRestoreGuard() {
+                if (!active || !actionSys || !session) {
+                    return;
+                }
+                actionSys->executeAction(
+                    "sim.set_state",
+                    Act::ActionExecCtx::forProject(session),
+                    ActPayloads::SetSimStatePayload{
+                        .state = previousState,
+                        .waitUntilStable = false,
+                    });
             }
-            return std::string(path.substr(separator + 1));
-        }
+        };
 
         size_t instanceDepth(std::string_view path) {
-            return std::count(path.begin(), path.end(), '/');
+            return static_cast<size_t>(std::ranges::count(path, '/'));
         }
 
-        std::string fallbackSlotName(size_t index, bool isInput) {
-            const char base = isInput ? 'A' : 'a';
-            return std::string(1, static_cast<char>(base + (index % 26)));
-        }
-
-        ImportedSceneComponent
-        createSceneComponentForImportedSimId(const UUID &simId,
-                                             SimulationEngine &simEngine) {
-            const auto &compDef = simEngine.getComponentDefinition(simId);
-            auto created = SimulationSceneComponent::createNew(compDef);
-            BESS_ASSERT(
-                !created.empty(),
-                "Failed to create scene component for imported sim component");
-
-            ImportedSceneComponent result;
-            result.component =
-                std::dynamic_pointer_cast<SimulationSceneComponent>(
-                    created.front());
-            BESS_ASSERT(
-                result.component,
-                "Imported scene root is not a simulation scene component");
-            result.component->setSimEngineId(simId);
-            result.component->setName(compDef->getName());
-            created.erase(created.begin());
-            result.children = std::move(created);
-            result.component->setScaleDirty(true);
-            return result;
-        }
-
-        ImportedModuleSceneComponent
-        createModuleSceneComponentForImportedInstance(
-            const std::string &instancePath,
-            SceneDriver &scenes,
-            SimulationEngine &simEngine) {
-            UUID moduleInputId = UUID::null;
-            UUID moduleOutputId = UUID::null;
-            auto created = ModuleSceneComponent::createNew(
-                scenes, simEngine, moduleInputId, moduleOutputId);
-            BESS_ASSERT(!created.empty(),
-                        "Failed to create module scene "
-                        "component for imported instance");
-
-            ImportedModuleSceneComponent result;
-            result.component = std::dynamic_pointer_cast<ModuleSceneComponent>(
-                created.front());
-            BESS_ASSERT(
-                result.component,
-                "Imported module wrapper is not a module scene component");
-            result.component->setName(leafInstanceName(instancePath));
-            created.erase(created.begin());
-            result.children = std::move(created);
-            return result;
-        }
-
-        void addImportedSceneComponent(SceneState &sceneState,
-                                       ImportedSceneComponent &importedComp) {
-            sceneState.addComponent(importedComp.component);
-            for (const auto &child : importedComp.children) {
-                sceneState.addComponent(child);
-                sceneState.attachChild(
-                    importedComp.component->getUuid(), child->getUuid(), false);
+        std::string instanceDisplayName(std::string_view path) {
+            const size_t slash = path.find_last_of('/');
+            if (slash == std::string_view::npos) {
+                return std::string(path);
             }
-        }
-
-        void addImportedModuleSceneComponent(
-            SceneState &sceneState, ImportedModuleSceneComponent &moduleComp) {
-            sceneState.addComponent(moduleComp.component);
-            for (const auto &child : moduleComp.children) {
-                sceneState.addComponent(child);
-                sceneState.attachChild(
-                    moduleComp.component->getUuid(), child->getUuid(), false);
-            }
-        }
-
-        void applyImportedPortNames(
-            const SimEngineImportResult &result,
-            const std::unordered_map<UUID,
-                                     std::shared_ptr<SimulationSceneComponent>>
-                &sceneBySimId) {
-            for (const auto &[portName, simId] : result.topInputComponents) {
-                const auto it = sceneBySimId.find(simId);
-                if (it != sceneBySimId.end()) {
-                    it->second->setName(portName);
-                }
-            }
-
-            for (const auto &[portName, simId] : result.topOutputComponents) {
-                const auto it = sceneBySimId.find(simId);
-                if (it != sceneBySimId.end()) {
-                    it->second->setName(portName);
-                }
-            }
-        }
-
-        void resizeOutputs(
-            const std::shared_ptr<Drivers::Digital::DigSimComp> &component,
-            size_t count) {
-            if (!component) {
-                return;
-            }
-
-            const auto def =
-                component->getDefinition<Drivers::Digital::DigCompDef>();
-            if (def) {
-                auto outputInfo = def->getOutputSlotsInfo();
-                outputInfo.count = count;
-                if (outputInfo.names.size() > count) {
-                    outputInfo.names.resize(count);
-                }
-                def->setOutputSlotsInfo(outputInfo);
-            }
-
-            component->getOutputStates().resize(count);
-            component->getOutputConnections().resize(count);
-            component->getIsOutputConnected().resize(count, false);
-        }
-
-        void resizeInputs(
-            const std::shared_ptr<Drivers::Digital::DigSimComp> &component,
-            size_t count) {
-            if (!component) {
-                return;
-            }
-
-            const auto def =
-                component->getDefinition<Drivers::Digital::DigCompDef>();
-            if (def) {
-                auto inputInfo = def->getInputSlotsInfo();
-                inputInfo.count = count;
-                if (inputInfo.names.size() > count) {
-                    inputInfo.names.resize(count);
-                }
-                def->setInputSlotsInfo(inputInfo);
-            }
-
-            component->getInputStates().resize(count);
-            component->getInputConnections().resize(count);
-            component->getIsInputConnected().resize(count, false);
-        }
-
-        void applySlotNames(SceneState &sceneState,
-                            const std::vector<UUID> &slotIds,
-                            const std::vector<std::string> &slotNames) {
-            size_t nameIdx = 0;
-            for (const auto &slotId : slotIds) {
-                const auto slot =
-                    sceneState.getComponentByUuid<SlotSceneComponent>(slotId);
-                if (!slot || slot->isResizeSlot()) {
-                    continue;
-                }
-                if (nameIdx < slotNames.size()) {
-                    slot->setName(slotNames[nameIdx]);
-                }
-                ++nameIdx;
-            }
-        }
-
-        void syncSceneComponentSlots(
-            SceneState &sceneState,
-            const std::shared_ptr<SimulationSceneComponent> &comp,
-            const SlotsGroupInfo &slotsInfo,
-            bool isInput) {
-            if (!comp) {
-                return;
-            }
-
-            const auto &slotIds =
-                isInput ? comp->getInputSlots() : comp->getOutputSlots();
-            const auto direction = isInput ? SimEngine::PortDirection::input
-                                           : SimEngine::PortDirection::output;
-            constexpr auto signalKind = SimEngine::SignalKind::digital;
-
-            std::vector<UUID> realSlots;
-            realSlots.reserve(slotIds.size());
-            UUID resizeSlotId = UUID::null;
-
-            for (const auto &slotId : slotIds) {
-                const auto slot =
-                    sceneState.getComponentByUuid<SlotSceneComponent>(slotId);
-                if (!slot) {
-                    continue;
-                }
-
-                if (slot->isResizeSlot()) {
-                    resizeSlotId = slotId;
-                    continue;
-                }
-
-                realSlots.push_back(slotId);
-            }
-
-            while (realSlots.size() > slotsInfo.count) {
-                const auto slotId = realSlots.back();
-                realSlots.pop_back();
-                comp->removeChildComponent(slotId);
-                sceneState.removeComponent(slotId, UUID::master);
-            }
-
-            while (realSlots.size() < slotsInfo.count) {
-                auto newSlot = std::make_shared<SlotSceneComponent>();
-                newSlot->setPortDirection(direction);
-                newSlot->setSignalKind(signalKind);
-                newSlot->setResizeTrigger(false);
-                sceneState.addComponent<SlotSceneComponent>(newSlot);
-                sceneState.attachChild(
-                    comp->getUuid(), newSlot->getUuid(), false);
-                realSlots.push_back(newSlot->getUuid());
-            }
-
-            if (slotsInfo.isResizeable) {
-                if (resizeSlotId == UUID::null) {
-                    auto resizeSlot = std::make_shared<SlotSceneComponent>();
-                    resizeSlot->setPortDirection(direction);
-                    resizeSlot->setSignalKind(signalKind);
-                    resizeSlot->setResizeTrigger(true);
-                    resizeSlot->setIndex(-1);
-                    sceneState.addComponent<SlotSceneComponent>(resizeSlot);
-                    sceneState.attachChild(
-                        comp->getUuid(), resizeSlot->getUuid(), false);
-                    resizeSlotId = resizeSlot->getUuid();
-                }
-            } else if (resizeSlotId != UUID::null) {
-                comp->removeChildComponent(resizeSlotId);
-                sceneState.removeComponent(resizeSlotId, UUID::master);
-                resizeSlotId = UUID::null;
-            }
-
-            std::vector<UUID> nextSlotIds;
-            nextSlotIds.reserve(realSlots.size() +
-                                (resizeSlotId != UUID::null ? 1 : 0));
-            nextSlotIds.insert(
-                nextSlotIds.end(), realSlots.begin(), realSlots.end());
-            if (resizeSlotId != UUID::null) {
-                nextSlotIds.push_back(resizeSlotId);
-            }
-
-            if (isInput) {
-                comp->setInputSlots(nextSlotIds);
-            } else {
-                comp->setOutputSlots(nextSlotIds);
-            }
-
-            for (size_t i = 0; i < realSlots.size(); ++i) {
-                const auto slot =
-                    sceneState.getComponentByUuid<SlotSceneComponent>(
-                        realSlots[i]);
-                if (!slot) {
-                    continue;
-                }
-
-                slot->setPortDirection(direction);
-                slot->setSignalKind(signalKind);
-                slot->setResizeTrigger(false);
-                slot->setIndex(static_cast<int>(i));
-                if (i < slotsInfo.names.size()) {
-                    slot->setName(slotsInfo.names[i]);
-                } else {
-                    slot->setName(fallbackSlotName(i, isInput));
-                }
-            }
-
-            if (resizeSlotId != UUID::null) {
-                const auto resizeSlot =
-                    sceneState.getComponentByUuid<SlotSceneComponent>(
-                        resizeSlotId);
-                if (resizeSlot) {
-                    resizeSlot->setPortDirection(direction);
-                    resizeSlot->setSignalKind(signalKind);
-                    resizeSlot->setResizeTrigger(true);
-                    resizeSlot->setIndex(-1);
-                    resizeSlot->setName("");
-                }
-            }
-
-            comp->setScaleDirty();
-            comp->setSchematicScaleDirty();
-        }
-
-        void addImportedConnections(
-            Scene &scene,
-            const std::vector<UUID> &componentIds,
-            SimulationEngine &simEngine,
-            const std::unordered_map<UUID,
-                                     std::shared_ptr<SimulationSceneComponent>>
-                &sceneBySimId) {
-            std::unordered_set<UUID> importedIds(componentIds.begin(),
-                                                 componentIds.end());
-            auto &sceneState = scene.getState();
-            std::unordered_map<UUID, std::unordered_map<int, UUID>>
-                inputSlotBySimId;
-            std::unordered_map<UUID, std::unordered_map<int, UUID>>
-                outputSlotBySimId;
-
-            for (const auto &[simId, sceneComp] : sceneBySimId) {
-                for (const auto &slotId : sceneComp->getInputSlots()) {
-                    const auto slot =
-                        sceneState.getComponentByUuid<SlotSceneComponent>(
-                            slotId);
-                    if (!slot || slot->isResizeSlot()) {
-                        continue;
-                    }
-                    inputSlotBySimId[simId][slot->getIndex()] = slotId;
-                }
-
-                for (const auto &slotId : sceneComp->getOutputSlots()) {
-                    const auto slot =
-                        sceneState.getComponentByUuid<SlotSceneComponent>(
-                            slotId);
-                    if (!slot || slot->isResizeSlot()) {
-                        continue;
-                    }
-                    outputSlotBySimId[simId][slot->getIndex()] = slotId;
-                }
-            }
-
-            for (const auto &srcId : componentIds) {
-                const auto connections = simEngine.getConnections(srcId);
-                for (size_t srcSlot = 0; srcSlot < connections.outputs.size();
-                     ++srcSlot) {
-                    for (const auto &[dstId, dstSlot] :
-                         connections.outputs[srcSlot]) {
-                        if (!importedIds.contains(dstId)) {
-                            continue;
-                        }
-                        if (!outputSlotBySimId.contains(srcId) ||
-                            !outputSlotBySimId[srcId].contains(
-                                static_cast<int>(srcSlot)) ||
-                            !inputSlotBySimId.contains(dstId) ||
-                            !inputSlotBySimId[dstId].contains(dstSlot)) {
-                            continue;
-                        }
-
-                        const auto startSlotId =
-                            outputSlotBySimId[srcId][static_cast<int>(srcSlot)];
-                        const auto endSlotId = inputSlotBySimId[dstId][dstSlot];
-
-                        auto startSlot =
-                            sceneState.getComponentByUuid<SlotSceneComponent>(
-                                startSlotId);
-                        auto endSlot =
-                            sceneState.getComponentByUuid<SlotSceneComponent>(
-                                endSlotId);
-                        if (!startSlot || !endSlot) {
-                            continue;
-                        }
-
-                        auto conn =
-                            std::make_shared<ConnectionSceneComponent>();
-                        conn->setStartEndSlots(startSlotId, endSlotId);
-                        startSlot->addConnection(conn->getUuid());
-                        endSlot->addConnection(conn->getUuid());
-                        sceneState.addComponent(conn, false);
-                    }
-                }
-            }
-        }
-
-        void updateSimulationComponentScalesForLayout(Scene &scene) {
-            auto &sceneState = scene.getState();
-            for (const auto &[componentId, component] :
-                 sceneState.getAllComponents()) {
-                (void)componentId;
-                const auto simComponent =
-                    std::dynamic_pointer_cast<SimulationSceneComponent>(
-                        component);
-                if (!simComponent) {
-                    continue;
-                }
-
-                simComponent->updateScales(sceneState);
-            }
-        }
-
-        glm::vec3 getSceneComponentPosition(
-            const std::shared_ptr<SceneComponent> &component) {
-            return component->getTransform().position;
-        }
-
-        void setImportedChildRelativeTransform(
-            const std::shared_ptr<SceneComponent> &component,
-            const glm::vec3 &parentPos) {
-            auto &transform = component->getTransform();
-            transform.position -= parentPos;
-            if (const auto simComp =
-                    std::dynamic_pointer_cast<SimulationSceneComponent>(
-                        component)) {
-                auto schematicTransform = simComp->getSchematicTransform();
-                schematicTransform.position -= parentPos;
-                simComp->setSchematicTransform(schematicTransform);
-            }
-        }
-
-        std::string endpointKey(
-            UUID componentId,
-            SimEngine::PortDirection direction,
-            int portIndex,
-            SimEngine::SignalKind signalKind = SimEngine::SignalKind::digital) {
-            return std::to_string(static_cast<uint64_t>(componentId)) + ":" +
-                   std::to_string(static_cast<int>(direction)) + ":" +
-                   std::to_string(static_cast<int>(signalKind)) + ":" +
-                   std::to_string(portIndex);
-        }
-
-        std::string endpointKey(const ImportedSlotEndpoint &endpoint) {
-            return endpointKey(endpoint.componentId,
-                               endpoint.direction,
-                               endpoint.portIndex,
-                               endpoint.signalKind);
+            return std::string(path.substr(slash + 1));
         }
 
         bool isInstancePathOrDescendant(std::string_view path,
@@ -472,23 +84,32 @@ namespace Bess::Pages {
                    path[instancePath.size()] == '/';
         }
 
-        bool isTopIoComponent(const SimEngineImportResult &result,
-                              const UUID &componentId) {
-            for (const auto &[portName, ioId] : result.topInputComponents) {
-                (void)portName;
-                if (ioId == componentId) {
-                    return true;
-                }
-            }
+        std::string endpointKey(UUID componentId,
+                                PortDirection direction,
+                                int portIndex,
+                                SignalKind signalKind = SignalKind::digital) {
+            return std::to_string(static_cast<uint64_t>(componentId)) + ":" +
+                   std::to_string(static_cast<int>(direction)) + ":" +
+                   std::to_string(static_cast<int>(signalKind)) + ":" +
+                   std::to_string(portIndex);
+        }
 
-            for (const auto &[portName, ioId] : result.topOutputComponents) {
-                (void)portName;
-                if (ioId == componentId) {
-                    return true;
-                }
-            }
+        std::string endpointKey(const ImportedSlotEndpoint &endpoint) {
+            return endpointKey(endpoint.componentId,
+                               endpoint.direction,
+                               endpoint.portIndex,
+                               endpoint.signalKind);
+        }
 
-            return false;
+        PortRef makeDigitalPortRef(UUID componentId,
+                                   PortDirection direction,
+                                   int index) {
+            return PortRef{
+                .componentId = componentId,
+                .direction = direction,
+                .signalKind = SignalKind::digital,
+                .index = index,
+            };
         }
 
         std::optional<size_t>
@@ -507,7 +128,7 @@ namespace Bess::Pages {
                 }
             }
 
-            const auto bitName =
+            const std::string bitName =
                 portName + "[" + std::to_string(bitIndex) + "]";
             const auto bitIt = std::ranges::find(slotNames, bitName);
             if (bitIt != slotNames.end()) {
@@ -520,15 +141,14 @@ namespace Bess::Pages {
 
         bool isOwnedByInstance(
             const SimEngineImportResult &result,
-            const std::unordered_map<std::string,
-                                     std::shared_ptr<ModuleSceneComponent>>
-                &moduleByPath,
+            const std::unordered_set<UUID> &topIoSimIds,
+            const std::unordered_map<UUID, std::string>
+                &modulePathByWrapperSimId,
             const UUID &componentId,
             std::string_view instancePath) {
-            // Treat top IO components as external to any module instance
-            // (including the top module itself), so that their connections get
-            // properly bridged through the ModuleSceneComponent.
-            if (isTopIoComponent(result, componentId)) {
+            // Top IO components live in the root scene so their nets bridge
+            // cleanly through the top module wrapper.
+            if (topIoSimIds.contains(componentId)) {
                 return false;
             }
 
@@ -538,190 +158,202 @@ namespace Bess::Pages {
                 return true;
             }
 
-            for (const auto &[path, moduleComp] : moduleByPath) {
-                if (!moduleComp) {
-                    continue;
-                }
-
-                if (moduleComp->getSimEngineId() == componentId &&
-                    isInstancePathOrDescendant(path, instancePath)) {
-                    return true;
-                }
+            if (const auto modIt = modulePathByWrapperSimId.find(componentId);
+                modIt != modulePathByWrapperSimId.end() &&
+                isInstancePathOrDescendant(modIt->second, instancePath)) {
+                return true;
             }
 
             return false;
         }
 
-        void configureImportedModuleInterface(
-            const std::shared_ptr<ModuleSceneComponent> &moduleComp,
-            const ImportedModuleInstance &instance,
-            SimulationEngine &simEngine,
-            SceneState &ownerSceneState) {
-            auto moduleDef = std::dynamic_pointer_cast<ModuleDefinition>(
-                moduleComp->getCompDef());
-            BESS_ASSERT(
-                moduleDef,
-                "Imported module wrapper is missing its module definition");
-
-            const auto inputCount =
-                std::max<size_t>(1, instance.inputSlotNames.size());
-            const auto outputCount =
-                std::max<size_t>(1, instance.outputSlotNames.size());
-
-            const auto inputComponent =
-                simEngine
-                    .getComponentSP<SimEngine::Drivers::Digital::DigSimComp>(
-                        moduleDef->getInputId());
-            const auto outputComponent =
-                simEngine
-                    .getComponentSP<SimEngine::Drivers::Digital::DigSimComp>(
-                        moduleDef->getOutputId());
-            const auto moduleSimComponent =
-                simEngine
-                    .getComponentSP<SimEngine::Drivers::Digital::DigSimComp>(
-                        moduleComp->getSimEngineId());
-            BESS_ASSERT(inputComponent,
-                        "Imported module input bridge component was not found");
-            BESS_ASSERT(
-                outputComponent,
-                "Imported module output bridge component was not found");
-            BESS_ASSERT(moduleSimComponent,
-                        "Imported module wrapper sim component was not found");
-
-            const auto inpDef =
-                inputComponent->getDefinition<Drivers::Digital::DigCompDef>();
-            const auto outDef =
-                outputComponent->getDefinition<Drivers::Digital::DigCompDef>();
-
-            auto inpComp =
-                std::dynamic_pointer_cast<Drivers::Digital::DigSimComp>(
-                    inputComponent);
-            auto outComp =
-                std::dynamic_pointer_cast<Drivers::Digital::DigSimComp>(
-                    outputComponent);
-            BESS_ASSERT(inpDef,
-                        "Imported module input bridge component "
-                        "definition was not found");
-            BESS_ASSERT(outDef,
-                        "Imported module output bridge component "
-                        "definition was not found");
-            resizeOutputs(inpComp, inputCount);
-            auto bridgeInputSlots = inpDef->getOutputSlotsInfo();
-            bridgeInputSlots.names = instance.inputSlotNames;
-            inpDef->setOutputSlotsInfo(bridgeInputSlots);
-
-            resizeInputs(outComp, outputCount);
-            auto bridgeOutputSlots = outDef->getInputSlotsInfo();
-            bridgeOutputSlots.names = instance.outputSlotNames;
-            outDef->setInputSlotsInfo(bridgeOutputSlots);
-
-            auto moduleInputSlots = moduleDef->getInputSlotsInfo();
-            moduleInputSlots.count = inputCount;
-            moduleInputSlots.names = instance.inputSlotNames;
-            moduleDef->setInputSlotsInfo(moduleInputSlots);
-
-            auto moduleOutputSlots = moduleDef->getOutputSlotsInfo();
-            moduleOutputSlots.count = outputCount;
-            moduleOutputSlots.names = instance.outputSlotNames;
-            moduleDef->setOutputSlotsInfo(moduleOutputSlots);
-
-            auto modSimComp =
-                std::dynamic_pointer_cast<Drivers::Digital::DigSimComp>(
-                    moduleSimComponent);
-
-            resizeInputs(modSimComp, inputCount);
-            resizeOutputs(modSimComp, outputCount);
-
-            const auto moduleSimDef =
-                moduleSimComponent
-                    ->getDefinition<Drivers::Digital::DigCompDef>();
-            if (moduleSimDef) {
-                moduleSimDef->setInputSlotsInfo(moduleInputSlots);
-                moduleSimDef->setOutputSlotsInfo(moduleOutputSlots);
+        ActPayloads::SceneNodeInfo
+        queryNodeInfo(const std::shared_ptr<ProjectSession> &session,
+                      Act::ActionSubSystem &actionSys,
+                      const UUID &sceneId,
+                      const UUID &entityId) {
+            const auto res = actionSys.executeAction(
+                "scene.get_node_info",
+                Act::ActionExecCtx::forSceneId(session, sceneId),
+                ActPayloads::GetNodeInfoPayload{.entityId = entityId});
+            if (!res.ok) {
+                throw std::runtime_error("scene.get_node_info failed: " +
+                                         res.message);
             }
-
-            auto *sceneDriver = ownerSceneState.runtime().scenes;
-            BESS_ASSERT(sceneDriver,
-                        "Scene driver is unavailable during Verilog import");
-            if (!sceneDriver) {
-                return;
+            const auto *info = res.getValue<ActPayloads::SceneNodeInfo>();
+            if (!info) {
+                throw std::runtime_error(
+                    "scene.get_node_info returned no SceneNodeInfo payload");
             }
-            const auto moduleScene =
-                sceneDriver->getSceneWithId(moduleComp->getSceneId());
-            if (!moduleScene) {
-                return;
-            }
-
-            auto &moduleSceneState = moduleScene->getState();
-            const auto moduleInput =
-                moduleSceneState.getComponentByUuidSP<SimulationSceneComponent>(
-                    moduleComp->getAssociatedInp());
-            const auto moduleOutput =
-                moduleSceneState.getComponentByUuidSP<SimulationSceneComponent>(
-                    moduleComp->getAssociatedOut());
-            if (moduleInput) {
-                syncSceneComponentSlots(moduleSceneState,
-                                        moduleInput,
-                                        inpDef->getOutputSlotsInfo(),
-                                        false);
-                moduleInput->setName("Module Input");
-                applySlotNames(moduleSceneState,
-                               moduleInput->getOutputSlots(),
-                               instance.inputSlotNames);
-            }
-            if (moduleOutput) {
-                syncSceneComponentSlots(moduleSceneState,
-                                        moduleOutput,
-                                        outDef->getInputSlotsInfo(),
-                                        true);
-                moduleOutput->setName("Module Output");
-                applySlotNames(moduleSceneState,
-                               moduleOutput->getInputSlots(),
-                               instance.outputSlotNames);
-            }
-
-            syncSceneComponentSlots(ownerSceneState,
-                                    moduleComp,
-                                    moduleDef->getInputSlotsInfo(),
-                                    true);
-            syncSceneComponentSlots(ownerSceneState,
-                                    moduleComp,
-                                    moduleDef->getOutputSlotsInfo(),
-                                    false);
-            applySlotNames(ownerSceneState,
-                           moduleComp->getInputSlots(),
-                           instance.inputSlotNames);
-            applySlotNames(ownerSceneState,
-                           moduleComp->getOutputSlots(),
-                           instance.outputSlotNames);
+            return *info;
         }
 
-        void bridgeImportedModuleBoundary(
-            const SimEngineImportResult &result,
-            const ImportedModuleInstance &instance,
-            const std::shared_ptr<ModuleSceneComponent> &moduleComp,
-            SimulationEngine &simEngine,
-            const std::unordered_map<std::string,
-                                     std::shared_ptr<ModuleSceneComponent>>
-                &moduleByPath) {
-            auto moduleDef = std::dynamic_pointer_cast<ModuleDefinition>(
-                moduleComp->getCompDef());
-            BESS_ASSERT(
-                moduleDef,
-                "Imported module wrapper is missing its module definition");
+        ConnectionBundle
+        querySimConnections(const std::shared_ptr<ProjectSession> &session,
+                            Act::ActionSubSystem &actionSys,
+                            const UUID &simId) {
+            const auto res = actionSys.executeAction(
+                "sim.get_connections",
+                Act::ActionExecCtx::forProject(session),
+                ActPayloads::GetSimConnectionsPayload{.simId = simId});
+            if (!res.ok) {
+                throw std::runtime_error("sim.get_connections failed: " +
+                                         res.message);
+            }
+            const auto *bundle = res.getValue<ConnectionBundle>();
+            if (!bundle) {
+                throw std::runtime_error(
+                    "sim.get_connections returned no ConnectionBundle payload");
+            }
+            return *bundle;
+        }
 
-            const auto wrapperId = moduleComp->getSimEngineId();
-            const auto moduleInputId = moduleDef->getInputId();
-            const auto moduleOutputId = moduleDef->getOutputId();
-            const auto digitalPort = [](UUID componentId,
-                                        SimEngine::PortDirection direction,
-                                        int index) {
-                return SimEngine::PortRef{.componentId = componentId,
-                                          .direction = direction,
-                                          .signalKind =
-                                              SimEngine::SignalKind::digital,
-                                          .index = index};
-            };
+        void connectSimEdge(const std::shared_ptr<ProjectSession> &session,
+                            Act::ActionSubSystem &actionSys,
+                            const UUID &sceneId,
+                            const PortRef &src,
+                            const PortRef &dst) {
+            const auto res = actionSys.executeAction(
+                "sim.connect_ports",
+                Act::ActionExecCtx::forSceneId(session, sceneId),
+                ActPayloads::SimPortConnectionPayload{
+                    .src = src,
+                    .dst = dst,
+                    .overrideExisting = false,
+                });
+            if (!res.ok) {
+                BESS_TRACE("[VerilogImport] sim.connect_ports skipped: {}",
+                           res.message);
+            }
+        }
+
+        void disconnectSimEdge(const std::shared_ptr<ProjectSession> &session,
+                               Act::ActionSubSystem &actionSys,
+                               const UUID &sceneId,
+                               const PortRef &src,
+                               const PortRef &dst) {
+            const auto res = actionSys.executeAction(
+                "sim.disconnect_ports",
+                Act::ActionExecCtx::forSceneId(session, sceneId),
+                ActPayloads::SimPortConnectionPayload{
+                    .src = src,
+                    .dst = dst,
+                });
+            if (!res.ok) {
+                BESS_WARN("[VerilogImport] sim.disconnect_ports failed: {}",
+                          res.message);
+            }
+        }
+
+        void configureModulePortsViaActions(
+            const std::shared_ptr<ProjectSession> &session,
+            Act::ActionSubSystem &actionSys,
+            const ImportedModuleRecord &modRec,
+            const ImportedModuleInstance &instance) {
+            const size_t targetInCount =
+                std::max<size_t>(1, instance.inputSlotNames.size());
+            const size_t targetOutCount =
+                std::max<size_t>(1, instance.outputSlotNames.size());
+
+            auto inputInfo = queryNodeInfo(
+                session, actionSys, modRec.innerSceneId, modRec.inputEntityId);
+            if (inputInfo.outputPortIds.size() < targetInCount) {
+                const int growBy = static_cast<int>(
+                    targetInCount - inputInfo.outputPortIds.size());
+                const auto res = actionSys.executeAction(
+                    "scene.resize_port_side",
+                    Act::ActionExecCtx::forSceneId(session,
+                                                   modRec.innerSceneId),
+                    ActPayloads::ResizePortSidePayload{
+                        .entityId = modRec.inputEntityId,
+                        .direction = PortDirection::output,
+                        .delta = growBy,
+                    });
+                if (!res.ok) {
+                    throw std::runtime_error(
+                        "Failed to grow module input boundary for '" +
+                        modRec.instancePath + "': " + res.message);
+                }
+                inputInfo = queryNodeInfo(session,
+                                          actionSys,
+                                          modRec.innerSceneId,
+                                          modRec.inputEntityId);
+            }
+
+            auto outputInfo = queryNodeInfo(
+                session, actionSys, modRec.innerSceneId, modRec.outputEntityId);
+            if (outputInfo.inputPortIds.size() < targetOutCount) {
+                const int growBy = static_cast<int>(
+                    targetOutCount - outputInfo.inputPortIds.size());
+                const auto res = actionSys.executeAction(
+                    "scene.resize_port_side",
+                    Act::ActionExecCtx::forSceneId(session,
+                                                   modRec.innerSceneId),
+                    ActPayloads::ResizePortSidePayload{
+                        .entityId = modRec.outputEntityId,
+                        .direction = PortDirection::input,
+                        .delta = growBy,
+                    });
+                if (!res.ok) {
+                    throw std::runtime_error(
+                        "Failed to grow module output boundary for '" +
+                        modRec.instancePath + "': " + res.message);
+                }
+                outputInfo = queryNodeInfo(session,
+                                           actionSys,
+                                           modRec.innerSceneId,
+                                           modRec.outputEntityId);
+            }
+
+            // Renaming inner boundary ports automatically mirrors labels and
+            // node widths to the enclosing Module wrapper.
+            const size_t inLabelCount = std::min(instance.inputSlotNames.size(),
+                                                 inputInfo.outputPortIds.size());
+            for (size_t i = 0; i < inLabelCount; ++i) {
+                const auto res = actionSys.executeAction(
+                    "scene.rename_entity",
+                    Act::ActionExecCtx::forSceneId(session,
+                                                   modRec.innerSceneId),
+                    ActPayloads::RenameEntityPayload{
+                        .entityId = inputInfo.outputPortIds[i],
+                        .name = instance.inputSlotNames[i],
+                    });
+                if (!res.ok) {
+                    throw std::runtime_error(
+                        "Failed to rename module input port: " + res.message);
+                }
+            }
+
+            const size_t outLabelCount = std::min(
+                instance.outputSlotNames.size(), outputInfo.inputPortIds.size());
+            for (size_t i = 0; i < outLabelCount; ++i) {
+                const auto res = actionSys.executeAction(
+                    "scene.rename_entity",
+                    Act::ActionExecCtx::forSceneId(session,
+                                                   modRec.innerSceneId),
+                    ActPayloads::RenameEntityPayload{
+                        .entityId = outputInfo.inputPortIds[i],
+                        .name = instance.outputSlotNames[i],
+                    });
+                if (!res.ok) {
+                    throw std::runtime_error(
+                        "Failed to rename module output port: " + res.message);
+                }
+            }
+        }
+
+        void bridgeModuleBoundaryViaActions(
+            const SimEngineImportResult &result,
+            const std::unordered_set<UUID> &topIoSimIds,
+            const ImportedModuleInstance &instance,
+            const ImportedModuleRecord &modRec,
+            const std::unordered_map<UUID, std::string>
+                &modulePathByWrapperSimId,
+            const std::shared_ptr<ProjectSession> &session,
+            Act::ActionSubSystem &actionSys) {
+            const UUID wrapperId = modRec.wrapperSimId;
+            const UUID moduleInputId = modRec.moduleInputSimId;
+            const UUID moduleOutputId = modRec.moduleOutputSimId;
 
             auto inputBoundarySinks = instance.internalInputSinks;
             auto outputBoundaryDrivers = instance.internalOutputDrivers;
@@ -734,29 +366,23 @@ namespace Bess::Pages {
                 std::vector<std::unordered_set<std::string>> seenOutputDrivers(
                     outputBoundaryDrivers.size());
 
-                for (size_t portIndex = 0;
-                     portIndex < inputBoundarySinks.size();
-                     ++portIndex) {
-                    for (const auto &endpoint : inputBoundarySinks[portIndex]) {
-                        seenInputSinks[portIndex].insert(endpointKey(endpoint));
+                for (size_t i = 0; i < inputBoundarySinks.size(); ++i) {
+                    for (const auto &ep : inputBoundarySinks[i]) {
+                        seenInputSinks[i].insert(endpointKey(ep));
                     }
                 }
-                for (size_t portIndex = 0;
-                     portIndex < outputBoundaryDrivers.size();
-                     ++portIndex) {
-                    for (const auto &endpoint :
-                         outputBoundaryDrivers[portIndex]) {
-                        seenOutputDrivers[portIndex].insert(
-                            endpointKey(endpoint));
+                for (size_t i = 0; i < outputBoundaryDrivers.size(); ++i) {
+                    for (const auto &ep : outputBoundaryDrivers[i]) {
+                        seenOutputDrivers[i].insert(endpointKey(ep));
                     }
                 }
 
                 for (const auto &[portName, topInputId] :
                      result.topInputComponents) {
-                    const auto topInputConnections =
-                        simEngine.getConnections(topInputId);
+                    const auto topInputConns =
+                        querySimConnections(session, actionSys, topInputId);
                     for (size_t srcSlot = 0;
-                         srcSlot < topInputConnections.outputs.size();
+                         srcSlot < topInputConns.outputs.size();
                          ++srcSlot) {
                         const auto portIndex = findBoundarySlotIndex(
                             instance.inputSlotNames, portName, srcSlot);
@@ -766,13 +392,13 @@ namespace Bess::Pages {
                         }
 
                         for (const auto &[dstId, dstSlot] :
-                             topInputConnections.outputs[srcSlot]) {
+                             topInputConns.outputs[srcSlot]) {
                             if (dstId == wrapperId || dstId == moduleInputId) {
                                 continue;
                             }
-
                             if (!isOwnedByInstance(result,
-                                                   moduleByPath,
+                                                   topIoSimIds,
+                                                   modulePathByWrapperSimId,
                                                    dstId,
                                                    instance.instancePath)) {
                                 continue;
@@ -780,28 +406,25 @@ namespace Bess::Pages {
 
                             const ImportedSlotEndpoint endpoint{
                                 .componentId = dstId,
-                                .direction = SimEngine::PortDirection::input,
+                                .direction = PortDirection::input,
                                 .portIndex = dstSlot,
                             };
-
-                            const auto key = endpointKey(endpoint);
-                            if (!seenInputSinks[*portIndex]
-                                     .insert(key)
-                                     .second) {
-                                continue;
+                            if (seenInputSinks[*portIndex]
+                                    .insert(endpointKey(endpoint))
+                                    .second) {
+                                inputBoundarySinks[*portIndex].push_back(
+                                    endpoint);
                             }
-
-                            inputBoundarySinks[*portIndex].push_back(endpoint);
                         }
                     }
                 }
 
                 for (const auto &[portName, topOutputId] :
                      result.topOutputComponents) {
-                    const auto topOutputConnections =
-                        simEngine.getConnections(topOutputId);
+                    const auto topOutputConns =
+                        querySimConnections(session, actionSys, topOutputId);
                     for (size_t dstSlot = 0;
-                         dstSlot < topOutputConnections.inputs.size();
+                         dstSlot < topOutputConns.inputs.size();
                          ++dstSlot) {
                         const auto portIndex = findBoundarySlotIndex(
                             instance.outputSlotNames, portName, dstSlot);
@@ -812,17 +435,17 @@ namespace Bess::Pages {
 
                         topOutputTargetToBoundarySlot[endpointKey(
                             topOutputId,
-                            SimEngine::PortDirection::input,
+                            PortDirection::input,
                             static_cast<int>(dstSlot))] = *portIndex;
 
                         for (const auto &[srcId, srcSlot] :
-                             topOutputConnections.inputs[dstSlot]) {
+                             topOutputConns.inputs[dstSlot]) {
                             if (srcId == wrapperId || srcId == moduleOutputId) {
                                 continue;
                             }
-
                             if (!isOwnedByInstance(result,
-                                                   moduleByPath,
+                                                   topIoSimIds,
+                                                   modulePathByWrapperSimId,
                                                    srcId,
                                                    instance.instancePath)) {
                                 continue;
@@ -830,19 +453,15 @@ namespace Bess::Pages {
 
                             const ImportedSlotEndpoint endpoint{
                                 .componentId = srcId,
-                                .direction = SimEngine::PortDirection::output,
+                                .direction = PortDirection::output,
                                 .portIndex = srcSlot,
                             };
-
-                            const auto key = endpointKey(endpoint);
-                            if (!seenOutputDrivers[*portIndex]
-                                     .insert(key)
-                                     .second) {
-                                continue;
+                            if (seenOutputDrivers[*portIndex]
+                                    .insert(endpointKey(endpoint))
+                                    .second) {
+                                outputBoundaryDrivers[*portIndex].push_back(
+                                    endpoint);
                             }
-
-                            outputBoundaryDrivers[*portIndex].push_back(
-                                endpoint);
                         }
                     }
                 }
@@ -852,8 +471,8 @@ namespace Bess::Pages {
                  ++portIndex) {
                 std::unordered_set<std::string> seenSources;
                 for (const auto &sink : inputBoundarySinks[portIndex]) {
-                    const auto connections =
-                        simEngine.getConnections(sink.componentId);
+                    const auto connections = querySimConnections(
+                        session, actionSys, sink.componentId);
                     if (sink.portIndex < 0 ||
                         sink.portIndex >=
                             static_cast<int>(connections.inputs.size())) {
@@ -862,53 +481,58 @@ namespace Bess::Pages {
 
                     const auto incomingConnections =
                         connections.inputs[sink.portIndex];
+                    const PortRef sinkRef{
+                        .componentId = sink.componentId,
+                        .direction = sink.direction,
+                        .signalKind = sink.signalKind,
+                        .index = sink.portIndex,
+                    };
+
                     for (const auto &[srcId, srcSlotIndex] :
                          incomingConnections) {
                         if (srcId == moduleInputId || srcId == wrapperId) {
                             continue;
                         }
-
                         if (isOwnedByInstance(result,
-                                              moduleByPath,
+                                              topIoSimIds,
+                                              modulePathByWrapperSimId,
                                               srcId,
                                               instance.instancePath)) {
                             continue;
                         }
 
-                        simEngine.deleteConnection(
-                            digitalPort(srcId,
-                                        SimEngine::PortDirection::output,
-                                        srcSlotIndex),
-                            {.componentId = sink.componentId,
-                             .direction = sink.direction,
-                             .signalKind = sink.signalKind,
-                             .index = sink.portIndex});
+                        const PortRef extSrcRef = makeDigitalPortRef(
+                            srcId, PortDirection::output, srcSlotIndex);
+                        disconnectSimEdge(session,
+                                          actionSys,
+                                          modRec.ownerSceneId,
+                                          extSrcRef,
+                                          sinkRef);
 
-                        const auto key =
-                            endpointKey(srcId,
-                                        SimEngine::PortDirection::output,
-                                        srcSlotIndex);
+                        const std::string key = endpointKey(
+                            srcId, PortDirection::output, srcSlotIndex);
                         if (!seenSources.insert(key).second) {
                             continue;
                         }
 
-                        simEngine.connectPorts(
-                            digitalPort(srcId,
-                                        SimEngine::PortDirection::output,
-                                        srcSlotIndex),
-                            digitalPort(wrapperId,
-                                        SimEngine::PortDirection::input,
-                                        static_cast<int>(portIndex)));
+                        connectSimEdge(session,
+                                       actionSys,
+                                       modRec.ownerSceneId,
+                                       extSrcRef,
+                                       makeDigitalPortRef(
+                                           wrapperId,
+                                           PortDirection::input,
+                                           static_cast<int>(portIndex)));
                     }
 
-                    simEngine.connectPorts(
-                        digitalPort(moduleInputId,
-                                    SimEngine::PortDirection::output,
-                                    static_cast<int>(portIndex)),
-                        {.componentId = sink.componentId,
-                         .direction = sink.direction,
-                         .signalKind = sink.signalKind,
-                         .index = sink.portIndex});
+                    connectSimEdge(session,
+                                   actionSys,
+                                   modRec.innerSceneId,
+                                   makeDigitalPortRef(
+                                       moduleInputId,
+                                       PortDirection::output,
+                                       static_cast<int>(portIndex)),
+                                   sinkRef);
                 }
             }
 
@@ -916,17 +540,24 @@ namespace Bess::Pages {
                  ++portIndex) {
                 std::unordered_set<std::string> seenTargets;
                 for (const auto &driver : outputBoundaryDrivers[portIndex]) {
-                    simEngine.connectPorts(
-                        {.componentId = driver.componentId,
-                         .direction = driver.direction,
-                         .signalKind = driver.signalKind,
-                         .index = driver.portIndex},
-                        digitalPort(moduleOutputId,
-                                    SimEngine::PortDirection::input,
-                                    static_cast<int>(portIndex)));
+                    const PortRef driverRef{
+                        .componentId = driver.componentId,
+                        .direction = driver.direction,
+                        .signalKind = driver.signalKind,
+                        .index = driver.portIndex,
+                    };
 
-                    const auto connections =
-                        simEngine.getConnections(driver.componentId);
+                    connectSimEdge(session,
+                                   actionSys,
+                                   modRec.innerSceneId,
+                                   driverRef,
+                                   makeDigitalPortRef(
+                                       moduleOutputId,
+                                       PortDirection::input,
+                                       static_cast<int>(portIndex)));
+
+                    const auto connections = querySimConnections(
+                        session, actionSys, driver.componentId);
                     if (driver.portIndex < 0 ||
                         driver.portIndex >=
                             static_cast<int>(connections.outputs.size())) {
@@ -942,556 +573,415 @@ namespace Bess::Pages {
                         }
 
                         if (!topOutputTargetToBoundarySlot.empty()) {
-                            const auto targetKey =
-                                endpointKey(dstId,
-                                            SimEngine::PortDirection::input,
-                                            dstSlotIndex);
-                            const auto mappedSlotIt =
+                            const std::string targetKey = endpointKey(
+                                dstId, PortDirection::input, dstSlotIndex);
+                            const auto mappedIt =
                                 topOutputTargetToBoundarySlot.find(targetKey);
-                            if (mappedSlotIt !=
+                            if (mappedIt !=
                                     topOutputTargetToBoundarySlot.end() &&
-                                mappedSlotIt->second != portIndex) {
+                                mappedIt->second != portIndex) {
                                 continue;
                             }
                         }
 
                         if (isOwnedByInstance(result,
-                                              moduleByPath,
+                                              topIoSimIds,
+                                              modulePathByWrapperSimId,
                                               dstId,
                                               instance.instancePath)) {
                             continue;
                         }
 
-                        simEngine.deleteConnection(
-                            {.componentId = driver.componentId,
-                             .direction = driver.direction,
-                             .signalKind = driver.signalKind,
-                             .index = driver.portIndex},
-                            digitalPort(dstId,
-                                        SimEngine::PortDirection::input,
-                                        dstSlotIndex));
+                        const PortRef extDstRef = makeDigitalPortRef(
+                            dstId, PortDirection::input, dstSlotIndex);
+                        disconnectSimEdge(session,
+                                          actionSys,
+                                          modRec.ownerSceneId,
+                                          driverRef,
+                                          extDstRef);
 
-                        const auto key =
-                            endpointKey(dstId,
-                                        SimEngine::PortDirection::input,
-                                        dstSlotIndex);
+                        const std::string key = endpointKey(
+                            dstId, PortDirection::input, dstSlotIndex);
                         if (!seenTargets.insert(key).second) {
                             continue;
                         }
 
-                        simEngine.connectPorts(
-                            digitalPort(wrapperId,
-                                        SimEngine::PortDirection::output,
-                                        static_cast<int>(portIndex)),
-                            digitalPort(dstId,
-                                        SimEngine::PortDirection::input,
-                                        dstSlotIndex));
+                        connectSimEdge(session,
+                                       actionSys,
+                                       modRec.ownerSceneId,
+                                       makeDigitalPortRef(
+                                           wrapperId,
+                                           PortDirection::output,
+                                           static_cast<int>(portIndex)),
+                                       extDstRef);
                     }
                 }
             }
         }
 
-        void populateImportedModuleScene(
-            const SimEngineImportResult &result,
-            const ImportedModuleInstance &instance,
-            SimulationEngine &simEngine,
-            SceneDriver &sceneDriver,
-            const std::shared_ptr<ModuleSceneComponent> &moduleComp,
-            const std::unordered_map<std::string,
-                                     std::shared_ptr<ModuleSceneComponent>>
-                &moduleByPath) {
-            const auto moduleScene =
-                sceneDriver.getSceneWithId(moduleComp->getSceneId());
-            if (!moduleScene) {
-                return;
-            }
+        void connectVisibleSceneEdgesViaActions(
+            const std::shared_ptr<ProjectSession> &session,
+            Act::ActionSubSystem &actionSys,
+            const UUID &sceneId,
+            const std::unordered_map<UUID, ActPayloads::SceneNodeInfo>
+                &nodesBySimId) {
+            std::unordered_set<std::string> createdEdges;
 
-            auto &moduleSceneState = moduleScene->getState();
-            std::unordered_map<UUID, std::shared_ptr<SimulationSceneComponent>>
-                internalSceneBySimId;
-            std::vector<UUID> internalSimIds;
-
-            const auto moduleInput =
-                moduleSceneState.getComponentByUuidSP<SimulationSceneComponent>(
-                    moduleComp->getAssociatedInp());
-            const auto moduleOutput =
-                moduleSceneState.getComponentByUuidSP<SimulationSceneComponent>(
-                    moduleComp->getAssociatedOut());
-            if (moduleInput) {
-                internalSceneBySimId[moduleInput->getSimEngineId()] =
-                    moduleInput;
-                internalSimIds.push_back(moduleInput->getSimEngineId());
-            }
-            if (moduleOutput) {
-                internalSceneBySimId[moduleOutput->getSimEngineId()] =
-                    moduleOutput;
-                internalSimIds.push_back(moduleOutput->getSimEngineId());
-            }
-
-            for (const auto &[simId, ownerPath] :
-                 result.componentInstancePathById) {
-                if (ownerPath != instance.instancePath) {
-                    continue;
-                }
-
-                // For the top module, skip top IO components — they stay in
-                // root scene
-                if (instance.instancePath == result.topModuleName) {
-                    bool isTopIo = false;
-                    for (const auto &[portName, ioId] :
-                         result.topInputComponents) {
-                        if (ioId == simId) {
-                            isTopIo = true;
-                            break;
-                        }
-                    }
-                    if (!isTopIo) {
-                        for (const auto &[portName, ioId] :
-                             result.topOutputComponents) {
-                            if (ioId == simId) {
-                                isTopIo = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (isTopIo)
-                        continue;
-                }
-
-                auto created =
-                    createSceneComponentForImportedSimId(simId, simEngine);
-                internalSceneBySimId[simId] = created.component;
-                internalSimIds.push_back(simId);
-                addImportedSceneComponent(moduleSceneState, created);
-            }
-
-            for (const auto &[childPath, childInstance] :
-                 result.instancesByPath) {
-                if (childInstance.parentInstancePath != instance.instancePath) {
-                    continue;
-                }
-                if (!moduleByPath.contains(childPath)) {
-                    continue;
-                }
-
-                const auto &childModule = moduleByPath.at(childPath);
-                internalSceneBySimId[childModule->getSimEngineId()] =
-                    childModule;
-                internalSimIds.push_back(childModule->getSimEngineId());
-            }
-
-            if (moduleInput) {
-                auto transform = moduleInput->getTransform();
-                transform.position =
-                    glm::vec3{-220.f, 0.f, moduleScene->getNextZCoord()};
-                moduleInput->setTransform(transform);
-                auto schematicTransform = moduleInput->getSchematicTransform();
-                schematicTransform.position = transform.position;
-                moduleInput->setSchematicTransform(schematicTransform);
-            }
-
-            if (moduleOutput) {
-                auto transform = moduleOutput->getTransform();
-                transform.position =
-                    glm::vec3{220.f, 0.f, moduleScene->getNextZCoord()};
-                moduleOutput->setTransform(transform);
-                auto schematicTransform = moduleOutput->getSchematicTransform();
-                schematicTransform.position = transform.position;
-                moduleOutput->setSchematicTransform(schematicTransform);
-            }
-
-            if (!internalSimIds.empty()) {
-                updateSimulationComponentScalesForLayout(*moduleScene);
-                applyHierarchicalSceneLayout(*moduleScene, simEngine);
-                addImportedConnections(*moduleScene,
-                                       internalSimIds,
-                                       simEngine,
-                                       internalSceneBySimId);
-            }
-        }
-
-        std::unordered_map<std::string, std::shared_ptr<ModuleSceneComponent>>
-        buildImportedModuleHierarchy(
-            const SimEngineImportResult &result,
-            Scene &scene,
-            SimulationEngine &simEngine,
-            const std::unordered_map<UUID,
-                                     std::shared_ptr<SimulationSceneComponent>>
-                &sceneBySimId) {
-            auto &sceneState = scene.getState();
-
-            std::vector<std::pair<std::string, ImportedModuleInstance>>
-                modulePaths;
-            for (const auto &[path, instance] : result.instancesByPath) {
-                modulePaths.emplace_back(path, instance);
-            }
-
-            std::ranges::sort(
-                modulePaths, [](const auto &lhs, const auto &rhs) {
-                    const auto lhsDepth = instanceDepth(lhs.first);
-                    const auto rhsDepth = instanceDepth(rhs.first);
-                    if (lhsDepth != rhsDepth) {
-                        return lhsDepth < rhsDepth;
-                    }
-                    return lhs.first < rhs.first;
-                });
-
-            std::unordered_map<std::string,
-                               std::shared_ptr<ModuleSceneComponent>>
-                moduleByPath;
-            std::unordered_map<std::string, UUID> ownerSceneIdByPath;
-            auto *sceneDriver = sceneState.runtime().scenes;
-            BESS_ASSERT(sceneDriver,
-                        "Scene driver is unavailable during Verilog import");
-            if (!sceneDriver) {
-                return {};
-            }
-
-            for (const auto &[path, instance] : modulePaths) {
-                ImportedModuleSceneComponent created =
-                    createModuleSceneComponentForImportedInstance(
-                        path, *sceneDriver, simEngine);
-                const auto wrapper = created.component;
-
-                SceneState *ownerSceneState = &sceneState;
-                if (!instance.parentInstancePath.empty() &&
-                    moduleByPath.contains(instance.parentInstancePath)) {
-                    const auto parentModule =
-                        moduleByPath.at(instance.parentInstancePath);
-                    const auto parentScene =
-                        sceneDriver->getSceneWithId(parentModule->getSceneId());
-                    if (parentScene) {
-                        ownerSceneState = &parentScene->getState();
-                    }
-                }
-
-                addImportedModuleSceneComponent(*ownerSceneState, created);
-                const auto moduleScene =
-                    sceneDriver->getSceneWithId(wrapper->getSceneId());
-                if (moduleScene) {
-                    moduleScene->getState().setParentSceneId(
-                        ownerSceneState->getSceneId());
-                }
-                moduleByPath[path] = wrapper;
-                ownerSceneIdByPath[path] = ownerSceneState->getSceneId();
-            }
-
-            for (auto it = modulePaths.rbegin(); it != modulePaths.rend();
-                 ++it) {
-                const auto &path = it->first;
-                const auto &instance = it->second;
-                const auto wrapper = moduleByPath.at(path);
-
-                BESS_ASSERT(
-                    ownerSceneIdByPath.contains(path),
-                    "Imported module wrapper owner scene was not recorded");
-                auto ownerScene =
-                    sceneDriver->getSceneWithId(ownerSceneIdByPath.at(path));
-                BESS_ASSERT(
-                    ownerScene,
-                    "Imported module wrapper owner scene was not found");
-
-                configureImportedModuleInterface(
-                    wrapper, instance, simEngine, ownerScene->getState());
-                auto &appCtx = GAppContext::getInstance();
-                auto eventDispatcher =
-                    appCtx.getSubSystem<Bess::EventSystem::EventDispatcher>();
-                eventDispatcher->dispatchAll();
-                bridgeImportedModuleBoundary(
-                    result, instance, wrapper, simEngine, moduleByPath);
-                populateImportedModuleScene(result,
-                                            instance,
-                                            simEngine,
-                                            *sceneDriver,
-                                            wrapper,
-                                            moduleByPath);
-
-                std::vector<std::shared_ptr<SceneComponent>> layoutChildren;
-                for (const auto &[simId, ownerPath] :
-                     result.componentInstancePathById) {
-                    if (ownerPath != path || !sceneBySimId.contains(simId)) {
-                        continue;
-                    }
-                    layoutChildren.push_back(sceneBySimId.at(simId));
-                }
-
-                for (const auto &[childPath, childModule] : moduleByPath) {
-                    (void)childModule;
-                    if (result.instancesByPath.contains(childPath) &&
-                        result.instancesByPath.at(childPath)
-                                .parentInstancePath == path) {
-                        layoutChildren.push_back(moduleByPath.at(childPath));
-                    }
-                }
-
-                if (layoutChildren.empty()) {
-                    continue;
-                }
-
-                float minX = std::numeric_limits<float>::max();
-                float minY = std::numeric_limits<float>::max();
-                for (const auto &child : layoutChildren) {
-                    const auto pos = getSceneComponentPosition(child);
-                    minX = std::min(minX, pos.x);
-                    minY = std::min(minY, pos.y);
-                }
-
-                wrapper->getTransform().position =
-                    glm::vec3{minX - 120.f, minY - 80.f, scene.getNextZCoord()};
-                wrapper->setSchematicTransform(wrapper->getTransform());
-            }
-
-            return moduleByPath;
-        }
-
-        void removeNestedImportedComponentsFromRootScene(
-            const SimEngineImportResult &result,
-            Scene &scene,
-            std::unordered_map<UUID, std::shared_ptr<SimulationSceneComponent>>
-                &sceneBySimId) {
-            auto collectSceneTree = [&](const std::shared_ptr<SceneComponent>
-                                            &root) {
-                std::vector<std::shared_ptr<SceneComponent>> ordered;
-                std::unordered_set<UUID> visited;
-                std::function<void(const std::shared_ptr<SceneComponent> &)>
-                    walk =
-                        [&](const std::shared_ptr<SceneComponent> &component) {
-                            if (!component ||
-                                visited.contains(component->getUuid())) {
-                                return;
-                            }
-
-                            visited.insert(component->getUuid());
-                            const auto dependants =
-                                component->getDependants(scene.getState());
-                            for (const auto &dependantId : dependants) {
-                                walk(scene.getState().getComponentByUuidSP(
-                                    dependantId));
-                            }
-                            ordered.push_back(component);
-                        };
-
-                walk(root);
-                return ordered;
-            };
-
-            // Build a set of top IO sim IDs that should remain in root scene
-            std::unordered_set<UUID> topIoSimIds;
-            for (const auto &[portName, ioId] : result.topInputComponents) {
-                topIoSimIds.insert(ioId);
-            }
-            for (const auto &[portName, ioId] : result.topOutputComponents) {
-                topIoSimIds.insert(ioId);
-            }
-
-            std::vector<UUID> toRemove;
-            for (const auto &[simId, ownerPath] :
-                 result.componentInstancePathById) {
-                if (!sceneBySimId.contains(simId)) {
-                    continue;
-                }
-                // Keep top IO components in root scene
-                if (topIoSimIds.contains(simId)) {
-                    continue;
-                }
-                // Everything else (top-owned internals and sub-module-owned)
-                // will live inside a module scene
-                toRemove.push_back(simId);
-            }
-
-            auto &sceneState = scene.getState();
-            for (const auto &simId : toRemove) {
-                if (!sceneBySimId.contains(simId)) {
-                    continue;
-                }
-
-                const auto rootComponent = sceneBySimId.at(simId);
-                const auto detachedComponents = collectSceneTree(rootComponent);
-                for (const auto &component : detachedComponents) {
-                    if (!component) {
-                        continue;
-                    }
-
-                    if (component->getParentComponent() != UUID::null) {
-                        const auto parent = sceneState.getComponentByUuid(
-                            component->getParentComponent());
-                        if (parent) {
-                            parent->removeChildComponent(component->getUuid());
-                        }
-                    }
-                    sceneState.removeFromMap(component->getUuid());
-                }
-                sceneBySimId.erase(simId);
-            }
-        }
-
-        void addRootModuleConnections(
-            Scene &scene,
-            SimulationEngine &simEngine,
-            const std::unordered_map<UUID,
-                                     std::shared_ptr<SimulationSceneComponent>>
-                &sceneBySimId,
-            const std::unordered_map<std::string,
-                                     std::shared_ptr<ModuleSceneComponent>>
-                &moduleByPath) {
-            auto &sceneState = scene.getState();
-            std::unordered_map<UUID, std::unordered_map<int, UUID>>
-                inputSlotBySimId;
-            std::unordered_map<UUID, std::unordered_map<int, UUID>>
-                outputSlotBySimId;
-            std::unordered_set<UUID> visibleRootSimIds;
-
-            auto registerVisibleComponent =
-                [&](const std::shared_ptr<SimulationSceneComponent>
-                        &sceneComp) {
-                    if (!sceneComp) {
-                        return;
-                    }
-
-                    const auto simId = sceneComp->getSimEngineId();
-                    visibleRootSimIds.insert(simId);
-
-                    for (const auto &slotId : sceneComp->getInputSlots()) {
-                        const auto slot =
-                            sceneState.getComponentByUuid<SlotSceneComponent>(
-                                slotId);
-                        if (!slot || slot->isResizeSlot()) {
-                            continue;
-                        }
-                        inputSlotBySimId[simId][slot->getIndex()] = slotId;
-                    }
-
-                    for (const auto &slotId : sceneComp->getOutputSlots()) {
-                        const auto slot =
-                            sceneState.getComponentByUuid<SlotSceneComponent>(
-                                slotId);
-                        if (!slot || slot->isResizeSlot()) {
-                            continue;
-                        }
-                        outputSlotBySimId[simId][slot->getIndex()] = slotId;
-                    }
-                };
-
-            for (const auto &[simId, sceneComp] : sceneBySimId) {
-                (void)simId;
-                registerVisibleComponent(sceneComp);
-            }
-
-            for (const auto &[path, wrapper] : moduleByPath) {
-                (void)path;
-                registerVisibleComponent(wrapper);
-            }
-
-            std::unordered_set<std::string> createdConnections;
-            for (const auto &srcId : visibleRootSimIds) {
-                const auto connections = simEngine.getConnections(srcId);
-                for (size_t srcSlot = 0; srcSlot < connections.outputs.size();
+            for (const auto &[srcSimId, srcInfo] : nodesBySimId) {
+                const auto bundle =
+                    querySimConnections(session, actionSys, srcSimId);
+                for (size_t srcSlot = 0; srcSlot < bundle.outputs.size();
                      ++srcSlot) {
-                    for (const auto &[dstId, dstSlot] :
-                         connections.outputs[srcSlot]) {
-                        if (!visibleRootSimIds.contains(dstId)) {
+                    if (srcSlot >= srcInfo.outputPortIds.size()) {
+                        continue;
+                    }
+                    const UUID startPortId = srcInfo.outputPortIds[srcSlot];
+                    if (startPortId == UUID::null) {
+                        continue;
+                    }
+
+                    for (const auto &[dstSimId, dstSlot] :
+                         bundle.outputs[srcSlot]) {
+                        const auto dstIt = nodesBySimId.find(dstSimId);
+                        if (dstIt == nodesBySimId.end() || dstSlot < 0 ||
+                            static_cast<size_t>(dstSlot) >=
+                                dstIt->second.inputPortIds.size()) {
                             continue;
                         }
 
-                        if (!outputSlotBySimId.contains(srcId) ||
-                            !outputSlotBySimId.at(srcId).contains(
-                                static_cast<int>(srcSlot)) ||
-                            !inputSlotBySimId.contains(dstId) ||
-                            !inputSlotBySimId.at(dstId).contains(dstSlot)) {
+                        const UUID endPortId =
+                            dstIt->second
+                                .inputPortIds[static_cast<size_t>(dstSlot)];
+                        if (endPortId == UUID::null ||
+                            startPortId == endPortId) {
                             continue;
                         }
 
-                        const auto startSlotId = outputSlotBySimId.at(srcId).at(
-                            static_cast<int>(srcSlot));
-                        const auto endSlotId =
-                            inputSlotBySimId.at(dstId).at(dstSlot);
-                        if (startSlotId == UUID::null ||
-                            endSlotId == UUID::null ||
-                            startSlotId == endSlotId) {
-                            continue;
-                        }
-
-                        const auto dedupeKey =
-                            std::to_string(static_cast<uint64_t>(startSlotId)) +
+                        const std::string key =
+                            std::to_string(
+                                static_cast<uint64_t>(startPortId)) +
                             ":" +
-                            std::to_string(static_cast<uint64_t>(endSlotId));
-                        if (!createdConnections.insert(dedupeKey).second) {
+                            std::to_string(static_cast<uint64_t>(endPortId));
+                        if (!createdEdges.insert(key).second) {
                             continue;
                         }
 
-                        auto startSlot =
-                            sceneState.getComponentByUuid<SlotSceneComponent>(
-                                startSlotId);
-                        auto endSlot =
-                            sceneState.getComponentByUuid<SlotSceneComponent>(
-                                endSlotId);
-                        if (!startSlot || !endSlot) {
-                            continue;
+                        const auto connRes = actionSys.executeAction(
+                            "scene.connect_ports",
+                            Act::ActionExecCtx::forSceneId(session, sceneId),
+                            Core::Canvas::Connections::ConnectPortsUserData{
+                                .portAId = startPortId,
+                                .portBId = endPortId,
+                                .adoptExistingSimEdge = true,
+                            });
+                        if (!connRes.ok) {
+                            BESS_WARN("[VerilogImport] Failed to adopt visual "
+                                      "wire in scene {}: {}",
+                                      static_cast<uint64_t>(sceneId),
+                                      connRes.message);
                         }
-
-                        auto conn =
-                            std::make_shared<ConnectionSceneComponent>();
-                        conn->setStartEndSlots(startSlotId, endSlotId);
-                        startSlot->addConnection(conn->getUuid());
-                        endSlot->addConnection(conn->getUuid());
-                        sceneState.addComponent(conn, false);
                     }
                 }
             }
+        }
+
+        UUID addExistingSimComponentViaAction(
+            const std::shared_ptr<ProjectSession> &session,
+            Act::ActionSubSystem &actionSys,
+            const UUID &sceneId,
+            const UUID &simId,
+            const std::string &nameOverride) {
+            const auto res = actionSys.executeAction(
+                ActPayloads::AddCompAction::Name,
+                Act::ActionExecCtx::forSceneId(session, sceneId),
+                ActPayloads::AddCompAction::UserData{
+                    .pos = glm::vec3{0.f, 0.f, 0.f},
+                    .compDef = nullptr,
+                    .existingSimId = simId,
+                    .nameOverride = nameOverride,
+                });
+            if (!res.ok) {
+                throw std::runtime_error(
+                    "scene.add_comp failed for imported sim ID: " +
+                    res.message);
+            }
+            const UUID entityId = res.valueOr(UUID::null);
+            if (entityId == UUID::null) {
+                throw std::runtime_error(
+                    "scene.add_comp returned null entity UUID");
+            }
+            return entityId;
         }
     } // namespace
 
     void populateSceneFromVerilogImportResult(
         const Verilog::SimEngineImportResult &result,
-        SimEngine::SimulationEngine &simEngine,
-        Canvas::Scene &scene) {
-        const auto previousSimulationState = simEngine.getSimulationState();
-        simEngine.setSimulationState(SimEngine::SimulationState::paused);
-        const auto restoreSimulationState = [&]() {
-            simEngine.setSimulationState(previousSimulationState);
-        };
-
-        // Ensure the simulation loop has quiesced before mutating graph
-        // topology.
-        for (int attempt = 0; attempt < 200 && !simEngine.isSimStable();
-             ++attempt) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        const std::shared_ptr<ProjectSession> &session,
+        Core::ActionSystem::ActionSubSystem &actionSys,
+        const UUID &requestedRootSceneId) {
+        if (!session) {
+            throw std::runtime_error(
+                "ProjectSession is required for Verilog scene import");
         }
 
-        try {
-            std::unordered_map<
-                UUID,
-                std::shared_ptr<Canvas::SimulationSceneComponent>>
-                sceneBySimId;
-            for (const auto &simId : result.createdComponentIds) {
-                auto created =
-                    createSceneComponentForImportedSimId(simId, simEngine);
-                sceneBySimId[simId] = created.component;
-                addImportedSceneComponent(scene.getState(), created);
+        UUID rootSceneId = requestedRootSceneId;
+        if (rootSceneId == UUID::null) {
+            const auto rootRes = actionSys.executeAction(
+                "scene.get_root_scene_id",
+                Act::ActionExecCtx::forProject(session));
+            if (!rootRes.ok) {
+                throw std::runtime_error(
+                    "Could not resolve root Scene ID: " + rootRes.message);
             }
-
-            applyImportedPortNames(result, sceneBySimId);
-            updateSimulationComponentScalesForLayout(scene);
-            applyHierarchicalSceneLayout(scene, simEngine);
-
-            const auto moduleByPath = buildImportedModuleHierarchy(
-                result, scene, simEngine, sceneBySimId);
-            removeNestedImportedComponentsFromRootScene(
-                result, scene, sceneBySimId);
-            updateSimulationComponentScalesForLayout(scene);
-            applyHierarchicalSceneLayout(scene, simEngine);
-
-            addRootModuleConnections(
-                scene, simEngine, sceneBySimId, moduleByPath);
-            auto &appCtx = GAppContext::getInstance();
-            auto eventDispatcher =
-                appCtx.getSubSystem<Bess::EventSystem::EventDispatcher>();
-            eventDispatcher->dispatchAll();
-        } catch (...) {
-            restoreSimulationState();
-            throw;
+            rootSceneId = rootRes.valueOr(UUID::null);
+        }
+        if (rootSceneId == UUID::null) {
+            throw std::runtime_error("Root Scene ID is null");
         }
 
-        restoreSimulationState();
+        // Pause and quiesce the simulation loop before mutating graph topology.
+        SimStateRestoreGuard simGuard;
+        simGuard.session = session;
+        simGuard.actionSys = &actionSys;
+        if (const auto pauseRes = actionSys.executeAction(
+                "sim.set_state",
+                Act::ActionExecCtx::forProject(session),
+                ActPayloads::SetSimStatePayload{
+                    .state = SimulationState::paused,
+                    .waitUntilStable = true,
+                    .maxWaitMs = 200,
+                });
+            pauseRes.ok) {
+            simGuard.previousState =
+                pauseRes.valueOr(SimulationState::paused);
+            simGuard.active = true;
+        }
+
+        const auto importRes = actionSys.runAtomic(
+            session, rootSceneId, [&]() -> Act::ActionResult {
+                std::unordered_map<UUID, std::string> topIoNameBySimId;
+                std::unordered_set<UUID> topIoSimIds;
+                for (const auto &[portName, simId] :
+                     result.topInputComponents) {
+                    topIoNameBySimId[simId] = portName;
+                    topIoSimIds.insert(simId);
+                }
+                for (const auto &[portName, simId] :
+                     result.topOutputComponents) {
+                    topIoNameBySimId[simId] = portName;
+                    topIoSimIds.insert(simId);
+                }
+
+                std::vector<std::pair<std::string, ImportedModuleInstance>>
+                    modulePaths;
+                modulePaths.reserve(result.instancesByPath.size());
+                for (const auto &[path, instance] : result.instancesByPath) {
+                    modulePaths.emplace_back(path, instance);
+                }
+                std::ranges::sort(
+                    modulePaths, [](const auto &lhs, const auto &rhs) {
+                        const size_t lhsDepth = instanceDepth(lhs.first);
+                        const size_t rhsDepth = instanceDepth(rhs.first);
+                        if (lhsDepth != rhsDepth) {
+                            return lhsDepth < rhsDepth;
+                        }
+                        return lhs.first < rhs.first;
+                    });
+
+                // 1. Create the nested module hierarchy top-down.
+                std::unordered_map<std::string, ImportedModuleRecord>
+                    moduleByPath;
+                std::unordered_map<UUID, std::string> modulePathByWrapperSimId;
+                moduleByPath.reserve(modulePaths.size());
+                modulePathByWrapperSimId.reserve(modulePaths.size());
+                for (const auto &[path, instance] : modulePaths) {
+                    UUID ownerSceneId = rootSceneId;
+                    if (!instance.parentInstancePath.empty()) {
+                        if (const auto parentIt =
+                                moduleByPath.find(instance.parentInstancePath);
+                            parentIt != moduleByPath.end()) {
+                            ownerSceneId = parentIt->second.innerSceneId;
+                        }
+                    }
+
+                    const auto modRes = actionSys.executeAction(
+                        "scene.create_module",
+                        Act::ActionExecCtx::forSceneId(session, ownerSceneId),
+                        ActPayloads::CreateModulePayload{
+                            .pos = glm::vec3{0.f, 0.f, 0.f},
+                            .name = instanceDisplayName(path),
+                        });
+                    if (!modRes.ok) {
+                        throw std::runtime_error(
+                            "scene.create_module failed for '" + path +
+                            "': " + modRes.message);
+                    }
+                    const UUID modEntityId = modRes.valueOr(UUID::null);
+                    const auto modInfo = queryNodeInfo(
+                        session, actionSys, ownerSceneId, modEntityId);
+                    const auto inBndInfo = queryNodeInfo(session,
+                                                         actionSys,
+                                                         modInfo.innerSceneId,
+                                                         modInfo.inputEntityId);
+                    const auto outBndInfo =
+                        queryNodeInfo(session,
+                                      actionSys,
+                                      modInfo.innerSceneId,
+                                      modInfo.outputEntityId);
+
+                    modulePathByWrapperSimId[modInfo.simId] = path;
+                    moduleByPath.emplace(
+                        path,
+                        ImportedModuleRecord{
+                            .instancePath = path,
+                            .ownerSceneId = ownerSceneId,
+                            .modEntityId = modEntityId,
+                            .wrapperSimId = modInfo.simId,
+                            .innerSceneId = modInfo.innerSceneId,
+                            .inputEntityId = modInfo.inputEntityId,
+                            .outputEntityId = modInfo.outputEntityId,
+                            .moduleInputSimId = inBndInfo.simId,
+                            .moduleOutputSimId = outBndInfo.simId,
+                        });
+                }
+
+                // 2. Configure interfaces, bridge boundaries, populate inner
+                // scenes, connect visual wires, and lay out bottom-up.
+                for (auto it = modulePaths.rbegin(); it != modulePaths.rend();
+                     ++it) {
+                    const auto &path = it->first;
+                    const auto &instance = it->second;
+                    const auto &modRec = moduleByPath.at(path);
+
+                    configureModulePortsViaActions(
+                        session, actionSys, modRec, instance);
+                    bridgeModuleBoundaryViaActions(result,
+                                                   topIoSimIds,
+                                                   instance,
+                                                   modRec,
+                                                   modulePathByWrapperSimId,
+                                                   session,
+                                                   actionSys);
+
+                    std::unordered_map<UUID, ActPayloads::SceneNodeInfo>
+                        innerNodesBySimId;
+                    const auto inBndInfo =
+                        queryNodeInfo(session,
+                                      actionSys,
+                                      modRec.innerSceneId,
+                                      modRec.inputEntityId);
+                    const auto outBndInfo =
+                        queryNodeInfo(session,
+                                      actionSys,
+                                      modRec.innerSceneId,
+                                      modRec.outputEntityId);
+                    innerNodesBySimId[inBndInfo.simId] = inBndInfo;
+                    innerNodesBySimId[outBndInfo.simId] = outBndInfo;
+
+                    for (const UUID &simId : result.createdComponentIds) {
+                        const auto ownerIt =
+                            result.componentInstancePathById.find(simId);
+                        if (ownerIt == result.componentInstancePathById.end() ||
+                            ownerIt->second != instance.instancePath) {
+                            continue;
+                        }
+                        if (instance.instancePath == result.topModuleName &&
+                            topIoSimIds.contains(simId)) {
+                            continue;
+                        }
+
+                        const UUID entId = addExistingSimComponentViaAction(
+                            session, actionSys, modRec.innerSceneId, simId, {});
+                        innerNodesBySimId[simId] = queryNodeInfo(
+                            session, actionSys, modRec.innerSceneId, entId);
+                    }
+
+                    for (const auto &[childPath, childInstance] :
+                         result.instancesByPath) {
+                        if (childInstance.parentInstancePath !=
+                            instance.instancePath) {
+                            continue;
+                        }
+                        const auto childIt = moduleByPath.find(childPath);
+                        if (childIt == moduleByPath.end()) {
+                            continue;
+                        }
+                        const auto childInfo =
+                            queryNodeInfo(session,
+                                          actionSys,
+                                          modRec.innerSceneId,
+                                          childIt->second.modEntityId);
+                        innerNodesBySimId[childInfo.simId] = childInfo;
+                    }
+
+                    connectVisibleSceneEdgesViaActions(session,
+                                                       actionSys,
+                                                       modRec.innerSceneId,
+                                                       innerNodesBySimId);
+
+                    (void)actionSys.executeAction(
+                        "scene.auto_layout",
+                        Act::ActionExecCtx::forSceneId(session,
+                                                       modRec.innerSceneId));
+                }
+
+                // 3. Populate root scene, connect root wires, and lay out.
+                std::unordered_map<UUID, ActPayloads::SceneNodeInfo>
+                    rootNodesBySimId;
+                const bool hasModules = !modulePaths.empty();
+
+                for (const UUID &simId : result.createdComponentIds) {
+                    const bool isTopIo = topIoSimIds.contains(simId);
+                    const bool isUnowned =
+                        !result.componentInstancePathById.contains(simId);
+                    if (hasModules && !isTopIo && !isUnowned) {
+                        continue;
+                    }
+
+                    std::string nameOverride;
+                    if (const auto nameIt = topIoNameBySimId.find(simId);
+                        nameIt != topIoNameBySimId.end()) {
+                        nameOverride = nameIt->second;
+                    }
+
+                    const UUID entId = addExistingSimComponentViaAction(
+                        session, actionSys, rootSceneId, simId, nameOverride);
+                    rootNodesBySimId[simId] =
+                        queryNodeInfo(session, actionSys, rootSceneId, entId);
+                }
+
+                for (const auto &[path, modRec] : moduleByPath) {
+                    (void)path;
+                    if (modRec.ownerSceneId != rootSceneId) {
+                        continue;
+                    }
+                    const auto modInfo = queryNodeInfo(
+                        session, actionSys, rootSceneId, modRec.modEntityId);
+                    rootNodesBySimId[modInfo.simId] = modInfo;
+                }
+
+                connectVisibleSceneEdgesViaActions(
+                    session, actionSys, rootSceneId, rootNodesBySimId);
+
+                (void)actionSys.executeAction(
+                    "scene.auto_layout",
+                    Act::ActionExecCtx::forSceneId(session, rootSceneId));
+
+                if (const auto openRes = actionSys.executeAction(
+                        "scene.open_scene",
+                        Act::ActionExecCtx::forProject(session),
+                        ActPayloads::OpenScenePayload{.sceneId = rootSceneId});
+                    !openRes.ok) {
+                    BESS_WARN("[VerilogImport] Failed to activate root scene: "
+                              "{}",
+                              openRes.message);
+                }
+
+                return Act::ActionResult::success();
+            });
+        if (!importRes.ok) {
+            throw std::runtime_error("Verilog scene import failed: " +
+                                     importRes.message);
+        }
     }
 } // namespace Bess::Pages

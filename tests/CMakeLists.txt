@@ -15,21 +15,15 @@ FetchContent_MakeAvailable(googletest)
 add_executable(BessTests
     main_test.cpp
     project_session_test.cpp
-	    main_page_connection_commands_test.cpp
-	    math_sim_driver_test.cpp
-	    net_maintenance_test.cpp
-	    wgpu_renderer_test.cpp
-	    simulation_timing_test.cpp
-	    ui_layout_test.cpp
-    # scene_component_clone_test.cpp
+    scene_sim_sync_test.cpp
+    math_sim_driver_test.cpp
+    net_maintenance_test.cpp
+    wgpu_renderer_test.cpp
+    simulation_timing_test.cpp
+    ui_layout_test.cpp
+    verilog_import_test.cpp
     # sim_driver_test.cpp
-    # scene_state_test.cpp
-    # scene_serialization_test.cpp
     # simulation_engine_test.cpp
-    # hierarchical_layout_test.cpp
-    # verilog_import_test.cpp
-    # connection_service_test.cpp
-    # copy_paste_test.cpp
 )
 
 if("${CMAKE_SYSTEM_NAME}" STREQUAL "Linux")
@@ -44,7 +38,6 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 	"${CMAKE_SOURCE_DIR}/src/event_system/include"
 	"${CMAKE_SOURCE_DIR}/src/common/include"
 	"${CMAKE_SOURCE_DIR}/src/bess_core/include"
-	"${CMAKE_SOURCE_DIR}/src/project_session/include"
 	"${CMAKE_SOURCE_DIR}/src/math_sim_driver/include"
 	"${CMAKE_SOURCE_DIR}/src/digital_sim_driver/include"
 )

@@ -1,20 +1,21 @@
 #include "ui/ui_main/component_explorer.h"
 #include "bess_core/g_app_context.h"
-#include "bess_core/scene_driver.h"
+#include "bess_core/project_session/project_session.h"
+#include "bess_core/scene/component_extension_registry.h"
+#include "bess_core/sub_systems/action_system/action_sub_system.h"
+#include "bess_core/sub_systems/action_system/actions/scene/add_comp.h"
+#include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "common/bess_uuid.h"
 #include "common/helpers.h"
 #include "component_catalog.h"
 #include "imgui.h"
 #include "imgui_internal.h"
-#include "pages/main_page/scene_components/non_sim_scene_component.h"
-#include "pages/main_page/scene_components/sim_scene_component.h"
-#include "pages/main_page/scene_components/slot_scene_component.h"
-#include "project_session/project_session.h"
-#include "services/plugin_service/plugin_service.h"
 #include "sim_driver/sim_driver.h"
 #include "ui/icons/CodIcons_Remapped.h"
 #include "ui/ui_main/ui_main.h"
 #include "ui/widgets/m_widgets.h"
+#include <array>
+#include <format>
 #include <utility>
 
 namespace Bess::UI {
@@ -102,17 +103,22 @@ namespace Bess::UI {
                             continue;
 
                         const std::string &name = comp->getName();
+                        const auto ext =
+                            Core::Canvas::ComponentExtensionRegistry::instance()
+                                .findForCompDef(name);
+                        const std::string displayLabel =
+                            (ext && !ext->icon.empty())
+                                ? std::format("{}  {}", ext->icon, name)
+                                : name;
 
                         if (Widgets::ButtonWithPopup(
-                                name, name + "OptionsMenu", false)) {
-                            auto sceneDriver =
-                                GAppContext::getInstance()
-                                    .getSubSystem<Bess::ProjectSession>()
-                                    ->getSubSystem<SceneDriver>();
-                            auto cam = UI::UIMain::getTargetSceneViewportPanel()
-                                           ->getCamera();
-
-                            createComponent(comp, cam->getPos());
+                                displayLabel, name + "OptionsMenu", false)) {
+                            const auto targetPanel =
+                                UI::UIMain::getTargetSceneViewportPanel();
+                            const auto cam =
+                                targetPanel ? targetPanel->getCamera() : nullptr;
+                            createComponent(
+                                comp, cam ? cam->getPos() : glm::vec2{});
                             hide();
                         }
 
@@ -127,19 +133,138 @@ namespace Bess::UI {
 
         // non simulation components
         if (Widgets::TreeNode(
-                ++key, "Miscellaneous", ImGuiTreeNodeFlags_DefaultOpen)) {
-            static auto nonSimComponents =
-                Canvas::NonSimSceneComponent::getRegistry();
-            for (auto &comp : nonSimComponents) {
-                if (m_searchQuery != "" &&
-                    !Common::Helpers::toLowerCase(comp.second)
-                         .contains(m_searchQuery))
-                    continue;
+                ++key, "Modules", ImGuiTreeNodeFlags_DefaultOpen)) {
+            const std::string modLabel = "New Module";
+            if (m_searchQuery.empty() ||
+                Common::Helpers::toLowerCase(modLabel).contains(m_searchQuery)) {
+                if (Widgets::ButtonWithPopup(modLabel, "", false)) {
+                    auto &appCtx = GAppContext::getInstance();
+                    auto targetPanel = UI::UIMain::getTargetSceneViewportPanel();
+                    auto actionSubSystem =
+                        appCtx.getSubSystem<
+                            Bess::Core::ActionSystem::ActionSubSystem>();
+                    if (actionSubSystem && targetPanel &&
+                        targetPanel->getAttachedScene() &&
+                        targetPanel->getAttachedScene()->getSceneState()) {
+                        const auto cam = targetPanel->getCamera();
+                        const glm::vec2 pos = cam ? cam->getPos() : glm::vec2{};
+                        actionSubSystem->executeAction(
+                            "scene.create_module",
+                            Core::ActionSystem::ActionExecCtx::forScene(
+                                appCtx.getSubSystem<ProjectSession>(),
+                                targetPanel->getAttachedScene()
+                                    ->getSceneState()
+                                    .get(),
+                                targetPanel->getAttachedScene()
+                                    ->getSceneId()),
+                            Core::ActionSystem::Actions::CreateModulePayload{
+                                .pos = glm::vec3(pos.x, pos.y, 0.f),
+                                .name = "New Module",
+                            });
+                    }
+                    hide();
+                }
+            }
+            ImGui::TreePop();
+        }
 
-                if (Widgets::ButtonWithPopup(comp.second, "", false)) {
-                    auto cam =
-                        UI::UIMain::getTargetSceneViewportPanel()->getCamera();
-                    createComponent(comp.first, cam->getPos());
+        if (Widgets::TreeNode(
+                ++key, "Miscellaneous", ImGuiTreeNodeFlags_DefaultOpen)) {
+            auto runSceneAction = [](auto &&fn) {
+                auto &appCtx = GAppContext::getInstance();
+                auto targetPanel = UI::UIMain::getTargetSceneViewportPanel();
+                auto actionSubSystem =
+                    appCtx.getSubSystem<
+                        Bess::Core::ActionSystem::ActionSubSystem>();
+                if (!actionSubSystem || !targetPanel ||
+                    !targetPanel->getAttachedScene() ||
+                    !targetPanel->getAttachedScene()->getSceneState()) {
+                    return;
+                }
+                const auto cam = targetPanel->getCamera();
+                const glm::vec2 pos = cam ? cam->getPos() : glm::vec2{};
+                auto execCtx = Core::ActionSystem::ActionExecCtx::forScene(
+                    appCtx.getSubSystem<ProjectSession>(),
+                    targetPanel->getAttachedScene()->getSceneState().get(),
+                    targetPanel->getAttachedScene()->getSceneId());
+                fn(*actionSubSystem, std::move(execCtx), pos);
+            };
+
+            static constexpr std::array<const char *, 5> miscLabels = {
+                "Group Frame",
+                "Probe",
+                "Monitor Node",
+                "Text",
+                "Image",
+            };
+
+            for (size_t i = 0; i < miscLabels.size(); ++i) {
+                const std::string label = miscLabels[i];
+                if (!m_searchQuery.empty() &&
+                    !Common::Helpers::toLowerCase(label).contains(
+                        m_searchQuery)) {
+                    continue;
+                }
+
+                if (Widgets::ButtonWithPopup(label, "", false)) {
+                    runSceneAction(
+                        [i](Core::ActionSystem::ActionSubSystem &actions,
+                            Core::ActionSystem::ActionExecCtx execCtx,
+                            const glm::vec2 &pos) {
+                            const glm::vec3 pos3(pos.x, pos.y, 0.f);
+                            switch (i) {
+                            case 0:
+                                actions.executeAction(
+                                    "scene.add_group",
+                                    std::move(execCtx),
+                                    Core::ActionSystem::Actions::AddGroupPayload{
+                                        .pos = pos3,
+                                        .name = "Group",
+                                        .wrapSelectionIfEmpty = true,
+                                    });
+                                break;
+                            case 1:
+                                actions.executeAction(
+                                    "scene.add_probe",
+                                    std::move(execCtx),
+                                    Core::ActionSystem::Actions::AddProbePayload{
+                                        .pos = pos3,
+                                        .name = "Probe",
+                                    });
+                                break;
+                            case 2:
+                                actions.executeAction(
+                                    "scene.add_monitor",
+                                    std::move(execCtx),
+                                    Core::ActionSystem::Actions::
+                                        AddMonitorPayload{
+                                            .pos = pos3,
+                                            .name = "Monitor Node",
+                                        });
+                                break;
+                            case 3:
+                                actions.executeAction(
+                                    "scene.add_text",
+                                    std::move(execCtx),
+                                    Core::ActionSystem::Actions::AddTextPayload{
+                                        .pos = pos3,
+                                        .text = "New Text",
+                                        .fontSize = 14.f,
+                                    });
+                                break;
+                            case 4:
+                                actions.executeAction(
+                                    "scene.add_image",
+                                    std::move(execCtx),
+                                    Core::ActionSystem::Actions::AddImagePayload{
+                                        .pos = pos3,
+                                        .name = "Image",
+                                    });
+                                break;
+                            default:
+                                break;
+                            }
+                        });
                     hide();
                 }
             }
@@ -157,86 +282,43 @@ namespace Bess::UI {
 
         auto &appCtx = Bess::GAppContext::getInstance();
 
-        auto &session = *appCtx.getSubSystem<ProjectSession>();
-
-        auto activeScene = UI::UIMain::getTargetViewportScene();
-        auto &sceneState = activeScene->getState();
-
-        auto pluginSvc = appCtx.getSubSystem<Bess::Svc::PluginService>();
-
-        // Try finding in plugins first, if not found the use default.
-        if (pluginSvc && pluginSvc->hasSimSceneComp(def->getName())) {
-            auto simComp = pluginSvc->getSimSceneComp(def);
-
-            BESS_ASSERT(simComp, "PluginService returned invalid sim comp");
-
-            simComp->getTransform().position.x = pos.x;
-            simComp->getTransform().position.y = pos.y;
-            simComp->setCompDef(def->clone());
-            activeScene->addComponent(simComp);
-
-            std::vector<std::shared_ptr<Canvas::SceneComponent>> children;
-            for (const auto &childId : simComp->getInputSlots()) {
-                const auto &child =
-                    sceneState.getComponentByUuidSP<Canvas::SlotSceneComponent>(
-                        childId);
-                BESS_ASSERT(child, "Child component not found in scene state");
-                children.push_back(child);
-                sceneState.attachChild(simComp->getUuid(), childId, false);
-            }
-
-            for (const auto &childId : simComp->getOutputSlots()) {
-                const auto &child =
-                    sceneState.getComponentByUuidSP<Canvas::SlotSceneComponent>(
-                        childId);
-                BESS_ASSERT(child, "Child component not found in scene state");
-                children.push_back(child);
-                sceneState.attachChild(simComp->getUuid(), childId, false);
-            }
-
-            const auto result = session.trackAdd(
-                simComp, std::move(children), activeScene->getSceneId());
-            if (!result) {
-                BESS_ERROR("Could not track plugin component: {}",
-                           result.status.msg());
-                return UUID::null;
-            }
-
-            return simComp->getUuid();
-        } else {
-            auto components = Canvas::SimulationSceneComponent::createNew(def);
-            auto sceneComp =
-                components.front()
-                    ->template cast<Canvas::SimulationSceneComponent>();
-            components.erase(components.begin());
-            sceneComp->setCompDef(def->clone());
-            sceneComp->getTransform().position.x = pos.x;
-            sceneComp->getTransform().position.y = pos.y;
-
-            const auto result = session.addComp(
-                sceneComp, std::move(components), activeScene->getSceneId());
-            if (!result) {
-                BESS_ERROR("Could not add component: {}", result.status.msg());
-                return UUID::null;
-            }
-
-            return sceneComp->getUuid();
-        }
-    }
-
-    UUID ComponentExplorer::createComponent(std::type_index tIdx,
-                                            const glm::vec2 &pos) {
-        auto &session =
-            *GAppContext::getInstance().getSubSystem<ProjectSession>();
-        auto inst = Canvas::NonSimSceneComponent::getInstance(tIdx);
-        inst->getTransform().position.x = pos.x;
-        inst->getTransform().position.y = pos.y;
-        const auto result = session.addComp(inst);
-        if (!result) {
-            BESS_ERROR("Could not add component: {}", result.status.msg());
+        if (!def) {
+            BESS_WARN("Cannot create component with null definition");
             return UUID::null;
         }
-        return inst->getUuid();
+
+        const auto actionSubSystem =
+            appCtx.getSubSystem<Bess::Core::ActionSystem::ActionSubSystem>();
+
+        if (!actionSubSystem) {
+            BESS_ERROR("ActionSubSystem not found");
+            return UUID::null;
+        }
+
+        auto targetPanel = UI::UIMain::getTargetSceneViewportPanel();
+        if (!targetPanel || !targetPanel->getAttachedScene() ||
+            !targetPanel->getAttachedScene()->getSceneState()) {
+            BESS_ERROR("Target Scene viewport panel is not ready");
+            return UUID::null;
+        }
+
+        Core::ActionSystem::ActionExecCtx ctx;
+        ctx.projCtx.projSession = appCtx.getSubSystem<ProjectSession>();
+        ctx.sceneCtx.state =
+            targetPanel->getAttachedScene()->getSceneState().get();
+        ctx.sceneCtx.sceneId = targetPanel->getAttachedScene()->getSceneId();
+
+        Core::ActionSystem::Actions::AddCompAction::UserData data{};
+        data.compDef = def->clone();
+        data.pos = glm::vec3(pos.x, pos.y, 0.f);
+
+        ctx.withPayload(std::move(data));
+
+        const auto res = actionSubSystem->executeAction(
+            Bess::Core::ActionSystem::Actions::AddCompAction::Name,
+            std::move(ctx));
+
+        return res.valueOr(UUID::null);
     }
 
 } // namespace Bess::UI

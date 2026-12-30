@@ -25,6 +25,7 @@ namespace Bess::Wgpu {
         float zIndex = 0.f;
         uint64_t submitOrder = 0;
         Core::Renderer::RendererScissorState scissor{};
+        bool writePicking = true;
     };
 
     struct BESS_API BakedPath {
@@ -107,7 +108,9 @@ namespace Bess::Wgpu {
         uint32_t firstInstance = 0;
         float zIndex = 0.f;
         uint64_t submitOrder = 0;
+        uint64_t lastSubmitOrder = 0;
         Core::Renderer::RendererScissorState scissor{};
+        bool writePicking = true;
     };
 
     class BESS_API PathStrokeBatch {
@@ -117,11 +120,13 @@ namespace Bess::Wgpu {
         void push(const std::vector<Piplines::PathCoverVertex> &vertices,
                   const PathProps &props,
                   uint64_t submitOrder,
-                  Core::Renderer::RendererScissorState scissor = {});
+                  Core::Renderer::RendererScissorState scissor = {},
+                  bool allowCoalesce = true);
         void push(std::vector<Piplines::PathCoverVertex> &&vertices,
                   const PathProps &props,
                   uint64_t submitOrder,
-                  Core::Renderer::RendererScissorState scissor = {});
+                  Core::Renderer::RendererScissorState scissor = {},
+                  bool allowCoalesce = true);
 
         void prepareForRendering(bool sortBackToFront);
 

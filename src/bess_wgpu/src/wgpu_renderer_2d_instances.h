@@ -50,6 +50,7 @@ namespace Bess::Wgpu::Renderer2DDetail {
     constexpr uint32_t kShadowShapeLine = 2;
     constexpr uint32_t kShadowFlagApplyCameraTransform = 1u << 0u;
     constexpr uint32_t kPrimitiveFlagApplyCameraTransform = 1u << 0u;
+    constexpr uint32_t kPrimitiveFlagWritePicking = 1u << 1u;
     constexpr float kShadowZOffset = 0.0001f;
     constexpr float kShadowGeometryPadding = 2.f;
 
@@ -64,10 +65,15 @@ namespace Bess::Wgpu::Renderer2DDetail {
     }
 
     inline uint32_t
-    makePrimitiveFlags(Core::Renderer::RenderTransformMode transformMode) {
-        return appliesCameraTransform(transformMode)
-                   ? kPrimitiveFlagApplyCameraTransform
-                   : 0u;
+    makePrimitiveFlags(Core::Renderer::RenderTransformMode transformMode,
+                       bool writePicking = true) {
+        uint32_t flags = appliesCameraTransform(transformMode)
+                             ? kPrimitiveFlagApplyCameraTransform
+                             : 0u;
+        if (writePicking) {
+            flags |= kPrimitiveFlagWritePicking;
+        }
+        return flags;
     }
 
     inline bool hasDrawableShadow(const Core::Renderer::ShadowProps &shadow) {
@@ -199,7 +205,8 @@ namespace Bess::Wgpu::Renderer2DDetail {
         instance.position[0] = props.position.x;
         instance.position[1] = props.position.y;
         instance.position[2] = props.zIndex;
-        instance.flags = makePrimitiveFlags(props.transformMode);
+        instance.flags =
+            makePrimitiveFlags(props.transformMode, props.writePicking);
         instance.color[0] = props.color.r;
         instance.color[1] = props.color.g;
         instance.color[2] = props.color.b;
@@ -276,7 +283,8 @@ namespace Bess::Wgpu::Renderer2DDetail {
         instance.position[0] = props.position.x;
         instance.position[1] = props.position.y;
         instance.position[2] = props.zIndex;
-        instance.flags = makePrimitiveFlags(props.transformMode);
+        instance.flags =
+            makePrimitiveFlags(props.transformMode, props.writePicking);
         instance.color[0] = props.color.r;
         instance.color[1] = props.color.g;
         instance.color[2] = props.color.b;
@@ -326,7 +334,8 @@ namespace Bess::Wgpu::Renderer2DDetail {
         instance.position[0] = pos.x;
         instance.position[1] = pos.y;
         instance.position[2] = props.zIndex;
-        instance.flags = makePrimitiveFlags(props.transformMode);
+        instance.flags =
+            makePrimitiveFlags(props.transformMode, props.writePicking);
         instance.color[0] = props.color.r;
         instance.color[1] = props.color.g;
         instance.color[2] = props.color.b;

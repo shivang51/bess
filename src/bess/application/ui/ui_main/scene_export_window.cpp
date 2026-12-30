@@ -1,111 +1,37 @@
 #include "ui/ui_main/scene_export_window.h"
 #include "bess_core/g_app_context.h"
-#include "bess_core/scene/scene_draw_context.h"
-#include "bess_core/scene/scene_draw_helpers.h"
-#include "bess_core/scene_driver.h"
-#include "bess_core/settings/viewport_theme.h"
+#include "bess_core/project_session/project_session.h"
+#include "bess_core/scene/camera.h"
+#include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/scene_driver.h"
+#include "bess_core/scene/schematic_scene.h"
 #include "bess_wgpu/wgpu_texture.h"
 #include "common/logger.h"
-#include "gtc/type_ptr.hpp"
 #include "imgui.h"
-#include "project_session/project_session.h"
+#include "simulation_engine.h"
 #include "sub_systems/renderer_context.h"
 #include "ui/icons/FontAwesomeIcons_Remapped.h"
 #include "ui/ui_main/dialogs.h"
+#include "ui/ui_main/scene_viewport_panel.h"
+#include "ui/ui_main/ui_main.h"
 #include "ui/widgets/m_widgets.h"
 
 #include "png.h"
-#include "stb_image_write.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
+#include <limits>
 #include <memory>
 
 namespace Bess::UI {
     namespace {
-        void drawExportGrid(SceneDrawContext &context) {
-            if (!context.renderer || !context.camera) {
-                return;
-            }
-
-            const glm::vec2 span = context.camera->getSpan();
-            const glm::vec2 center = context.camera->getPos();
-            const glm::vec2 min = center - (span * 0.5f);
-            const glm::vec2 max = center + (span * 0.5f);
-            constexpr float gridZ = -10000.f;
-            const PickingId id = PickingId::invalid();
-
-            const auto drawGridLines =
-                [&](float spacing, const glm::vec4 &color, float thickness) {
-                    const float startX = std::floor(min.x / spacing) * spacing;
-                    const float startY = std::floor(min.y / spacing) * spacing;
-
-                    for (float x = startX; x <= max.x; x += spacing) {
-                        Canvas::SceneDraw::drawLine(context,
-                                                    {x, min.y, gridZ},
-                                                    {x, max.y, gridZ},
-                                                    thickness,
-                                                    color,
-                                                    id);
-                    }
-
-                    for (float y = startY; y <= max.y; y += spacing) {
-                        Canvas::SceneDraw::drawLine(context,
-                                                    {min.x, y, gridZ},
-                                                    {max.x, y, gridZ},
-                                                    thickness,
-                                                    color,
-                                                    id);
-                    }
-                };
-
-            drawGridLines(10.f, ViewportTheme::colors.gridMinorColor, 1.f);
-            drawGridLines(100.f, ViewportTheme::colors.gridMajorColor, 2.f);
-
-            Canvas::SceneDraw::drawLine(context,
-                                        {0.f, min.y, gridZ},
-                                        {0.f, max.y, gridZ},
-                                        2.f,
-                                        ViewportTheme::colors.gridAxisYColor,
-                                        id);
-            Canvas::SceneDraw::drawLine(context,
-                                        {min.x, 0.f, gridZ},
-                                        {max.x, 0.f, gridZ},
-                                        2.f,
-                                        ViewportTheme::colors.gridAxisXColor,
-                                        id);
-        }
-
-        void drawExportComponents(SceneDrawContext &context) {
-            auto &sceneState = *context.sceneState;
-            const auto &cam = context.camera;
-            const auto &span = (cam->getSpan() / 2.f) + 200.f;
-            const auto &camPos = cam->getPos();
-
-            for (const auto &compId : sceneState.getRootComponents()) {
-                const auto comp = sceneState.getComponentByUuid(compId);
-                if (!comp) {
-                    continue;
-                }
-
-                const auto &pos = comp->getAbsolutePosition(
-                    sceneState, context.isSchematicMode);
-                const auto x = pos.x - camPos.x;
-                const auto y = pos.y - camPos.y;
-
-                if (x < -span.x || x > span.x || y < -span.y || y > span.y) {
-                    continue;
-                }
-
-                if (context.isSchematicMode) {
-                    comp->drawSchematic(context);
-                } else {
-                    comp->draw(context);
-                }
-            }
-        }
+        namespace ECS = Core::Canvas::ECS;
 
         void
         convertReadbackToRgba(Core::Renderer::TextureReadbackResult &readback) {
@@ -120,11 +46,12 @@ namespace Bess::UI {
         }
 
         void renderSceneToTexture(
-            const std::shared_ptr<Canvas::Scene> &scene,
+            const std::shared_ptr<Core::Canvas::ISceneBase> &scene,
             const std::shared_ptr<Core::Renderer::IRenderer2D> &renderer,
             const std::shared_ptr<Core::Renderer::ITexture> &targetTexture,
             const std::shared_ptr<Core::Renderer::ITexture> &pickingTexture,
-            const std::shared_ptr<Camera> &camera) {
+            const std::shared_ptr<Camera> &camera,
+            const std::shared_ptr<SimEngine::SimulationEngine> &simEngine) {
             BESS_ASSERT(scene,
                         "[SceneExportWindow] Scene must be valid for export");
             BESS_ASSERT(
@@ -139,24 +66,26 @@ namespace Bess::UI {
             BESS_ASSERT(camera,
                         "[SceneExportWindow] Export camera must be valid");
 
-            SceneDrawContext context;
-            context.renderer = renderer;
-            context.camera = camera;
-            context.sceneState = &scene->getState();
+            Core::Canvas::View2D view{
+                .camera = camera,
+                .renderer = renderer,
+                .drawRenderTarget = targetTexture->getHandle(),
+                .pickingRenderTarget = pickingTexture->getHandle(),
+                .viewportCtx = nullptr,
+                .simEngine = simEngine,
+            };
+            scene->draw(view);
+        }
 
-            const auto textureSize = targetTexture->getSize();
-            renderer->beginFrame({
-                .extent = {static_cast<uint32_t>(textureSize.x),
-                           static_cast<uint32_t>(textureSize.y)},
-                .clearColor = ViewportTheme::colors.background,
-                .shouldClear = true,
-                .targetTexture = targetTexture->getHandle(),
-                .pickingTexture = pickingTexture->getHandle(),
-                .cameraTransform = glm::value_ptr(camera->getTransform()),
-            });
-            drawExportGrid(context);
-            drawExportComponents(context);
-            renderer->endFrame();
+        std::shared_ptr<Core::SceneDriver> getSceneDriver() {
+            auto &appCtx = GAppContext::getInstance();
+            if (!appCtx.hasSubSystem<ProjectSession>()) {
+                return nullptr;
+            }
+            auto session = appCtx.getSubSystem<ProjectSession>();
+            return session && session->hasSubSystem<Core::SceneDriver>()
+                       ? session->getSubSystem<Core::SceneDriver>()
+                       : nullptr;
         }
     } // namespace
 
@@ -164,10 +93,13 @@ namespace Bess::UI {
         : Panel("Scene Export Window"),
           defaultExportPath("Pictures") {
 #ifdef _WIN32
-        const std::filesystem::path homeDir = std::getenv("USERPROFILE");
+        const char *homeEnv = std::getenv("USERPROFILE");
 #else
-        const std::filesystem::path homeDir = std::getenv("HOME");
+        const char *homeEnv = std::getenv("HOME");
 #endif
+        const std::filesystem::path homeDir =
+            (homeEnv && homeEnv[0] != '\0') ? std::filesystem::path(homeEnv)
+                                            : std::filesystem::current_path();
 
         defaultExportPath /= "bess";
         exportPath = (homeDir / defaultExportPath).string();
@@ -186,27 +118,25 @@ namespace Bess::UI {
                               selectedScene
                                   ? getSceneLabel(selectedScene).c_str()
                                   : "No Scene")) {
-            auto sceneDriver = GAppContext::getInstance()
-                                   .getSubSystem<Bess::ProjectSession>()
-                                   ->getSubSystem<SceneDriver>();
-            for (size_t i = 0; i < sceneDriver->getSceneCount(); ++i) {
-                const auto scene = sceneDriver->getSceneAtIdx(i);
-                if (!scene) {
-                    continue;
-                }
+            if (const auto sceneDriver = getSceneDriver()) {
+                for (const auto &scene : sceneDriver->getScenes()) {
+                    if (!scene) {
+                        continue;
+                    }
 
-                const bool isSelected =
-                    scene->getSceneId() == m_selectedSceneId;
-                const auto label = getSceneLabel(scene);
-                if (ImGui::Selectable(label.c_str(), isSelected)) {
-                    m_selectedSceneId = scene->getSceneId();
-                    sceneBounds = computeSceneBounds(scene);
-                    imgSize = getSceneExportInfo(
-                                  scene, sceneBounds, static_cast<float>(zoom))
-                                  .imgSize;
-                }
-                if (isSelected) {
-                    ImGui::SetItemDefaultFocus();
+                    const bool isSelected =
+                        scene->getSceneId() == m_selectedSceneId;
+                    const auto label = getSceneLabel(scene);
+                    if (ImGui::Selectable(label.c_str(), isSelected)) {
+                        m_selectedSceneId = scene->getSceneId();
+                        sceneBounds = computeSceneBounds(scene);
+                        imgSize = getSceneExportInfo(
+                                      scene, sceneBounds, static_cast<float>(zoom))
+                                      .imgSize;
+                    }
+                    if (isSelected) {
+                        ImGui::SetItemDefaultFocus();
+                    }
                 }
             }
             ImGui::EndCombo();
@@ -227,7 +157,7 @@ namespace Bess::UI {
             if (ImGui::SmallButton(
                     UI::Icons::FontAwesomeIcons::FA_FOLDER_OPEN)) {
                 const auto sel = Dialogs::showSelectPathDialog("Path to save");
-                if (sel.size() > 0)
+                if (!sel.empty())
                     exportPath = sel;
             }
         }
@@ -246,6 +176,9 @@ namespace Bess::UI {
             "Image Size %lux%lu px.", (uint64_t)imgSize.x, (uint64_t)imgSize.y);
 
         ImGui::Spacing();
+        ImGui::Checkbox("Schematic View", &m_exportSchematic);
+
+        ImGui::Spacing();
         ImGui::Spacing();
 
         if (ImGui::Button("Start Export")) {
@@ -254,30 +187,43 @@ namespace Bess::UI {
                 return;
             }
 
+            sceneBounds = computeSceneBounds(selectedScene);
             auto info = getSceneExportInfo(
                 selectedScene, sceneBounds, static_cast<float>(zoom));
+            imgSize = info.imgSize;
             info.path = exportPath;
             info.path /= fileName + ".png";
+            info.schematicMode = m_exportSchematic;
             exportScene(selectedScene, info);
         }
     }
 
     void SceneExportWindow::onShow() {
-        const auto absPath = std::filesystem::absolute(exportPath);
-        if (!std::filesystem::exists(absPath))
-            std::filesystem::create_directories(absPath);
+        std::error_code ec;
+        const auto absPath = std::filesystem::absolute(exportPath, ec);
+        if (!ec) {
+            if (!std::filesystem::exists(absPath, ec)) {
+                std::filesystem::create_directories(absPath, ec);
+            }
+            exportPath = absPath.string();
+        }
 
-        exportPath = absPath.string();
-
-        const auto session =
-            GAppContext::getInstance().getSubSystem<ProjectSession>();
+        auto &appCtx = GAppContext::getInstance();
+        const auto session = appCtx.hasSubSystem<ProjectSession>()
+                                 ? appCtx.getSubSystem<ProjectSession>()
+                                 : nullptr;
+        const std::string docName = session ? session->doc().name() : "scene";
 
         const auto now = std::chrono::system_clock::now();
         const std::chrono::zoned_time localTime{std::chrono::current_zone(),
                                                 now};
 
-        fileName = std::format(
-            "{}_{:%Y-%m-%d_%H:%M:%S}", session->doc().name(), localTime);
+        fileName =
+            std::format("{}_{:%Y-%m-%d_%H:%M:%S}", docName, localTime);
+
+        if (const auto vp = UIMain::getTargetSceneViewportPanel()) {
+            m_exportSchematic = vp->isSchematicMode();
+        }
 
         refreshSelectedScene();
         if (const auto scene = getSelectedScene()) {
@@ -296,9 +242,11 @@ namespace Bess::UI {
     }
 
     void SceneExportWindow::refreshSelectedScene() {
-        auto sceneDriver = GAppContext::getInstance()
-                               .getSubSystem<Bess::ProjectSession>()
-                               ->getSubSystem<SceneDriver>();
+        const auto sceneDriver = getSceneDriver();
+        if (!sceneDriver) {
+            m_selectedSceneId = UUID::null;
+            return;
+        }
         if (m_selectedSceneId != UUID::null &&
             sceneDriver->getSceneWithId(m_selectedSceneId)) {
             return;
@@ -309,126 +257,157 @@ namespace Bess::UI {
             activeScene ? activeScene->getSceneId() : UUID::null;
     }
 
-    std::shared_ptr<Canvas::Scene> SceneExportWindow::getSelectedScene() const {
-        auto sceneDriver = GAppContext::getInstance()
-                               .getSubSystem<Bess::ProjectSession>()
-                               ->getSubSystem<SceneDriver>();
-        return m_selectedSceneId == UUID::null
-                   ? nullptr
-                   : sceneDriver->getSceneWithId(m_selectedSceneId);
+    std::shared_ptr<Core::Canvas::ISceneBase>
+    SceneExportWindow::getSelectedScene() const {
+        const auto sceneDriver = getSceneDriver();
+        if (!sceneDriver || m_selectedSceneId == UUID::null) {
+            return nullptr;
+        }
+        return sceneDriver->getSceneWithId(m_selectedSceneId);
     }
 
     std::string SceneExportWindow::getSceneLabel(
-        const std::shared_ptr<Canvas::Scene> &scene) const {
+        const std::shared_ptr<Core::Canvas::ISceneBase> &scene) const {
         if (!scene) {
             return "No Scene";
         }
 
-        if (scene->getState().getIsRootScene()) {
+        if (scene->isRootScene()) {
             return "Root";
         }
 
-        auto sceneDriver = GAppContext::getInstance()
-                               .getSubSystem<Bess::ProjectSession>()
-                               ->getSubSystem<SceneDriver>();
-        const auto parentScene =
-            sceneDriver->getSceneWithId(scene->getState().getParentSceneId());
-        if (!parentScene) {
+        const auto sceneDriver = getSceneDriver();
+        if (!sceneDriver) {
             return std::format("Scene {}",
                                static_cast<uint64_t>(scene->getSceneId()));
         }
 
-        const auto module = parentScene->getState().getComponentByUuid(
-            scene->getState().getModuleId());
-        if (!module) {
-            return std::format("Scene {}",
-                               static_cast<uint64_t>(scene->getSceneId()));
+        const auto pathIds = sceneDriver->getScenePathToRoot(scene->getSceneId());
+        std::string breadcrumb;
+        for (const UUID &id : pathIds) {
+            const auto nodeScene = sceneDriver->getSceneWithId(id);
+            if (!nodeScene || nodeScene->isRootScene()) {
+                continue;
+            }
+            std::string part;
+            if (const auto parentScene =
+                    sceneDriver->getSceneWithId(nodeScene->getParentSceneId());
+                parentScene && parentScene->getSceneState()) {
+                const auto &pState = *parentScene->getSceneState();
+                const entt::entity modEnt =
+                    pState.findEntity(nodeScene->getModuleEntityId());
+                if (modEnt != entt::null &&
+                    pState.getRegistry().valid(modEnt)) {
+                    if (const auto *lbl =
+                            pState.getRegistry().try_get<ECS::Comps::Label>(
+                                modEnt);
+                        lbl && !lbl->text.empty()) {
+                        part = lbl->text;
+                    }
+                }
+            }
+            if (part.empty()) {
+                part = std::format("Scene {}", static_cast<uint64_t>(id));
+            }
+            if (!breadcrumb.empty()) {
+                breadcrumb += " / ";
+            }
+            breadcrumb += part;
         }
 
-        return module->getName();
+        return breadcrumb.empty()
+                   ? std::format("Scene {}",
+                                 static_cast<uint64_t>(scene->getSceneId()))
+                   : breadcrumb;
     }
 
     SceneBounds SceneExportWindow::computeSceneBounds(
-        const std::shared_ptr<Canvas::Scene> &scene) {
+        const std::shared_ptr<Core::Canvas::ISceneBase> &scene) {
         BESS_ASSERT(
             scene,
             "[SceneExportWindow] Scene must be valid while computing bounds");
 
-        glm::vec2 min, max;
-        bool first = true;
-        const auto &state = scene->getState();
-        for (const auto &compId : state.getRootComponents()) {
-            const auto component =
-                state.getComponentByUuid<Canvas::SceneComponent>(compId);
-            if (!component) {
-                continue;
+        glm::vec2 min{std::numeric_limits<float>::max()};
+        glm::vec2 max{std::numeric_limits<float>::lowest()};
+        bool hasContent = false;
+
+        auto expandPoint = [&](const glm::vec2 &pt) {
+            min = glm::min(min, pt);
+            max = glm::max(max, pt);
+            hasContent = true;
+        };
+
+        if (const auto state = scene->getSceneState()) {
+            const auto &reg = state->getRegistry();
+
+            auto rootView = reg.view<ECS::Comps::Transform>(
+                entt::exclude<ECS::Comps::Parent, ECS::Comps::ConnectionJoint>);
+            for (const auto ent : rootView) {
+                const auto &tf = rootView.get<ECS::Comps::Transform>(ent);
+                const glm::vec2 center{tf.position.x, tf.position.y};
+                const glm::vec2 half =
+                    glm::abs(glm::vec2(tf.scale.x, tf.scale.y)) * 0.5f;
+                expandPoint(center - half);
+                expandPoint(center + half);
             }
 
-            const auto comp = component->getTransform();
-            if (first) {
-                min = glm::vec2(comp.position) - glm::vec2(comp.scale);
-                max = glm::vec2(comp.position) + glm::vec2(comp.scale);
-                first = false;
-                continue;
+            auto routeView = reg.view<ECS::Comps::ConnectionRouteCache>();
+            for (const auto ent : routeView) {
+                const auto &cache =
+                    routeView.get<ECS::Comps::ConnectionRouteCache>(ent);
+                for (const auto &pt : cache.points) {
+                    expandPoint(pt);
+                }
             }
-            min.x = std::min(comp.position.x - comp.scale.x, min.x);
-            max.x = std::max(comp.position.x + comp.scale.x, max.x);
-            max.y = std::max(comp.position.y + comp.scale.y, max.y);
-            min.y = std::min(comp.position.y - comp.scale.y, min.y);
         }
 
-        if (first) {
-            min = {-400.f, -300.f};
-            max = {400.f, 300.f};
+        if (!hasContent) {
+            return {{-400.f, -300.f}, {400.f, 300.f}};
         }
 
-        return {min, max};
+        constexpr float exportMargin = 64.f;
+        return {min - glm::vec2(exportMargin), max + glm::vec2(exportMargin)};
     }
 
     SceneExportInfo SceneExportWindow::getSceneExportInfo(
-        const std::shared_ptr<Canvas::Scene> &scene,
+        const std::shared_ptr<Core::Canvas::ISceneBase> &scene,
         const SceneBounds &bounds,
         float zoom) {
         BESS_ASSERT(scene,
                     "[SceneExportWindow] Scene must be valid while "
                     "preparing export info");
 
-        auto size = scene->getSize();
-        std::shared_ptr<Camera> camera =
-            std::make_shared<Camera>(size.x, size.y);
+        constexpr glm::vec2 tileSize{1024.f, 1024.f};
+        auto camera = std::make_shared<Camera>(tileSize.x, tileSize.y);
         camera->setPos(bounds.min);
-        camera->setZoom(zoom);
-        auto snapSize = camera->getSpan();
+        camera->setZoom(std::max(0.25f, zoom));
+        const glm::vec2 snapSize = glm::max(camera->getSpan(), glm::vec2(1.f));
 
-        auto min = bounds.min;
-        auto max = bounds.max;
-
-        glm::vec2 dist = max - min;
-
-        glm::vec2 rem = {(int)dist.x % (int)snapSize.x,
-                         (int)dist.y % (int)snapSize.y};
-        rem = snapSize - rem;
-        rem /= 2;
-        min -= rem;
-        max += rem;
-
-        dist = max - min;
-
-        glm::ivec2 snaps = glm::round(dist / snapSize);
+        const glm::vec2 dist =
+            glm::max(bounds.max - bounds.min, glm::vec2(1.f));
+        const glm::ivec2 snaps{
+            std::max(1, static_cast<int>(std::ceil(dist.x / snapSize.x))),
+            std::max(1, static_cast<int>(std::ceil(dist.y / snapSize.y))),
+        };
+        const glm::vec2 totalSpan = glm::vec2(snaps) * snapSize;
+        const glm::vec2 center = (bounds.min + bounds.max) * 0.5f;
+        const glm::vec2 min = center - (totalSpan * 0.5f);
+        const glm::vec2 max = center + (totalSpan * 0.5f);
 
         SceneExportInfo info;
         info.sceneBounds = {min, max};
-        info.snapsInfo = {.count = snaps, .span = snapSize, .size = size};
-        info.imgSize = {snaps.x * size.x, snaps.y * size.y};
-        info.scale = zoom;
+        info.snapsInfo = {.count = snaps, .span = snapSize, .size = tileSize};
+        info.imgSize = {snaps.x * static_cast<int>(tileSize.x),
+                        snaps.y * static_cast<int>(tileSize.y)};
+        info.scale = std::max(0.25f, zoom);
         info.sceneId = scene->getSceneId();
 
         return info;
     }
 
-    void
-    SceneExportWindow::exportScene(const std::shared_ptr<Canvas::Scene> &scene,
-                                   const SceneExportInfo &info) {
+    void SceneExportWindow::exportScene(
+        const std::shared_ptr<Core::Canvas::ISceneBase> &scene,
+        const SceneExportInfo &info) {
         BESS_ASSERT(scene,
                     "[SceneExportWindow] Scene must be valid while exporting");
 
@@ -451,6 +430,20 @@ namespace Bess::UI {
                   finalHeight);
 
         const auto &path = info.path;
+        if (!path.parent_path().empty()) {
+            std::error_code ec;
+            if (!std::filesystem::exists(path.parent_path(), ec)) {
+                std::filesystem::create_directories(path.parent_path(), ec);
+                if (ec) {
+                    BESS_ERROR("[ExportSceneView] Failed to create directory "
+                               "{}: {}",
+                               path.parent_path().string(),
+                               ec.message());
+                    return;
+                }
+            }
+        }
+
         std::ofstream imgFile = std::ofstream(path, std::ios::binary);
         if (!imgFile.is_open()) {
             BESS_ERROR("[ExportSceneView] Failed to open file for writing: {}",
@@ -507,7 +500,7 @@ namespace Bess::UI {
         png_write_info(pngPtr, pngInfoPtr);
 
         std::vector<unsigned char> imgRowBuffer(finalWidth * 4);
-        const size_t snapRowSize = size.x * 4;
+        const size_t snapRowSize = static_cast<size_t>(size.x) * 4u;
         auto &appCtx = Bess::GAppContext::getInstance();
         const auto renderer =
             appCtx.getSubSystem<RendererContext>()->getRenderer();
@@ -515,6 +508,13 @@ namespace Bess::UI {
             BESS_ERROR("[ExportSceneView] Renderer is not initialized");
             png_destroy_write_struct(&pngPtr, &pngInfoPtr);
             return;
+        }
+
+        std::shared_ptr<SimEngine::SimulationEngine> simEngine;
+        if (appCtx.hasSubSystem<ProjectSession>()) {
+            if (auto session = appCtx.getSubSystem<ProjectSession>()) {
+                simEngine = session->getSubSystem<SimEngine::SimulationEngine>();
+            }
         }
 
         auto renderTarget = std::make_shared<Wgpu::WgpuTexture>(
@@ -533,14 +533,28 @@ namespace Bess::UI {
         camera->setPos(pos);
         camera->setZoom(info.scale);
 
+        std::shared_ptr<Core::Canvas::ISceneBase> renderScene = scene;
+        std::shared_ptr<Core::Canvas::SchematicScene> tempSchematic;
+        if (info.schematicMode) {
+            tempSchematic = std::make_shared<Core::Canvas::SchematicScene>();
+            tempSchematic->setSceneState(scene->getSceneState());
+            tempSchematic->setSceneId(scene->getSceneId());
+            tempSchematic->init();
+            renderScene = tempSchematic;
+        }
+
         for (int i = 0; i < snaps.y; i++) {
             pos.x = min.x + (snapSpan.x / 2.f);
             std::vector<std::vector<unsigned char>> snapsData;
             snapsData.reserve(snaps.x);
             for (int j = 0; j < snaps.x; j++) {
                 camera->setPos(pos);
-                renderSceneToTexture(
-                    scene, renderer, renderTarget, pickingTarget, camera);
+                renderSceneToTexture(renderScene,
+                                     renderer,
+                                     renderTarget,
+                                     pickingTarget,
+                                     camera,
+                                     simEngine);
 
                 auto snapPixels =
                     renderer->readTexture(renderTarget->getHandle(),
@@ -551,6 +565,9 @@ namespace Bess::UI {
                 convertReadbackToRgba(snapPixels);
                 if (snapPixels.empty()) {
                     BESS_ERROR("[ExportSceneView] Failed to read export snap");
+                    if (tempSchematic) {
+                        tempSchematic->destroy();
+                    }
                     renderTarget->destroy();
                     pickingTarget->destroy();
                     png_destroy_write_struct(&pngPtr, &pngInfoPtr);
@@ -561,7 +578,7 @@ namespace Bess::UI {
                 pos.x += snapSpan.x;
             }
 
-            for (int imgRow = 0; imgRow < size.y; imgRow++) {
+            for (int imgRow = 0; imgRow < static_cast<int>(size.y); imgRow++) {
                 for (int j = 0; j < snaps.x; j++) {
                     const auto &snapData = snapsData[j];
                     const unsigned char *srcPtr =
@@ -575,6 +592,9 @@ namespace Bess::UI {
             pos.y += snapSpan.y;
         }
 
+        if (tempSchematic) {
+            tempSchematic->destroy();
+        }
         renderTarget->destroy();
         pickingTarget->destroy();
 

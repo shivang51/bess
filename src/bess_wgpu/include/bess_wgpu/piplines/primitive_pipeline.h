@@ -53,9 +53,10 @@ namespace Bess::Wgpu::Piplines {
         createTextureBindGroup(const wgpu::TextureView &textureView,
                                const std::string &label = "") const;
 
-        [[nodiscard]] const wgpu::RenderPipeline &getOpaquePipeline() const;
         [[nodiscard]] const wgpu::RenderPipeline &
-        getTransparentPipeline() const;
+        getOpaquePipeline(bool writePicking = true) const;
+        [[nodiscard]] const wgpu::RenderPipeline &
+        getTransparentPipeline(bool writePicking = true) const;
 
       private:
         void createShader();
@@ -69,6 +70,8 @@ namespace Bess::Wgpu::Piplines {
         std::unique_ptr<Bess::Wgpu::WgpuShader> m_shader;
         wgpu::RenderPipeline m_opaquePipeline;
         wgpu::RenderPipeline m_transparentPipeline;
+        wgpu::RenderPipeline m_opaqueNoPickingPipeline;
+        wgpu::RenderPipeline m_transparentNoPickingPipeline;
         wgpu::BindGroupLayout m_bindGroupLayout;
         wgpu::Sampler m_textureSampler;
         wgpu::Buffer m_instanceBuffer;

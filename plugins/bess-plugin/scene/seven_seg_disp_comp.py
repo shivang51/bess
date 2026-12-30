@@ -1,123 +1,97 @@
-from typing import override
+from bessplug.api import scene
 from bessplug.api.asset_manager import AssetManager, TextureAssetID
 from bessplug.api.common import vec2, vec3, vec4
-from bessplug.api.scene import PickingId, SimulationSceneComponent
 from bessplug.api.scene.renderer import SubTexture
 from bessplug.api.sim_engine import LogicState
-import copy
 
 
-class SevenSegDispComp(SimulationSceneComponent):
-    def __init__(self):
-        super().__init__()
-        self.label_size = 8
-        SevenSegDispComp._on_create()
+_tex_id: TextureAssetID | None = None
+_sub_textures: list[SubTexture] = []
+_tex_draw_size = vec2(64, 117)
+_load_failed = False
 
-    def __del__(self):
-        SevenSegDispComp._on_destroy()
 
-    @override
-    def copy(self):
-        cloned = copy.deepcopy(self)
-        cloned.label_size = self.label_size
-        return cloned
+def _ensure_subtextures() -> bool:
+    global _tex_id, _tex_draw_size, _load_failed
+    if _sub_textures:
+        return True
+    if _load_failed:
+        return False
 
-    @override
-    def get_type_name(self):
-        return "SevenSegDispComp"
-
-    @staticmethod
-    @SimulationSceneComponent.deser
-    def from_json(_):
-        comp = SevenSegDispComp()
-        return comp
-
-    @override
-    def draw(self, context):
-        self.draw_background(context)
-        self.draw_slots(context)
-
-        transform = self.transform
-        pos = transform.position + vec3(20, 0, 0.0001)
-
-        pickingId = PickingId()
-        pickingId.runtime_id = self.runtime_id
-        pickingId.info = 0
-
-        context.renderer.draw_quad(
-            pos,
-            SevenSegDispComp._tex_draw_size,
-            vec4(1, 1, 1, 1),
-            pickingId.asUint64(),
-            SevenSegDispComp._sub_textures[0],
-            0,
+    if _tex_id is None:
+        _tex_id = AssetManager.register_texture_asset(
+            "assets/images/7-seg-display-tilemap.png"
         )
 
-        pos.z += 0.0001
+    tex = AssetManager.get_texture_asset(_tex_id)
+    if tex is None:
+        _load_failed = True
+        return False
 
-        for idx, inp in enumerate(self.get_input_states(context.scene_state)):
-            if inp == LogicState.HIGH:
-                seg_index = idx + 1
-                context.renderer.draw_sub_textured_quad(
-                    pos,
-                    SevenSegDispComp._tex_draw_size,
-                    vec4(1, 1, 1, 1),
-                    pickingId.asUint64(),
-                    SevenSegDispComp._sub_textures[seg_index],
-                    0,
-                )
+    margin = 4
+    size = vec2(128, 234)
+    coords = [
+        vec2(0, 0),
+        vec2(1, 0),
+        vec2(2, 0),
+        vec2(3, 0),
+        vec2(4, 0),
+        vec2(0, 1),
+        vec2(1, 1),
+        vec2(2, 1),
+    ]
+    for coord in coords:
+        _sub_textures.append(SubTexture.create(tex, coord, size, margin, vec2(1, 1)))
 
-    # static members for managin shared texture and subtextures
-    _instance_count = 0
-    _tex_id = TextureAssetID("")
-    _sub_textures = []
-    _tex_draw_size = vec2(64, -1)
+    tex_size = _sub_textures[0].size
+    if tex_size.x > 0:
+        _tex_draw_size = vec2(64, 64 * (tex_size.y / tex_size.x))
+    return True
 
-    @staticmethod
-    def _on_create():
-        if SevenSegDispComp._instance_count == 0:
-            SevenSegDispComp._tex_id = AssetManager.register_texture_asset(
-                "assets/images/7-seg-display-tilemap.png"
+
+def _cleanup_subtextures() -> None:
+    global _tex_id, _load_failed
+    _sub_textures.clear()
+    _tex_id = None
+    _load_failed = False
+
+
+def _draw_seven_seg(ctx: scene.NodeDrawCtx) -> None:
+    renderer = ctx.renderer
+    if renderer is None or not _ensure_subtextures():
+        return
+
+    pick_id = ctx.picking_id.asUint64()
+    pos = vec3(ctx.body_center.x, ctx.body_center.y, ctx.content_z)
+
+    renderer.draw_sub_textured_quad(
+        pos,
+        _tex_draw_size,
+        vec4(1, 1, 1, 1),
+        pick_id,
+        _sub_textures[0],
+        0,
+    )
+
+    lit_pos = vec3(ctx.body_center.x, ctx.body_center.y, ctx.content_z + 0.0005)
+    for idx, port_state in enumerate(ctx.input_states):
+        seg_index = idx + 1
+        if port_state.state == LogicState.HIGH and seg_index < len(_sub_textures):
+            renderer.draw_sub_textured_quad(
+                lit_pos,
+                _tex_draw_size,
+                vec4(1, 1, 1, 1),
+                pick_id,
+                _sub_textures[seg_index],
+                0,
             )
-            SevenSegDispComp._create_subtextures()
-        SevenSegDispComp._instance_count += 1
 
-    @staticmethod
-    def _on_destroy():
-        SevenSegDispComp._instance_count -= 1
-        if SevenSegDispComp._instance_count == 0:
-            SevenSegDispComp._cleanup_subtextures()
 
-    @staticmethod
-    def _create_subtextures():
-        tex = AssetManager.get_texture_asset(SevenSegDispComp._tex_id)
-        margin = 4
-        size = vec2(128, 234)
-        sub = SubTexture.create(tex, vec2(0, 0), size, margin, vec2(1, 1))
-        SevenSegDispComp._sub_textures.append(sub)
-        sub = SubTexture.create(tex, vec2(1, 0), size, margin, vec2(1, 1))
-        SevenSegDispComp._sub_textures.append(sub)
-        sub = SubTexture.create(tex, vec2(2, 0), size, margin, vec2(1, 1))
-        SevenSegDispComp._sub_textures.append(sub)
-        sub = SubTexture.create(tex, vec2(3, 0), size, margin, vec2(1, 1))
-        SevenSegDispComp._sub_textures.append(sub)
-        sub = SubTexture.create(tex, vec2(4, 0), size, margin, vec2(1, 1))
-        SevenSegDispComp._sub_textures.append(sub)
-        sub = SubTexture.create(tex, vec2(0, 1), size, margin, vec2(1, 1))
-        SevenSegDispComp._sub_textures.append(sub)
-        sub = SubTexture.create(tex, vec2(1, 1), size, margin, vec2(1, 1))
-        SevenSegDispComp._sub_textures.append(sub)
-        sub = SubTexture.create(tex, vec2(2, 1), size, margin, vec2(1, 1))
-        SevenSegDispComp._sub_textures.append(sub)
-        tex_size = SevenSegDispComp._sub_textures[0].size
-        SevenSegDispComp._tex_draw_size.y = SevenSegDispComp._tex_draw_size.x * (
-            tex_size.y / tex_size.x
-        )
-        print(
-            f"Created {len(SevenSegDispComp._sub_textures)} subtextures for 7-seg display, draw size: {SevenSegDispComp._tex_draw_size}"
-        )
-
-    @staticmethod
-    def _cleanup_subtextures():
-        SevenSegDispComp._sub_textures.clear()
-        print("Cleaned up subtextures for 7-seg display")
+def register_seven_seg_display(owner_plugin: str) -> None:
+    scene.register_component_extension(
+        "Seven Segment Display",
+        min_body_size=vec2(72, 124),
+        draw_body=_draw_seven_seg,
+        on_cleanup=_cleanup_subtextures,
+        owner_plugin=owner_plugin,
+    )

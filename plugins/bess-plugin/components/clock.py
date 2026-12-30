@@ -1,3 +1,4 @@
+import math
 from typing import override
 from enum import Enum
 from bessplug.api.common.time import TimeNS
@@ -49,6 +50,52 @@ class ClockDefinition(DigCompDef):
         return data
 
     @override
+    def load_json(self, data):
+        super().load_json(data)
+
+        is_jval = hasattr(data, "is_object") and data.is_object()
+        is_dict = isinstance(data, dict)
+        if not is_jval and not is_dict:
+            return
+
+        def _has(key: str) -> bool:
+            return bool(data.has_key(key)) if is_jval else (key in data)
+
+        if _has("unit"):
+            try:
+                raw_unit = data["unit"].as_str() if is_jval else str(data["unit"])
+                for candidate in FrequencyUnit:
+                    if raw_unit == candidate.value or raw_unit == candidate.name:
+                        self.unit = candidate
+                        break
+            except (TypeError, ValueError, RuntimeError):
+                pass
+
+        if _has("frequency"):
+            try:
+                parsed_freq = (
+                    float(data["frequency"].as_float())
+                    if is_jval
+                    else float(data["frequency"])
+                )
+                if math.isfinite(parsed_freq) and parsed_freq > 0.0:
+                    self.frequency = parsed_freq
+            except (TypeError, ValueError, RuntimeError):
+                pass
+
+        if _has("duty_cycle"):
+            try:
+                parsed_duty = (
+                    float(data["duty_cycle"].as_float())
+                    if is_jval
+                    else float(data["duty_cycle"])
+                )
+                if math.isfinite(parsed_duty):
+                    self.duty_cycle = min(0.99, max(0.01, parsed_duty))
+            except (TypeError, ValueError, RuntimeError):
+                pass
+
+    @override
     def clone(self) -> CompDef:
         cloned = ClockDefinition()
         cloned.name = self.name
@@ -65,8 +112,9 @@ class ClockDefinition(DigCompDef):
         return cloned
 
     def _period_seconds(self) -> float:
-        if self.frequency <= 0:
-            raise ValueError("Frequency must be greater than zero.")
+        freq = float(self.frequency)
+        if not math.isfinite(freq) or freq <= 0.0:
+            raise ValueError("Frequency must be finite and greater than zero.")
 
         frequency_multiplier = {
             FrequencyUnit.mHz: 1e-3,
@@ -74,16 +122,17 @@ class ClockDefinition(DigCompDef):
             FrequencyUnit.KHZ: 1e3,
         }[self.unit]
 
-        return 1.0 / (self.frequency * frequency_multiplier)
+        return 1.0 / (freq * frequency_multiplier)
 
     def _state_duration(self, state: LogicState) -> TimeNS:
         period = self._period_seconds()
-        phase_fraction = (
-            self.duty_cycle
-            if state == LogicState.HIGH
-            else 1.0 - self.duty_cycle
-        )
-        return TimeNS(int(period * phase_fraction * 1e9))
+        duty = float(self.duty_cycle)
+        if not math.isfinite(duty):
+            duty = 0.5
+        duty = min(0.99, max(0.01, duty))
+        phase_fraction = duty if state == LogicState.HIGH else 1.0 - duty
+        duration_ns = max(1, int(period * phase_fraction * 1e9))
+        return TimeNS(duration_ns)
 
     @override
     def get_initial_sim_delay(self) -> TimeNS:

@@ -22,6 +22,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <unordered_set>
 
 namespace Bess::SimEngine {
     namespace {
@@ -47,13 +48,44 @@ namespace Bess::SimEngine {
         loadDrivers();
         initDrivers();
 
-        const auto &pluginMangaer = Plugins::PluginManager::getInstance();
+        if (!Plugins::PluginManager::isInitialized) {
+            return;
+        }
+
+        auto &pluginManager = Plugins::PluginManager::getInstance();
+        pluginManager.addUnloadHook(
+            "component_catalog", [](const std::string &pluginName) {
+                if (!ComponentCatalog::isAlive()) {
+                    return;
+                }
+                if (pluginName.empty()) {
+                    ComponentCatalog::instance().destroy();
+                } else {
+                    ComponentCatalog::instance().unregisterByOwner(pluginName);
+                }
+            });
+        pluginManager.addReloadHook(
+            "component_catalog",
+            [](const std::string &pluginName,
+               const std::shared_ptr<Plugins::PluginHandle> &plugin) {
+                if (!plugin || !ComponentCatalog::isAlive()) {
+                    return;
+                }
+                auto &catalog = ComponentCatalog::instance();
+                const auto comps = plugin->onCompCatalogLoad();
+                for (const auto &comp : comps) {
+                    catalog.registerComponent(comp, pluginName);
+                }
+                BESS_INFO("Reloaded {} components from plugin {}",
+                          comps.size(),
+                          pluginName);
+            });
 
         auto &catalog = ComponentCatalog::instance();
-        for (const auto &plugin : pluginMangaer.getLoadedPlugins()) {
+        for (const auto &plugin : pluginManager.getLoadedPlugins()) {
             const auto comps = plugin.second->onCompCatalogLoad();
             for (const auto &comp : comps) {
-                catalog.registerComponent(comp);
+                catalog.registerComponent(comp, plugin.first);
             }
             BESS_INFO("Registered {} components from plugin {}",
                       comps.size(),
@@ -81,6 +113,52 @@ namespace Bess::SimEngine {
 
     TimeNs SimulationEngine::getCurrentSimTime() const {
         return m_simulationClock ? m_simulationClock->now() : TimeNs(0);
+    }
+
+    uint64_t SimulationEngine::getLiveRevision() const noexcept {
+        return m_liveRevision.load(std::memory_order_acquire);
+    }
+
+    void SimulationEngine::bumpLiveRevision() noexcept {
+        m_liveRevision.fetch_add(1, std::memory_order_release);
+    }
+
+    void SimulationEngine::copyComponentPortSnapshots(
+        std::span<const UUID> componentIds,
+        std::unordered_map<UUID, ComponentPortSnapshot> &out,
+        uint64_t &outRevision) const {
+        std::lock_guard executionLock(m_schedulerExecutionMutex);
+        outRevision = m_liveRevision.load(std::memory_order_acquire);
+
+        // Remove stale entries no longer requested while retaining vector
+        // capacity for active components.
+        m_snapshotActiveIdsScratch.clear();
+        m_snapshotActiveIdsScratch.reserve(componentIds.size());
+        for (const auto &id : componentIds) {
+            if (id != UUID::null) {
+                m_snapshotActiveIdsScratch.insert(id);
+            }
+        }
+        std::erase_if(out, [this](const auto &entry) {
+            return !m_snapshotActiveIdsScratch.contains(entry.first);
+        });
+
+        for (const auto &id : m_snapshotActiveIdsScratch) {
+            bool found = false;
+            for (const auto &driver : m_simDrivers) {
+                if (driver->hasComponent(id)) {
+                    const ComponentState state = driver->getComponentState(id);
+                    auto &snap = out[id];
+                    snap.inputs = state.inputStates;
+                    snap.outputs = state.outputStates;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                out.erase(id);
+            }
+        }
     }
 
     SimulationEngine::StampDataView::StampDataView(
@@ -128,6 +206,8 @@ namespace Bess::SimEngine {
             m_pendingSignalSources.clear();
         }
 
+        bumpLiveRevision();
+
         if (restoreState && previousState == SimulationState::running) {
             setSimulationState(SimulationState::running);
         }
@@ -159,6 +239,11 @@ namespace Bess::SimEngine {
 
     const UUID &SimulationEngine::addComponent(
         const std::shared_ptr<Drivers::CompDef> &definition, bool cloneDef) {
+        if (!definition) {
+            BESS_WARN("Cannot add component with null definition.");
+            return UUID::null;
+        }
+
         std::lock_guard executionLock(m_schedulerExecutionMutex);
         for (const auto &driver : m_simDrivers) {
             if (driver->supportsDef(definition)) {
@@ -168,6 +253,7 @@ namespace Bess::SimEngine {
                 }
 
                 driver->addComponent(comp, true);
+                bumpLiveRevision();
 
                 return comp->getUuid();
             }
@@ -175,6 +261,44 @@ namespace Bess::SimEngine {
 
         BESS_WARN("No compatible driver found for {}.", definition->getName());
         return UUID::null;
+    }
+
+    bool SimulationEngine::addComponentWithId(
+        const UUID &uuid,
+        const std::shared_ptr<Drivers::CompDef> &definition,
+        bool cloneDef) {
+        if (uuid == UUID::null || !definition) {
+            BESS_WARN(
+                "Cannot add component with null UUID or null definition.");
+            return false;
+        }
+
+        std::lock_guard executionLock(m_schedulerExecutionMutex);
+        for (const auto &driver : m_simDrivers) {
+            if (driver->hasComponent(uuid)) {
+                BESS_WARN("Component with UUID {} already exists in driver {}.",
+                          static_cast<uint64_t>(uuid),
+                          driver->getName());
+                return false;
+            }
+        }
+
+        for (const auto &driver : m_simDrivers) {
+            if (driver->supportsDef(definition)) {
+                auto comp = driver->createComp(definition, cloneDef);
+                if (!comp) {
+                    return false;
+                }
+
+                comp->setUuid(uuid);
+                driver->addComponent(comp, true);
+                bumpLiveRevision();
+                return true;
+            }
+        }
+
+        BESS_WARN("No compatible driver found for {}.", definition->getName());
+        return false;
     }
 
     std::pair<bool, std::string>
@@ -225,7 +349,11 @@ namespace Bess::SimEngine {
         }
 
         std::lock_guard lk(m_driversMutex);
-        return srcDriver->connectPorts(src, dst, overrideConn);
+        const bool connected = srcDriver->connectPorts(src, dst, overrideConn);
+        if (connected) {
+            bumpLiveRevision();
+        }
+        return connected;
     }
 
     void SimulationEngine::deleteComponent(const UUID &uuid) {
@@ -236,9 +364,11 @@ namespace Bess::SimEngine {
 
         std::lock_guard lk(m_driversMutex);
 
+        bool deleted = false;
         for (const auto &driver : m_simDrivers) {
             if (driver->hasComponent(uuid)) {
                 driver->deleteComponent(uuid);
+                deleted = true;
                 break;
             }
         }
@@ -246,6 +376,10 @@ namespace Bess::SimEngine {
         {
             std::lock_guard pendingLock(m_pendingSignalSourcesMutex);
             m_pendingSignalSources.erase(uuid);
+        }
+
+        if (deleted) {
+            bumpLiveRevision();
         }
 
         BESS_INFO("Deleted component {}", (uint64_t)uuid);
@@ -294,6 +428,7 @@ namespace Bess::SimEngine {
         for (const auto &driver : m_simDrivers) {
             if (driver->hasComponent(uuid)) {
                 driver->setInputPortState(uuid, pinIdx, state);
+                bumpLiveRevision();
                 return;
             }
         }
@@ -309,6 +444,7 @@ namespace Bess::SimEngine {
         for (const auto &driver : m_simDrivers) {
             if (driver->hasComponent(uuid)) {
                 driver->setOutputPortState(uuid, pinIdx, state);
+                bumpLiveRevision();
                 return;
             }
         }
@@ -366,6 +502,7 @@ namespace Bess::SimEngine {
 
         std::lock_guard lk(m_driversMutex);
         aDriver->deleteConnection(portA, portB);
+        bumpLiveRevision();
     }
 
     std::vector<PortState>
@@ -878,6 +1015,7 @@ namespace Bess::SimEngine {
 
     bool SimulationEngine::settleDriversAt(TimeNs simTime) {
         constexpr size_t maxDeltaCycles = 100000;
+        bool anySettled = false;
 
         for (size_t deltaCycle = 0; deltaCycle < maxDeltaCycles; ++deltaCycle) {
             bool processedAny = false;
@@ -895,9 +1033,13 @@ namespace Bess::SimEngine {
                                        "{}ns but made no progress",
                                        driver->getName(),
                                        next->count());
+                            if (anySettled) {
+                                bumpLiveRevision();
+                            }
                             return false;
                         }
                         processedAny = true;
+                        anySettled = true;
                     }
                 } catch (const std::exception &error) {
                     BESS_ERROR("Driver {} failed while processing events at "
@@ -905,19 +1047,32 @@ namespace Bess::SimEngine {
                                driver->getName(),
                                simTime.count(),
                                error.what());
+                    if (anySettled) {
+                        bumpLiveRevision();
+                    }
                     return false;
                 } catch (...) {
                     BESS_ERROR("Driver {} failed while processing events at "
                                "{}ns",
                                driver->getName(),
                                simTime.count());
+                    if (anySettled) {
+                        bumpLiveRevision();
+                    }
                     return false;
                 }
             }
 
             if (!processedAny) {
+                if (anySettled) {
+                    bumpLiveRevision();
+                }
                 return true;
             }
+        }
+
+        if (anySettled) {
+            bumpLiveRevision();
         }
 
         const auto remainingEvent = getNextGlobalEventTime();
@@ -1052,6 +1207,7 @@ namespace Bess::SimEngine {
                     eventDispatcher->queue(event);
                 }
 
+                bumpLiveRevision();
                 return true;
             }
         }
@@ -1085,6 +1241,7 @@ namespace Bess::SimEngine {
                     eventDispatcher->queue(event);
                 }
 
+                bumpLiveRevision();
                 return true;
             }
         }

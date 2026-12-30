@@ -41,6 +41,11 @@ namespace Bess::Wgpu::Piplines {
         m_frameBufferSize = 0;
         m_bindGroup = nullptr;
         m_bindGroupLayout = nullptr;
+        m_transparentStrokeStencilClearPipeline = nullptr;
+        m_transparentStrokeNoPickingPipeline = nullptr;
+        m_opaqueStrokeNoPickingPipeline = nullptr;
+        m_transparentCoverNoPickingPipeline = nullptr;
+        m_opaqueCoverNoPickingPipeline = nullptr;
         m_transparentStrokePipeline = nullptr;
         m_opaqueStrokePipeline = nullptr;
         m_transparentCoverPipeline = nullptr;
@@ -184,9 +189,13 @@ namespace Bess::Wgpu::Piplines {
     }
 
     const wgpu::RenderPipeline &
-    PathPipeline::getCoverPipeline(bool transparent) const {
+    PathPipeline::getCoverPipeline(bool transparent, bool writePicking) const {
         const auto &pipeline =
-            transparent ? m_transparentCoverPipeline : m_opaqueCoverPipeline;
+            writePicking
+                ? (transparent ? m_transparentCoverPipeline
+                               : m_opaqueCoverPipeline)
+                : (transparent ? m_transparentCoverNoPickingPipeline
+                               : m_opaqueCoverNoPickingPipeline);
         if (pipeline == nullptr) {
             throw std::runtime_error("Path cover pipeline is not ready");
         }
@@ -194,13 +203,26 @@ namespace Bess::Wgpu::Piplines {
     }
 
     const wgpu::RenderPipeline &
-    PathPipeline::getStrokePipeline(bool transparent) const {
+    PathPipeline::getStrokePipeline(bool transparent, bool writePicking) const {
         const auto &pipeline =
-            transparent ? m_transparentStrokePipeline : m_opaqueStrokePipeline;
+            writePicking
+                ? (transparent ? m_transparentStrokePipeline
+                               : m_opaqueStrokePipeline)
+                : (transparent ? m_transparentStrokeNoPickingPipeline
+                               : m_opaqueStrokeNoPickingPipeline);
         if (pipeline == nullptr) {
             throw std::runtime_error("Path stroke pipeline is not ready");
         }
         return pipeline;
+    }
+
+    const wgpu::RenderPipeline &
+    PathPipeline::getStrokeStencilClearPipeline() const {
+        if (m_transparentStrokeStencilClearPipeline == nullptr) {
+            throw std::runtime_error(
+                "Path stroke stencil clear pipeline is not ready");
+        }
+        return m_transparentStrokeStencilClearPipeline;
     }
 
     const wgpu::Buffer &PathPipeline::getStencilVertexBuffer() const {
@@ -298,6 +320,10 @@ namespace Bess::Wgpu::Piplines {
                                        sizeof(PathInstance),
                                    sizeof(PathInstance));
         renderPass.Draw(vertexCount, 1, 0, 0);
+        if (transparent) {
+            renderPass.SetPipeline(m_transparentStrokeStencilClearPipeline);
+            renderPass.Draw(vertexCount, 1, 0, 0);
+        }
     }
 
     void PathPipeline::createShader() {
@@ -547,12 +573,93 @@ namespace Bess::Wgpu::Piplines {
         m_opaqueStrokePipeline =
             m_device.CreateRenderPipeline(&strokeDescriptor);
 
-        strokeDepthStencil.depthWriteEnabled = false;
+        // Stencil-guard translucent strokes so self-overlapping regions
+        // (hairpin curves, tight loops) shade at most once per stroke.
+        wgpu::DepthStencilState transparentStrokeDepthStencil =
+            strokeDepthStencil;
+        transparentStrokeDepthStencil.depthWriteEnabled = false;
+        transparentStrokeDepthStencil.stencilReadMask = 0xFF;
+        transparentStrokeDepthStencil.stencilWriteMask = 0xFF;
+        transparentStrokeDepthStencil.stencilFront.compare =
+            wgpu::CompareFunction::Equal;
+        transparentStrokeDepthStencil.stencilFront.failOp =
+            wgpu::StencilOperation::Keep;
+        transparentStrokeDepthStencil.stencilFront.depthFailOp =
+            wgpu::StencilOperation::Keep;
+        transparentStrokeDepthStencil.stencilFront.passOp =
+            wgpu::StencilOperation::IncrementClamp;
+        transparentStrokeDepthStencil.stencilBack =
+            transparentStrokeDepthStencil.stencilFront;
+
         wgpu::RenderPipelineDescriptor transparentStrokeDescriptor =
             strokeDescriptor;
-        transparentStrokeDescriptor.depthStencil = &strokeDepthStencil;
+        transparentStrokeDescriptor.depthStencil =
+            &transparentStrokeDepthStencil;
         m_transparentStrokePipeline =
             m_device.CreateRenderPipeline(&transparentStrokeDescriptor);
+
+        if (m_pickingFormat != wgpu::TextureFormat::Undefined) {
+            colorTargets[1].writeMask = wgpu::ColorWriteMask::None;
+            coverFragment.entryPoint = "fs_cover";
+
+            coverDepthStencil.depthWriteEnabled = true;
+            coverDescriptor.depthStencil = &coverDepthStencil;
+            m_opaqueCoverNoPickingPipeline =
+                m_device.CreateRenderPipeline(&coverDescriptor);
+
+            coverDepthStencil.depthWriteEnabled = false;
+            transparentCoverDescriptor.depthStencil = &coverDepthStencil;
+            m_transparentCoverNoPickingPipeline =
+                m_device.CreateRenderPipeline(&transparentCoverDescriptor);
+
+            strokeDepthStencil.depthWriteEnabled = true;
+            strokeDescriptor.depthStencil = &strokeDepthStencil;
+            m_opaqueStrokeNoPickingPipeline =
+                m_device.CreateRenderPipeline(&strokeDescriptor);
+
+            transparentStrokeDescriptor.depthStencil =
+                &transparentStrokeDepthStencil;
+            m_transparentStrokeNoPickingPipeline =
+                m_device.CreateRenderPipeline(&transparentStrokeDescriptor);
+        } else {
+            m_opaqueCoverNoPickingPipeline = m_opaqueCoverPipeline;
+            m_transparentCoverNoPickingPipeline = m_transparentCoverPipeline;
+            m_opaqueStrokeNoPickingPipeline = m_opaqueStrokePipeline;
+            m_transparentStrokeNoPickingPipeline = m_transparentStrokePipeline;
+        }
+
+        // Clears stencil bits touched by a translucent stroke back to zero.
+        colorTargets[0].blend = nullptr;
+        colorTargets[0].writeMask = wgpu::ColorWriteMask::None;
+        if (m_pickingFormat != wgpu::TextureFormat::Undefined) {
+            colorTargets[1].writeMask = wgpu::ColorWriteMask::None;
+        }
+        coverFragment.entryPoint = "fs_cover";
+
+        wgpu::DepthStencilState strokeStencilClearDepthStencil{};
+        strokeStencilClearDepthStencil.format = kDepthStencilFormat;
+        strokeStencilClearDepthStencil.depthCompare =
+            wgpu::CompareFunction::Always;
+        strokeStencilClearDepthStencil.depthWriteEnabled = false;
+        strokeStencilClearDepthStencil.stencilReadMask = 0xFF;
+        strokeStencilClearDepthStencil.stencilWriteMask = 0xFF;
+        strokeStencilClearDepthStencil.stencilFront.compare =
+            wgpu::CompareFunction::NotEqual;
+        strokeStencilClearDepthStencil.stencilFront.failOp =
+            wgpu::StencilOperation::Keep;
+        strokeStencilClearDepthStencil.stencilFront.depthFailOp =
+            wgpu::StencilOperation::Zero;
+        strokeStencilClearDepthStencil.stencilFront.passOp =
+            wgpu::StencilOperation::Zero;
+        strokeStencilClearDepthStencil.stencilBack =
+            strokeStencilClearDepthStencil.stencilFront;
+
+        wgpu::RenderPipelineDescriptor strokeStencilClearDescriptor =
+            coverDescriptor;
+        strokeStencilClearDescriptor.depthStencil =
+            &strokeStencilClearDepthStencil;
+        m_transparentStrokeStencilClearPipeline =
+            m_device.CreateRenderPipeline(&strokeStencilClearDescriptor);
     }
 
 } // namespace Bess::Wgpu::Piplines

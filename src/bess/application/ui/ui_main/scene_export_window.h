@@ -7,8 +7,8 @@
 #include <filesystem>
 #include <memory>
 
-namespace Bess::Canvas {
-    class Scene;
+namespace Bess::Core::Canvas {
+    class ISceneBase;
 }
 
 namespace Bess::UI {
@@ -29,6 +29,7 @@ namespace Bess::UI {
         glm::ivec2 imgSize;
         std::filesystem::path path;
         UUID sceneId = UUID::null;
+        bool schematicMode = false;
     };
 
     class BESS_API SceneExportWindow : public Panel {
@@ -41,18 +42,19 @@ namespace Bess::UI {
 
       private:
         void refreshSelectedScene();
-        std::shared_ptr<Canvas::Scene> getSelectedScene() const;
-        std::string
-        getSceneLabel(const std::shared_ptr<Canvas::Scene> &scene) const;
+        std::shared_ptr<Core::Canvas::ISceneBase> getSelectedScene() const;
+        std::string getSceneLabel(
+            const std::shared_ptr<Core::Canvas::ISceneBase> &scene) const;
 
-        static SceneBounds
-        computeSceneBounds(const std::shared_ptr<Canvas::Scene> &scene);
-        static SceneExportInfo
-        getSceneExportInfo(const std::shared_ptr<Canvas::Scene> &scene,
-                           const SceneBounds &bounds,
-                           float zoom);
-        static void exportScene(const std::shared_ptr<Canvas::Scene> &scene,
-                                const SceneExportInfo &info);
+        static SceneBounds computeSceneBounds(
+            const std::shared_ptr<Core::Canvas::ISceneBase> &scene);
+        static SceneExportInfo getSceneExportInfo(
+            const std::shared_ptr<Core::Canvas::ISceneBase> &scene,
+            const SceneBounds &bounds,
+            float zoom);
+        static void exportScene(
+            const std::shared_ptr<Core::Canvas::ISceneBase> &scene,
+            const SceneExportInfo &info);
 
       private:
         std::string fileName = "bess_scene_export";
@@ -64,5 +66,6 @@ namespace Bess::UI {
         UUID m_selectedSceneId = UUID::null;
 
         int zoom = 4;
+        bool m_exportSchematic = false;
     };
 } // namespace Bess::UI

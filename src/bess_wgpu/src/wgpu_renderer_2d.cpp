@@ -78,8 +78,8 @@ namespace Bess::Wgpu {
         constexpr uint32_t kBitmapTextAtlasSize = 4096;
         constexpr float kPathRotationEpsilon = 0.0001f;
         constexpr uint64_t kPathCacheMaxIdleFrames = 240;
-        constexpr std::size_t kPathCachePruneThreshold = 512;
-        constexpr std::size_t kPathCacheHardLimit = 2048;
+        constexpr std::size_t kPathCachePruneThreshold = 4096;
+        constexpr std::size_t kPathCacheHardLimit = 8192;
 
         bool sameColor(const Color &a, const Color &b) noexcept {
             return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
@@ -471,12 +471,14 @@ namespace Bess::Wgpu {
         uint64_t nextDrawSubmitOrder = 1;
         wgpu::TextureFormat pickingFormat = wgpu::TextureFormat::Undefined;
         Core::Renderer::TextureHandle pickingTextureHandle = 0;
-        QueuedPickingReadback queuedPickingReadback;
+        HashMap<Core::Renderer::TextureHandle, QueuedPickingReadback>
+            queuedPickingReadbacks;
         std::array<std::shared_ptr<AsyncPickingReadbackSlot>, 3>
             pickingReadbackSlots;
         size_t nextPickingReadbackSlot = 0;
         uint64_t nextPickingReadbackSequence = 1;
-        uint64_t lastDeliveredPickingReadbackSequence = 0;
+        HashMap<Core::Renderer::TextureHandle, uint64_t>
+            lastDeliveredPickingReadbackSequenceByTexture;
 
         void createDevice();
         void createOffscreenTarget();
@@ -495,11 +497,17 @@ namespace Bess::Wgpu {
         void queueCommandBuffer(wgpu::CommandBuffer commandBuffer);
         void flushPendingCommandBuffers();
         void recordQueuedPickingReadback();
+        // Returns false when no readback slot is free and the request must stay
+        // queued. Returns true when the request was recorded or dropped.
+        bool recordPickingReadbackRequest(const QueuedPickingReadback &request);
         void beginRecordedPickingReadbackMaps();
         void processAsyncEvents() const;
+        void sweepDiscardedPickingReadbacks();
+        void releasePickingReadbacksFor(Core::Renderer::TextureHandle texture);
         [[nodiscard]] std::shared_ptr<AsyncPickingReadbackSlot>
         acquirePickingReadbackSlot(uint64_t requiredSize);
         [[nodiscard]] bool tryConsumePickingReadback(
+            Core::Renderer::TextureHandle texture,
             Core::Renderer::PickingReadbackResult &result);
         [[nodiscard]] bool hasPickingReadbackWork() const noexcept;
         void resetPickingReadbacks() noexcept;
@@ -832,17 +840,11 @@ namespace Bess::Wgpu {
         return nullptr;
     }
 
-    void WgpuRenderer2D::Impl::recordQueuedPickingReadback() {
-        if (!queuedPickingReadback.queued) {
-            return;
-        }
-
-        QueuedPickingReadback request = queuedPickingReadback;
-        queuedPickingReadback.queued = false;
-
+    bool WgpuRenderer2D::Impl::recordPickingReadbackRequest(
+        const QueuedPickingReadback &request) {
         if (request.resource.texture == nullptr ||
             request.resource.format != wgpu::TextureFormat::RG32Uint) {
-            return;
+            return true;
         }
 
         const uint32_t bytesPerPixel =
@@ -855,8 +857,7 @@ namespace Bess::Wgpu {
 
         auto slot = acquirePickingReadbackSlot(requiredSize);
         if (slot == nullptr) {
-            queuedPickingReadback = request;
-            return;
+            return false;
         }
 
         slot->state = AsyncPickingReadbackSlot::State::CopyRecorded;
@@ -868,6 +869,8 @@ namespace Bess::Wgpu {
         slot->paddedBytesPerRow = paddedBytesPerRow;
         slot->unpaddedBytesPerRow = unpaddedBytesPerRow;
         slot->sequence = request.sequence;
+        slot->texture = request.resource.handle;
+        slot->discard = false;
         slot->mapStatus = wgpu::MapAsyncStatus::Error;
         slot->mapError.clear();
 
@@ -885,6 +888,25 @@ namespace Bess::Wgpu {
 
         wgpu::Extent3D copySize{request.region.width, request.region.height, 1};
         commandEncoder.CopyTextureToBuffer(&source, &destination, &copySize);
+        return true;
+    }
+
+    void WgpuRenderer2D::Impl::recordQueuedPickingReadback() {
+        sweepDiscardedPickingReadbacks();
+        if (queuedPickingReadbacks.empty()) {
+            return;
+        }
+
+        std::vector<Core::Renderer::TextureHandle> finished;
+        finished.reserve(queuedPickingReadbacks.size());
+        for (const auto &[handle, request] : queuedPickingReadbacks) {
+            if (recordPickingReadbackRequest(request)) {
+                finished.push_back(handle);
+            }
+        }
+        for (const Core::Renderer::TextureHandle handle : finished) {
+            queuedPickingReadbacks.erase(handle);
+        }
     }
 
     void WgpuRenderer2D::Impl::beginRecordedPickingReadbackMaps() {
@@ -924,9 +946,60 @@ namespace Bess::Wgpu {
         }
     }
 
+    void WgpuRenderer2D::Impl::sweepDiscardedPickingReadbacks() {
+        for (auto &slot : pickingReadbackSlots) {
+            if (slot == nullptr || !slot->discard) {
+                continue;
+            }
+            if (slot->state == AsyncPickingReadbackSlot::State::Ready) {
+                slot->buffer.Unmap();
+                slot->state = AsyncPickingReadbackSlot::State::Idle;
+                slot->discard = false;
+                slot->texture = 0;
+            } else if (slot->state == AsyncPickingReadbackSlot::State::Failed ||
+                       slot->state == AsyncPickingReadbackSlot::State::Idle) {
+                slot->state = AsyncPickingReadbackSlot::State::Idle;
+                slot->discard = false;
+                slot->texture = 0;
+            }
+        }
+    }
+
+    void WgpuRenderer2D::Impl::releasePickingReadbacksFor(
+        Core::Renderer::TextureHandle texture) {
+        queuedPickingReadbacks.erase(texture);
+
+        for (auto &slot : pickingReadbackSlots) {
+            if (slot == nullptr || slot->texture != texture) {
+                continue;
+            }
+            slot->discard = true;
+            if (slot->state == AsyncPickingReadbackSlot::State::Ready) {
+                slot->buffer.Unmap();
+                slot->state = AsyncPickingReadbackSlot::State::Idle;
+                slot->discard = false;
+                slot->texture = 0;
+            } else if (slot->state == AsyncPickingReadbackSlot::State::Failed) {
+                slot->state = AsyncPickingReadbackSlot::State::Idle;
+                slot->discard = false;
+                slot->texture = 0;
+            }
+        }
+
+        lastDeliveredPickingReadbackSequenceByTexture.erase(texture);
+    }
+
     bool WgpuRenderer2D::Impl::tryConsumePickingReadback(
+        Core::Renderer::TextureHandle texture,
         Core::Renderer::PickingReadbackResult &result) {
         processAsyncEvents();
+        sweepDiscardedPickingReadbacks();
+        if (texture == 0) {
+            return false;
+        }
+
+        const uint64_t lastDelivered =
+            lastDeliveredPickingReadbackSequenceByTexture[texture];
 
         std::shared_ptr<AsyncPickingReadbackSlot> newestReady;
         for (auto &slot : pickingReadbackSlots) {
@@ -935,12 +1008,14 @@ namespace Bess::Wgpu {
             }
             if (slot->state == AsyncPickingReadbackSlot::State::Failed) {
                 slot->state = AsyncPickingReadbackSlot::State::Idle;
+                slot->discard = false;
                 continue;
             }
-            if (slot->state != AsyncPickingReadbackSlot::State::Ready) {
+            if (slot->state != AsyncPickingReadbackSlot::State::Ready ||
+                slot->discard || slot->texture != texture) {
                 continue;
             }
-            if (slot->sequence <= lastDeliveredPickingReadbackSequence) {
+            if (slot->sequence <= lastDelivered) {
                 slot->buffer.Unmap();
                 slot->state = AsyncPickingReadbackSlot::State::Idle;
                 continue;
@@ -957,7 +1032,8 @@ namespace Bess::Wgpu {
 
         for (auto &slot : pickingReadbackSlots) {
             if (slot == nullptr || slot == newestReady ||
-                slot->state != AsyncPickingReadbackSlot::State::Ready) {
+                slot->state != AsyncPickingReadbackSlot::State::Ready ||
+                slot->texture != texture) {
                 continue;
             }
             if (slot->sequence < newestReady->sequence) {
@@ -1001,12 +1077,13 @@ namespace Bess::Wgpu {
 
         newestReady->buffer.Unmap();
         newestReady->state = AsyncPickingReadbackSlot::State::Idle;
-        lastDeliveredPickingReadbackSequence = newestReady->sequence;
+        lastDeliveredPickingReadbackSequenceByTexture[texture] =
+            newestReady->sequence;
         return true;
     }
 
     bool WgpuRenderer2D::Impl::hasPickingReadbackWork() const noexcept {
-        if (queuedPickingReadback.queued) {
+        if (!queuedPickingReadbacks.empty()) {
             return true;
         }
         for (const auto &slot : pickingReadbackSlots) {
@@ -1022,7 +1099,7 @@ namespace Bess::Wgpu {
     }
 
     void WgpuRenderer2D::Impl::resetPickingReadbacks() noexcept {
-        queuedPickingReadback = {};
+        queuedPickingReadbacks.clear();
         for (auto &slot : pickingReadbackSlots) {
             if (slot != nullptr &&
                 (slot->state == AsyncPickingReadbackSlot::State::Mapping ||
@@ -1032,7 +1109,7 @@ namespace Bess::Wgpu {
             slot = nullptr;
         }
         nextPickingReadbackSlot = 0;
-        lastDeliveredPickingReadbackSequence = 0;
+        lastDeliveredPickingReadbackSequenceByTexture.clear();
     }
 
     const TextureResource &WgpuRenderer2D::Impl::getTexture(
@@ -1706,16 +1783,23 @@ namespace Bess::Wgpu {
 
         enum class RenderPipelineKind : uint8_t {
             PrimitiveOpaque,
+            PrimitiveOpaqueNoPicking,
             PrimitiveTransparent,
+            PrimitiveTransparentNoPicking,
             CustomQuadOpaque,
             CustomQuadTransparent,
             Shadow,
             PathStencilNonZero,
             PathStencilEvenOdd,
             PathCoverOpaque,
+            PathCoverOpaqueNoPicking,
             PathCoverTransparent,
+            PathCoverTransparentNoPicking,
             PathStrokeOpaque,
+            PathStrokeOpaqueNoPicking,
             PathStrokeTransparent,
+            PathStrokeTransparentNoPicking,
+            PathStrokeStencilClear,
             Text,
             BitmapText,
         };
@@ -1811,14 +1895,10 @@ namespace Bess::Wgpu {
         RenderPassStateCache passState;
 
         auto renderBatch = [&](PrimitiveBatch &batch,
-                               uint32_t instanceOffset,
-                               const wgpu::RenderPipeline &pipeline,
-                               RenderPipelineKey pipelineKey) {
+                               uint32_t instanceOffset) {
             if (batch.empty()) {
                 return;
             }
-
-            passState.setPipeline(renderPass, pipelineKey, pipeline);
 
             const uint32_t runCount = batch.drawRunsCount();
             const DrawRun *runs = batch.drawRunsData();
@@ -1828,6 +1908,14 @@ namespace Bess::Wgpu {
                         renderPass, run.scissor, m_impl->extent)) {
                     continue;
                 }
+                passState.setPipeline(
+                    renderPass,
+                    {run.writePicking
+                         ? RenderPipelineKind::PrimitiveOpaque
+                         : RenderPipelineKind::PrimitiveOpaqueNoPicking,
+                     0},
+                    m_impl->primitivePipeline->getOpaquePipeline(
+                        run.writePicking));
                 const auto &texture = m_impl->getTexture(run.texture);
                 passState.setBindGroup(
                     renderPass,
@@ -1842,9 +1930,7 @@ namespace Bess::Wgpu {
         };
 
         auto renderPrimitiveRun = [&](const DrawRun &run,
-                                      uint32_t instanceOffset,
-                                      const wgpu::RenderPipeline &pipeline,
-                                      RenderPipelineKey pipelineKey) {
+                                      uint32_t instanceOffset) {
             if (run.instanceCount == 0) {
                 return;
             }
@@ -1853,7 +1939,14 @@ namespace Bess::Wgpu {
                 return;
             }
 
-            passState.setPipeline(renderPass, pipelineKey, pipeline);
+            passState.setPipeline(
+                renderPass,
+                {run.writePicking
+                     ? RenderPipelineKind::PrimitiveTransparent
+                     : RenderPipelineKind::PrimitiveTransparentNoPicking,
+                 0},
+                m_impl->primitivePipeline->getTransparentPipeline(
+                    run.writePicking));
             const auto &texture = m_impl->getTexture(run.texture);
             passState.setBindGroup(
                 renderPass,
@@ -1964,12 +2057,18 @@ namespace Bess::Wgpu {
                 sizeof(PathInstance));
             renderPass.Draw(range.stencilVertexCount, 1, 0, 0);
 
+            const RenderPipelineKind coverKind =
+                range.writePicking
+                    ? (transparent ? RenderPipelineKind::PathCoverTransparent
+                                   : RenderPipelineKind::PathCoverOpaque)
+                    : (transparent
+                           ? RenderPipelineKind::PathCoverTransparentNoPicking
+                           : RenderPipelineKind::PathCoverOpaqueNoPicking);
             passState.setPipeline(
                 renderPass,
-                {transparent ? RenderPipelineKind::PathCoverTransparent
-                             : RenderPipelineKind::PathCoverOpaque,
-                 0},
-                m_impl->pathPipeline->getCoverPipeline(transparent));
+                {coverKind, 0},
+                m_impl->pathPipeline->getCoverPipeline(transparent,
+                                                       range.writePicking));
             renderPass.SetVertexBuffer(
                 0,
                 m_impl->pathPipeline->getCoverVertexBuffer(),
@@ -2023,12 +2122,18 @@ namespace Bess::Wgpu {
             passState.setBindGroup(renderPass,
                                    {RenderBindGroupKind::Path, 0},
                                    m_impl->pathPipeline->getBindGroup());
+            const RenderPipelineKind strokeKind =
+                range.writePicking
+                    ? (transparent ? RenderPipelineKind::PathStrokeTransparent
+                                   : RenderPipelineKind::PathStrokeOpaque)
+                    : (transparent
+                           ? RenderPipelineKind::PathStrokeTransparentNoPicking
+                           : RenderPipelineKind::PathStrokeOpaqueNoPicking);
             passState.setPipeline(
                 renderPass,
-                {transparent ? RenderPipelineKind::PathStrokeTransparent
-                             : RenderPipelineKind::PathStrokeOpaque,
-                 0},
-                m_impl->pathPipeline->getStrokePipeline(transparent));
+                {strokeKind, 0},
+                m_impl->pathPipeline->getStrokePipeline(transparent,
+                                                        range.writePicking));
             renderPass.SetVertexBuffer(
                 0,
                 m_impl->pathPipeline->getStrokeVertexBuffer(),
@@ -2044,6 +2149,14 @@ namespace Bess::Wgpu {
                 sizeof(PathInstance));
             renderPass.Draw(range.vertexCount, 1, 0, 0);
             m_impl->stats.drawCallCount++;
+            if (transparent) {
+                passState.setPipeline(
+                    renderPass,
+                    {RenderPipelineKind::PathStrokeStencilClear, 0},
+                    m_impl->pathPipeline->getStrokeStencilClearPipeline());
+                renderPass.Draw(range.vertexCount, 1, 0, 0);
+                m_impl->stats.drawCallCount++;
+            }
         };
 
         auto renderPathStrokeBatch = [&](const PathStrokeBatch &batch,
@@ -2102,10 +2215,7 @@ namespace Bess::Wgpu {
             m_impl->stats.drawCallCount++;
         };
 
-        renderBatch(m_impl->opaquePrimitiveBatch,
-                    opaqueInstanceOffset,
-                    m_impl->primitivePipeline->getOpaquePipeline(),
-                    {RenderPipelineKind::PrimitiveOpaque, 0});
+        renderBatch(m_impl->opaquePrimitiveBatch, opaqueInstanceOffset);
         renderCustomQuadBatch(
             m_impl->opaqueCustomQuadBatch, opaqueCustomInstanceOffset, false);
         renderPathBatch(m_impl->opaquePathBatch,
@@ -2225,11 +2335,8 @@ namespace Bess::Wgpu {
                 renderShadowRun(shadowRuns[item.index]);
                 break;
             case TransparentDrawKind::Primitive:
-                renderPrimitiveRun(
-                    transparentPrimitiveRuns[item.index],
-                    transparentInstanceOffset,
-                    m_impl->primitivePipeline->getTransparentPipeline(),
-                    {RenderPipelineKind::PrimitiveTransparent, 0});
+                renderPrimitiveRun(transparentPrimitiveRuns[item.index],
+                                   transparentInstanceOffset);
                 break;
             case TransparentDrawKind::CustomQuad:
                 renderCustomQuadRun(transparentCustomQuadRuns[item.index],
@@ -2343,22 +2450,24 @@ namespace Bess::Wgpu {
         clamped.width = std::min(region.width, resource.width - region.x);
         clamped.height = std::min(region.height, resource.height - region.y);
 
-        m_impl->queuedPickingReadback.resource = resource;
-        m_impl->queuedPickingReadback.region = clamped;
-        m_impl->queuedPickingReadback.sequence =
-            m_impl->nextPickingReadbackSequence++;
+        QueuedPickingReadback &queued =
+            m_impl->queuedPickingReadbacks[region.texture];
+        queued.resource = resource;
+        queued.region = clamped;
+        queued.sequence = m_impl->nextPickingReadbackSequence++;
         if (m_impl->nextPickingReadbackSequence == 0) {
             m_impl->nextPickingReadbackSequence = 1;
         }
-        m_impl->queuedPickingReadback.queued = true;
+        queued.queued = true;
     }
 
     bool WgpuRenderer2D::tryGetPickingIds(
+        Core::Renderer::TextureHandle texture,
         Core::Renderer::PickingReadbackResult &result) {
         if (m_impl->device == nullptr) {
             return false;
         }
-        return m_impl->tryConsumePickingReadback(result);
+        return m_impl->tryConsumePickingReadback(texture, result);
     }
 
     bool WgpuRenderer2D::isPickingReadbackPending() const noexcept {
@@ -2462,10 +2571,7 @@ namespace Bess::Wgpu {
 
     void
     WgpuRenderer2D::unregisterTexture(Core::Renderer::TextureHandle texture) {
-        if (m_impl->queuedPickingReadback.queued &&
-            m_impl->queuedPickingReadback.resource.handle == texture) {
-            m_impl->queuedPickingReadback = {};
-        }
+        m_impl->releasePickingReadbacksFor(texture);
         m_impl->textures.erase(texture);
         m_impl->recreateTextureBindGroups();
     }
@@ -2493,12 +2599,12 @@ namespace Bess::Wgpu {
         if (isTransparent(props)) {
             makePrimitiveInstanceInPlace(
                 m_impl->transparentPrimitiveBatch.push(
-                    props.texture, submitOrder, scissor),
+                    props.texture, submitOrder, scissor, props.writePicking),
                 props);
         } else {
             makePrimitiveInstanceInPlace(
                 m_impl->opaquePrimitiveBatch.push(
-                    props.texture, submitOrder, scissor),
+                    props.texture, submitOrder, scissor, props.writePicking),
                 props);
         }
         m_impl->stats.quadCount = m_impl->quadStatsCount();
@@ -2585,12 +2691,21 @@ namespace Bess::Wgpu {
 
         if (props.color.a < 1.0f) {
             makeCircleInstanceInPlace(
-                m_impl->transparentPrimitiveBatch.push(0, submitOrder, scissor),
+                m_impl->transparentPrimitiveBatch.push(
+                    0, submitOrder, scissor, props.writePicking),
                 props);
         } else {
-            makeCircleInstanceInPlace(
-                m_impl->opaquePrimitiveBatch.push(0, submitOrder, scissor),
-                props);
+            // Solid fill writes depth. The antialiased fringe is a second
+            // draw so it blends with whatever is already behind it.
+            auto &interior = m_impl->opaquePrimitiveBatch.push(
+                0, submitOrder, scissor, props.writePicking);
+            makeCircleInstanceInPlace(interior, props);
+            interior.primitiveData[2] = 1.f;
+
+            auto &fringe = m_impl->transparentPrimitiveBatch.push(
+                0, submitOrder, scissor, props.writePicking);
+            makeCircleInstanceInPlace(fringe, props);
+            fringe.primitiveData[2] = 2.f;
         }
         m_impl->stats.quadCount = m_impl->quadStatsCount();
     }
@@ -2612,11 +2727,13 @@ namespace Bess::Wgpu {
 
         if (props.color.a < 1.0f) {
             makeLineInstanceInPlace(
-                m_impl->transparentPrimitiveBatch.push(0, submitOrder, scissor),
+                m_impl->transparentPrimitiveBatch.push(
+                    0, submitOrder, scissor, props.writePicking),
                 props);
         } else {
             makeLineInstanceInPlace(
-                m_impl->opaquePrimitiveBatch.push(0, submitOrder, scissor),
+                m_impl->opaquePrimitiveBatch.push(
+                    0, submitOrder, scissor, props.writePicking),
                 props);
         }
         m_impl->stats.quadCount = m_impl->quadStatsCount();
@@ -3237,6 +3354,16 @@ namespace Bess::Wgpu {
 
     [[nodiscard]] wgpu::TextureFormat WgpuRenderer2D::getSurfaceFormat() const {
         return m_impl->surfaceFormat;
+    }
+
+    std::shared_ptr<Core::Renderer::ITexture>
+    WgpuRenderer2D::createTextureFromPixels(const uint8_t *rgbaPixels,
+                                            uint32_t width,
+                                            uint32_t height) {
+        if (!rgbaPixels || width == 0u || height == 0u) {
+            return nullptr;
+        }
+        return WgpuTexture::fromPixels(rgbaPixels, width, height);
     }
 
 } // namespace Bess::Wgpu

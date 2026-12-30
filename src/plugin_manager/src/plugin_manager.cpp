@@ -11,15 +11,15 @@
 namespace Bess::Plugins {
     PluginManager &PluginManager::getInstance() {
         static PluginManager instance;
-        if (!isIntialized)
+        if (!isInitialized)
             instance.init();
         return instance;
     }
 
-    bool PluginManager::isIntialized = false;
+    bool PluginManager::isInitialized = false;
 
     void PluginManager::init() {
-        if (isIntialized)
+        if (isInitialized)
             return;
         pybind11::initialize_interpreter(false);
 
@@ -36,26 +36,41 @@ namespace Bess::Plugins {
 
         m_gilRelease = std::make_unique<pybind11::gil_scoped_release>();
         BESS_INFO("PluginManager initialized with Python interpreter");
-        isIntialized = true;
+        isInitialized = true;
+    }
+
+    void PluginManager::stopWatchers() {
+#ifdef DEBUG
+        std::vector<std::unique_ptr<Bess::Common::FileWatcher>> watchers;
+        {
+            std::scoped_lock<std::mutex> lock(m_pluginMutex);
+            watchers.swap(m_pluginFileWatchers);
+        }
+        for (auto &watcher : watchers) {
+            if (watcher) {
+                watcher->stop();
+            }
+        }
+#endif
     }
 
     void PluginManager::destroy() {
-        if (!isIntialized)
+        if (!isInitialized)
             return;
 
-#ifdef DEBUG
-        for (auto &watcher : m_pluginFileWatchers) {
-            watcher->stop();
-        }
-        m_pluginFileWatchers.clear();
-#endif
+        stopWatchers();
 
         unloadAllPlugins();
+        {
+            std::scoped_lock<std::mutex> lock(m_pluginMutex);
+            m_unloadHooks.clear();
+            m_reloadHooks.clear();
+        }
         m_gilRelease.reset();
         pybind11::finalize_interpreter();
         BESS_INFO("PluginManager destroyed");
 
-        isIntialized = false;
+        isInitialized = false;
     }
 
     PluginManager::~PluginManager() {
@@ -77,13 +92,19 @@ namespace Bess::Plugins {
                 return false;
             }
 
+            std::shared_ptr<PluginHandle> registeredHandle;
             {
                 std::scoped_lock<std::mutex> lock(m_pluginMutex);
                 if (m_plugins.contains(pluginName)) {
                     BESS_WARN("Plugin already loaded: {}", pluginName);
                     return true;
                 }
+                registeredHandle = pluginHandle;
                 m_plugins[pluginName] = std::move(pluginHandle);
+            }
+
+            if (registeredHandle) {
+                registeredHandle->onRegister();
             }
 
             BESS_INFO("Successfully loaded plugin: {} from {}",
@@ -173,6 +194,7 @@ namespace Bess::Plugins {
         }
 
         std::shared_ptr<PluginHandle> oldPlugin;
+        std::shared_ptr<PluginHandle> newHandle = reloadedPlugin;
         {
             std::scoped_lock<std::mutex> lock(m_pluginMutex);
             auto it = m_plugins.find(pluginName);
@@ -194,7 +216,16 @@ namespace Bess::Plugins {
 
         {
             pybind11::gil_scoped_acquire gil;
+            if (oldPlugin) {
+                oldPlugin->cleanup();
+            }
+            notifyUnloadHooks(pluginName);
             oldPlugin.reset();
+        }
+
+        if (newHandle) {
+            newHandle->onRegister();
+            notifyReloadHooks(reloadedPluginName, newHandle);
         }
 
         BESS_INFO("Successfully reloaded plugin: {}", reloadedPluginName);
@@ -217,6 +248,10 @@ namespace Bess::Plugins {
         BESS_WARN("Unloading plugin: {}", pluginName);
         {
             pybind11::gil_scoped_acquire gil;
+            if (plugin) {
+                plugin->cleanup();
+            }
+            notifyUnloadHooks(pluginName);
             plugin.reset();
         }
         BESS_INFO("Successfully unloaded plugin: {}", pluginName);
@@ -224,6 +259,8 @@ namespace Bess::Plugins {
     }
 
     void PluginManager::unloadAllPlugins() {
+        stopWatchers();
+
         std::unordered_map<std::string, std::shared_ptr<PluginHandle>> plugins;
         {
             std::scoped_lock<std::mutex> lock(m_pluginMutex);
@@ -231,7 +268,83 @@ namespace Bess::Plugins {
         }
 
         pybind11::gil_scoped_acquire gil;
+        for (auto &[name, plugin] : plugins) {
+            if (plugin) {
+                plugin->cleanup();
+            }
+        }
+        notifyUnloadHooks("");
         plugins.clear();
+    }
+
+    void PluginManager::addUnloadHook(const std::string &hookId,
+                                      PluginUnloadHook hook) {
+        if (hookId.empty() || !hook) {
+            return;
+        }
+        std::scoped_lock<std::mutex> lock(m_pluginMutex);
+        m_unloadHooks[hookId] = std::move(hook);
+    }
+
+    void PluginManager::removeUnloadHook(const std::string &hookId) {
+        std::scoped_lock<std::mutex> lock(m_pluginMutex);
+        m_unloadHooks.erase(hookId);
+    }
+
+    void PluginManager::addReloadHook(const std::string &hookId,
+                                      PluginReloadHook hook) {
+        if (hookId.empty() || !hook) {
+            return;
+        }
+        std::scoped_lock<std::mutex> lock(m_pluginMutex);
+        m_reloadHooks[hookId] = std::move(hook);
+    }
+
+    void PluginManager::removeReloadHook(const std::string &hookId) {
+        std::scoped_lock<std::mutex> lock(m_pluginMutex);
+        m_reloadHooks.erase(hookId);
+    }
+
+    void PluginManager::notifyUnloadHooks(const std::string &pluginName) {
+        std::vector<PluginUnloadHook> hooks;
+        {
+            std::scoped_lock<std::mutex> lock(m_pluginMutex);
+            hooks.reserve(m_unloadHooks.size());
+            for (const auto &[id, fn] : m_unloadHooks) {
+                if (fn) {
+                    hooks.push_back(fn);
+                }
+            }
+        }
+        for (const auto &fn : hooks) {
+            try {
+                fn(pluginName);
+            } catch (const std::exception &e) {
+                BESS_ERROR("Plugin unload hook failed: {}", e.what());
+            }
+        }
+    }
+
+    void PluginManager::notifyReloadHooks(
+        const std::string &pluginName,
+        const std::shared_ptr<PluginHandle> &plugin) {
+        std::vector<PluginReloadHook> hooks;
+        {
+            std::scoped_lock<std::mutex> lock(m_pluginMutex);
+            hooks.reserve(m_reloadHooks.size());
+            for (const auto &[id, fn] : m_reloadHooks) {
+                if (fn) {
+                    hooks.push_back(fn);
+                }
+            }
+        }
+        for (const auto &fn : hooks) {
+            try {
+                fn(pluginName, plugin);
+            } catch (const std::exception &e) {
+                BESS_ERROR("Plugin reload hook failed: {}", e.what());
+            }
+        }
     }
 
     std::vector<std::string> PluginManager::getLoadedPluginsNames() const {

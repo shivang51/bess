@@ -11,18 +11,16 @@ namespace Bess::SimEngine {
         void destroy();
 
         static ComponentCatalog &instance();
+        static bool isAlive() noexcept;
 
         // Register a new component definition.
-        // If one with the same NAME exists, it won't be added.
-        void registerComponent(const std::shared_ptr<Drivers::CompDef> &def) {
-            if (m_compNameMap.contains(def->getName())) {
-                return;
-            }
+        // Replaces an existing entry only when owned by the same plugin
+        // (e.g. during plugin hot-reload); otherwise ignores duplicates.
+        void registerComponent(const std::shared_ptr<Drivers::CompDef> &def,
+                               const std::string &ownerPlugin = "");
 
-            m_components.emplace_back(def);
-            m_compNameMap[def->getName()] = def;
-            m_componentTree = nullptr;
-        }
+        // Removes all definitions owned by the given plugin name.
+        void unregisterByOwner(const std::string &ownerPlugin);
 
         // Get the full list of registered components.
         const std::vector<std::shared_ptr<Drivers::CompDef>> &
@@ -59,10 +57,12 @@ namespace Bess::SimEngine {
         bool isRegistered(const std::string &name) const;
 
       private:
-        ComponentCatalog() = default;
+        ComponentCatalog();
+        ~ComponentCatalog();
         std::vector<std::shared_ptr<Drivers::CompDef>> m_components;
         std::shared_ptr<ComponentTree> m_componentTree = nullptr;
         std::unordered_map<std::string, std::shared_ptr<Drivers::CompDef>>
             m_compNameMap;
+        std::unordered_map<std::string, std::string> m_compOwnerMap;
     };
 } // namespace Bess::SimEngine

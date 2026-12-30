@@ -4,7 +4,6 @@
 
 #include "bess_core/scene/scene_draw_context.h"
 #include "bess_core/scene/scene_event.h"
-#include "bess_core/scene/scene_ser_reg.h"
 #include "bess_core/scene/scene_state/components/behaviours/mouse_behaviour.h"
 #include "bess_core/scene/scene_state/components/scene_component_types.h"
 #include "bess_core/viewport.h"
@@ -17,9 +16,6 @@
 #include <cstddef>
 
 namespace Bess::Canvas {
-    struct SceneLoadCtx {
-        SimEngine::SimulationEngine *sim = nullptr;
-    };
 
 #define REG_SCENE_COMP_TYPE(TypeName, type)                                    \
     SceneComponentType getType() const override {                              \
@@ -88,14 +84,6 @@ namespace Bess::Canvas {
         TClass::fromJson(j, self);                                             \
         onJsonApplied();                                                       \
     }
-
-#define REG_TO_SER_REGISTRY(TClass)                                            \
-    Bess::Canvas::SceneSerReg::registerComponent(                              \
-        TClass::getStaticTypeName(),                                           \
-        [&](const Json::Value &j)                                              \
-            -> std::shared_ptr<Bess::Canvas::SceneComponent> {                 \
-            return TClass::fromJson(j);                                        \
-        });
 
 #define REG_SCENE_COMP(TComp, TBase, ...)                                      \
     REFLECT_DERIVED_PROPS(TComp, TBase, __VA_ARGS__)
@@ -235,10 +223,6 @@ namespace Bess::Canvas {
         // stay cheap: transaction history uses it while updating its budget.
         // Components that own sizeable dynamic buffers should override it.
         [[nodiscard]] virtual std::size_t estimatedMemoryUsage() const noexcept;
-
-        virtual void beforeSerialize(const SceneState &state);
-        virtual void onLoaded(const SceneLoadCtx &ctx);
-        virtual void onRuntimeReady(SceneState &state);
 
         [[nodiscard]] virtual glm::vec3 editPos(bool schematic) const;
         virtual void setEditPos(const glm::vec3 &pos, bool schematic);

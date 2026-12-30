@@ -2,9 +2,9 @@
 
 #include "common/bess_api.h"
 
-#include "common/logger.h"
 #include "common/sub_system.h"
 #include "common/types.h"
+#include <algorithm>
 #include <functional>
 
 #include "common/bess_assert.h"
@@ -16,17 +16,21 @@ namespace Bess::Core {
     enum class Loop : uint8_t { none, loop, loopReverse };
 
     template <typename T> struct AnimDesc {
-        T *valPtr = nullptr;
+        typedef std::function<T *()> TValResFn;
+        TValResFn valPtr = nullptr;
         T start;
         T end;
         TimeMs duration;
         Loop loop = Loop::none;
+        bool startFromCurrent = false;
     };
 
     class BESS_API AnimationBase {
       public:
         virtual ~AnimationBase() = default;
         virtual void update(TimeMs ts) = 0;
+        virtual void play(bool restart = false) = 0;
+        virtual void stop() = 0;
     };
 
     typedef std::function<void()> TOnAnimFinish;
@@ -39,13 +43,17 @@ namespace Bess::Core {
             TMixerFn;
         typedef std::function<void(const TVal &value)> TOnValChange;
 
-        MAKE_GETTER_SETTER_PTR(TVal, CurrValPtr, m_currVal);
+        MAKE_GETTER_SETTER_PTR(AnimDesc<TVal>::TValResFn,
+                               CurrValPtr,
+                               m_currValCB);
         MAKE_GETTER_SETTER(TVal, StartVal, m_startVal);
         MAKE_GETTER_SETTER(TVal, EndVal, m_endVal);
         MAKE_GETTER_SETTER(TMixerFn, MixerFn, m_mixerFn);
 
         MAKE_GETTER_SETTER(TimeMs, Duration, m_duration);
         MAKE_GETTER_SETTER(TimeMs, CurrTime, m_currTime);
+        MAKE_GETTER_SETTER(Loop, LoopMode, m_loop);
+        MAKE_GETTER_SETTER(bool, StartFromCurrent, m_startFromCurrent);
 
         MAKE_GETTER_SETTER(std::string, Label, m_label);
         MAKE_GETTER_SETTER(TOnAnimFinish, OnAnimFinish, m_onAnimFinish)
@@ -55,11 +63,12 @@ namespace Bess::Core {
         fromDesc(const AnimDesc<TVal> &desc) {
             BESS_ASSERT(desc.valPtr, "Needs pointer to the value");
             auto anim = std::make_shared<Animation<TVal>>();
-            anim->m_currVal = desc.valPtr;
+            anim->m_currValCB = desc.valPtr;
             anim->m_duration = desc.duration;
             anim->m_startVal = desc.start;
             anim->m_endVal = desc.end;
             anim->m_loop = desc.loop;
+            anim->m_startFromCurrent = desc.startFromCurrent;
             return anim;
         }
 
@@ -108,7 +117,21 @@ namespace Bess::Core {
             }
         }
 
-        void play(bool restart = false) {
+        void play(bool restart = false) override {
+            if (!m_currValCB) {
+                stop();
+                return;
+            }
+
+            if (m_startFromCurrent) {
+                auto *currVal = m_currValCB();
+                if (!currVal) {
+                    stop();
+                    return;
+                }
+                m_startVal = *currVal;
+            }
+
             m_state = AnimationState::playing;
 
             if (restart) {
@@ -125,7 +148,7 @@ namespace Bess::Core {
             }
         }
 
-        void stop() {
+        void stop() override {
             m_state = AnimationState::stopped;
             reset();
         }
@@ -152,11 +175,20 @@ namespace Bess::Core {
         }
 
         void setVal(TVal val) {
-            *m_currVal = val;
+            if (!m_currValCB) {
+                stop();
+                return;
+            }
+            auto *currVal = m_currValCB();
+            if (!currVal) {
+                stop();
+                return;
+            }
+            *currVal = val;
         }
 
       private:
-        TVal *m_currVal = nullptr;
+        AnimDesc<TVal>::TValResFn m_currValCB = nullptr;
         TVal m_startVal{}, m_endVal; // start and end values of animation
 
         TimeMs m_currTime = TimeMs(0);
@@ -166,6 +198,8 @@ namespace Bess::Core {
         TMixerFn m_mixerFn = nullptr;
         std::string m_label = "Unlabeled";
         Loop m_loop = Loop::none;
+
+        bool m_startFromCurrent = false;
 
         TOnAnimFinish m_onAnimFinish = nullptr;
         TOnValChange m_onValChange = nullptr;
@@ -229,6 +263,13 @@ namespace Bess::Core {
 
         void add(const std::shared_ptr<AnimationBase> &anim) {
             m_animations.push_back(anim);
+        }
+
+        void remove(const std::shared_ptr<AnimationBase> &anim) {
+            if (anim) {
+                anim->stop();
+            }
+            std::erase(m_animations, anim);
         }
 
         template <typename T>

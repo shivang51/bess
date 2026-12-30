@@ -17,6 +17,8 @@ namespace Bess {
 }
 
 namespace Bess::Core::Renderer {
+    class ITexture;
+
     enum class Renderer2DTargetFormat : uint8_t {
         None,
         RGBA8Unorm,
@@ -198,8 +200,11 @@ namespace Bess::Core::Renderer {
                        uint32_t height);
         virtual void requestPickingIds(const TextureReadbackRegion &region) = 0;
         void requestPickingId(TextureHandle texture, uint32_t x, uint32_t y);
+        // Returns the newest completed readback for `texture` only. A result
+        // requested for another texture stays queued for that texture's owner.
         [[nodiscard]] virtual bool
-        tryGetPickingIds(PickingReadbackResult &result) = 0;
+        tryGetPickingIds(TextureHandle texture,
+                         PickingReadbackResult &result) = 0;
         [[nodiscard]] virtual bool
         isPickingReadbackPending() const noexcept = 0;
 
@@ -208,6 +213,16 @@ namespace Bess::Core::Renderer {
         virtual void clearScissorRects() = 0;
 
         virtual void drawQuad(const QuadProps &props) = 0;
+
+        [[nodiscard]] virtual std::shared_ptr<ITexture>
+        createTextureFromPixels(const uint8_t *rgbaPixels,
+                                uint32_t width,
+                                uint32_t height) {
+            (void)rgbaPixels;
+            (void)width;
+            (void)height;
+            return nullptr;
+        }
 
         [[nodiscard]] virtual CustomQuadShaderHandle
         createCustomQuadShader(const CustomQuadShaderDesc &desc) = 0;

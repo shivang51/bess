@@ -2,7 +2,7 @@
 #include "component_catalog.h"
 #include "dig_sim_driver.h"
 #include "bess_core/g_app_context.h"
-#include "project_session/project_session.h"
+#include "bess_core/project_session/project_session.h"
 #include "plugin_manager.h"
 #include "simulation_engine.h"
 #include "gtest/gtest.h"

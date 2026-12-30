@@ -10,6 +10,7 @@ namespace Bess::Canvas {
 
     void SchematicDiagram::setPaths(const std::vector<Path> &paths) {
         m_paths = paths;
+        m_normalized = false;
     }
 
     const glm::vec2 &SchematicDiagram::getSize() const {
@@ -18,9 +19,11 @@ namespace Bess::Canvas {
 
     void SchematicDiagram::setSize(const glm::vec2 &size) {
         m_size = size;
+        m_normalized = false;
     }
 
     std::vector<Path> &SchematicDiagram::getPathsMut() {
+        m_normalized = false;
         return m_paths;
     }
 
@@ -42,12 +45,21 @@ namespace Bess::Canvas {
 
     void SchematicDiagram::addPath(const Path &path) {
         m_paths.emplace_back(path);
+        m_normalized = false;
+    }
+
+    bool SchematicDiagram::isNormalized() const {
+        return m_normalized;
     }
 
     void SchematicDiagram::normalizePaths() {
+        if (m_normalized || m_size.x <= 0.f || m_size.y <= 0.f) {
+            return;
+        }
         for (auto &path : m_paths) {
             path.normalize(m_size);
         }
+        m_normalized = true;
     }
 
     glm::vec2 SchematicDiagram::draw(

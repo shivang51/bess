@@ -1,13 +1,14 @@
 #include "stamp_data_viewer.h"
-#include "bess_core/scene/scene.h"
-#include "bess_core/scene_driver.h"
+#include "bess_core/g_app_context.h"
+#include "bess_core/project_session/project_session.h"
+#include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/scene_driver.h"
 #include "common/helpers.h"
 #include "common/logger.h"
+#include "common/types.h"
 #include "imgui.h"
-#include "pages/main_page/scene_components/sim_scene_component.h"
 #include "simulation_engine.h"
 #include "ui/icons/CodIcons_Remapped.h"
-#include "ui/project_api.h"
 #include "ui/ui_main/dialogs.h"
 #include "ui/widgets/m_widgets.h"
 
@@ -65,41 +66,54 @@ namespace Bess::UI {
         }
 
         std::string displayComponentName(
-            const Canvas::SimulationSceneComponent &component) {
-            if (!component.getName().empty()) {
-                return component.getName();
+            const entt::registry &reg,
+            entt::entity entity,
+            const Core::Canvas::ECS::Comps::SimEngineHandle &handle) {
+            if (const auto *label =
+                    reg.try_get<Core::Canvas::ECS::Comps::Label>(entity);
+                label && !label->text.empty()) {
+                return label->text;
             }
-            if (const auto &definition = component.getCompDef();
-                definition && !definition->getName().empty()) {
-                return definition->getName();
+            if (handle.def && !handle.def->getName().empty()) {
+                return handle.def->getName();
             }
-            return std::format(
-                "Component {}",
-                static_cast<uint64_t>(component.getSimEngineId()));
+            return std::format("Component {}",
+                               static_cast<uint64_t>(handle.simId));
         }
 
         std::vector<ComponentEntry> collectComponents() {
             std::vector<ComponentEntry> result;
-            const auto scene = Proj::scenes().getActiveScene();
-            if (!scene) {
+            auto &appCtx = GAppContext::getInstance();
+            if (!appCtx.hasSubSystem<ProjectSession>()) {
+                return result;
+            }
+            const auto session = appCtx.getSubSystem<ProjectSession>();
+            const auto activeScene =
+                session ? session->scenes().getActiveScene() : nullptr;
+            if (!activeScene || !activeScene->getSceneState()) {
                 return result;
             }
 
-            for (const auto &[_, base] : scene->getState().getAllComponents()) {
-                const auto component =
-                    std::dynamic_pointer_cast<Canvas::SimulationSceneComponent>(
-                        base);
-                if (!component || component->getSimEngineId() == UUID::null) {
+            const auto &reg = activeScene->getSceneState()->getRegistry();
+            OrderedSet<UUID> seenSimIds;
+            auto view = reg.view<Core::Canvas::ECS::Comps::SimEngineHandle,
+                                 Core::Canvas::ECS::Comps::Id>();
+            for (const entt::entity entity : view) {
+                const auto &handle =
+                    view.get<Core::Canvas::ECS::Comps::SimEngineHandle>(entity);
+                if (handle.simId == UUID::null ||
+                    seenSimIds.contains(handle.simId)) {
                     continue;
                 }
+                seenSimIds.insert(handle.simId);
 
-                const auto &definition = component->getCompDef();
-                result.push_back({.id = component->getSimEngineId(),
-                                  .name = displayComponentName(*component),
-                                  .type = definition
-                                              ? definition->getTypeName()
-                                              : std::string("Unknown type"),
-                                  .definition = definition});
+                result.push_back({
+                    .id = handle.simId,
+                    .name = displayComponentName(reg, entity, handle),
+                    .type = handle.def ? handle.def->getTypeName()
+                                       : std::string("Unknown type"),
+                    .definition = handle.def,
+                });
             }
 
             std::ranges::sort(result, [](const auto &lhs, const auto &rhs) {
@@ -574,9 +588,17 @@ namespace Bess::UI {
             return;
         }
 
+        auto &appCtx = GAppContext::getInstance();
+        auto session = appCtx.hasSubSystem<ProjectSession>()
+                           ? appCtx.getSubSystem<ProjectSession>()
+                           : nullptr;
+        if (!session) {
+            return;
+        }
+
         std::optional<CsvExportData> exportData;
         {
-            const auto stampData = Proj::sim().getStampData();
+            const auto stampData = session->sim().getStampData();
             const auto history = stampData.find(selected->id);
 
             ImGui::Spacing();

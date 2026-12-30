@@ -1,15 +1,18 @@
 #include "application/pages/main_page/verilog_scene_import.h"
+#include "bess_core/g_app_context.h"
+#include "bess_core/project_session/project_session.h"
+#include "bess_core/project_session/project_transaction.h"
+#include "bess_core/scene/components_scene.h"
+#include "bess_core/scene/entt_components.h"
+#include "bess_core/scene/slot_ops.h"
+#include "bess_core/sub_systems/action_system/action_sub_system.h"
+#include "bess_core/sub_systems/action_system/actions/scene/scene_action_payloads.h"
 #include "bverilog/sim_engine_importer.h"
 #include "bverilog/yosys_json_parser.h"
 #include "bverilog/yosys_runner.h"
 #include "common/types.h"
-#include "pages/main_page/main_page.h"
-#include "pages/main_page/scene_components/connection_scene_component.h"
-#include "pages/main_page/scene_components/module_scene_component.h"
-#include "pages/main_page/scene_components/sim_scene_component.h"
-#include "bess_core/g_app_context.h"
-#include "project_session/project_session.h"
-#include "scene/scene.h"
+#include "dig_sim_driver.h"
+#include "event_dispatcher.h"
 #include "simulation_engine.h"
 #include "gtest/gtest.h"
 #include <array>
@@ -69,13 +72,124 @@ namespace {
             std::chrono::steady_clock::now().time_since_epoch().count(),
             counter.fetch_add(1));
     }
+
+    namespace Comps = Bess::Core::Canvas::ECS::Comps;
+    namespace Slots = Bess::Core::Canvas::Slots;
+
+    std::shared_ptr<Bess::Core::Canvas::ISceneBase>
+    resetFreshScene(const std::shared_ptr<Bess::ProjectSession> &session) {
+        Comps::registerBuiltinComponents();
+        auto &driver = session->scenes();
+        driver.clearScenes();
+        auto scene = std::make_shared<Bess::Core::Canvas::ComponentsScene>();
+        scene->init();
+        driver.registerScene(scene);
+        driver.setRootSceneId(scene->getSceneId());
+        driver.setActiveSceneId(scene->getSceneId());
+        if (session->hasSubSystem<Bess::ProjectTx>()) {
+            session->getSubSystem<Bess::ProjectTx>()->clear(true);
+        }
+        return scene;
+    }
+
+    std::shared_ptr<Bess::Core::ActionSystem::ActionSubSystem>
+    ensureActionSubSystem() {
+        auto &appCtx = Bess::GAppContext::getInstance();
+        if (!appCtx.hasSubSystem<Bess::Core::ActionSystem::ActionSubSystem>()) {
+            auto sys = appCtx.addSubSystem<
+                Bess::Core::ActionSystem::ActionSubSystem>();
+            sys->onInit();
+        }
+        return appCtx.getSubSystem<Bess::Core::ActionSystem::ActionSubSystem>();
+    }
+
+    entt::entity findRootEntityByName(Bess::Core::Canvas::ISceneState &state,
+                                      const std::string &name,
+                                      bool requireModule = false) {
+        const auto &reg = state.getRegistry();
+        auto view = reg.view<Comps::Id, Comps::Label>(
+            entt::exclude<Comps::Parent>);
+        for (const entt::entity ent : view) {
+            if (requireModule && !reg.all_of<Comps::Module>(ent)) {
+                continue;
+            }
+            if (!requireModule && reg.all_of<Comps::Module>(ent)) {
+                continue;
+            }
+            if (view.get<Comps::Label>(ent).text == name) {
+                return ent;
+            }
+        }
+        return entt::null;
+    }
+
+    size_t countRealPorts(const Bess::Core::Canvas::ISceneState &state,
+                            entt::entity nodeEnt,
+                            Bess::SimEngine::PortDirection dir) {
+        return Slots::collectOrderedPorts(
+                   state, state.getRegistry(), nodeEnt, dir)
+            .size();
+    }
+
+    UUID findNamedPort(const Bess::Core::Canvas::ISceneState &state,
+                         entt::entity nodeEnt,
+                         Bess::SimEngine::PortDirection dir,
+                         const std::string &slotName) {
+        const auto &reg = state.getRegistry();
+        const auto ports =
+            Slots::collectOrderedPorts(state, reg, nodeEnt, dir);
+        for (const entt::entity pEnt : ports) {
+            const auto *lbl = reg.try_get<Comps::Label>(pEnt);
+            const auto *id = reg.try_get<Comps::Id>(pEnt);
+            if (lbl && id && lbl->text == slotName) {
+                return id->id;
+            }
+        }
+        return UUID::null;
+    }
+
+    UUID firstRealPort(const Bess::Core::Canvas::ISceneState &state,
+                         entt::entity nodeEnt,
+                         Bess::SimEngine::PortDirection dir) {
+        const auto &reg = state.getRegistry();
+        const auto ports =
+            Slots::collectOrderedPorts(state, reg, nodeEnt, dir);
+        if (ports.empty()) {
+            return UUID::null;
+        }
+        return reg.get<Comps::Id>(ports.front()).id;
+    }
+
+    bool hasSceneConnection(const Bess::Core::Canvas::ISceneState &state,
+                              const UUID &startPortId,
+                              const UUID &endPortId) {
+        const auto &reg = state.getRegistry();
+        for (const entt::entity ent : reg.view<Comps::Connection>()) {
+            const auto &conn = reg.get<Comps::Connection>(ent);
+            const UUID src = conn.sourcePortId != UUID::null
+                                 ? conn.sourcePortId
+                                 : conn.startPortId;
+            if (src == startPortId && conn.endPortId == endPortId) {
+                return true;
+            }
+        }
+        return false;
+    }
 } // namespace
 
 class VerilogImportTest : public testing::Test {
   protected:
     void SetUp() override {
         auto &appCtx = Bess::GAppContext::getInstance();
-        auto projectCtx = appCtx.getSubSystem<Bess::ProjectSession>();
+        if (!appCtx.hasSubSystem<Bess::EventSystem::EventDispatcher>()) {
+            appCtx.addSubSystem<Bess::EventSystem::EventDispatcher>()->onInit();
+        }
+        if (appCtx.hasSubSystem<Bess::ProjectSession>()) {
+            appCtx.getSubSystem<Bess::ProjectSession>()->onDestroy();
+            appCtx.removeSubSystem<Bess::ProjectSession>();
+        }
+        auto projectCtx = appCtx.addSubSystem<Bess::ProjectSession>();
+        projectCtx->onInit();
         engine = &projectCtx->sim();
         engine->setSimulationState(SimulationState::running);
         engine->clear();
@@ -87,6 +201,11 @@ class VerilogImportTest : public testing::Test {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             engine->clear();
             engine = nullptr;
+        }
+        auto &appCtx = Bess::GAppContext::getInstance();
+        if (appCtx.hasSubSystem<Bess::ProjectSession>()) {
+            appCtx.getSubSystem<Bess::ProjectSession>()->onDestroy();
+            appCtx.removeSubSystem<Bess::ProjectSession>();
         }
     }
 
@@ -386,8 +505,8 @@ endmodule :half_add
     ASSERT_EQ(h1.internalInputSinks.size(), 2u);
 
     auto resizeOutputs =
-        [](const std::shared_ptr<Drivers::Digital::DigSimComp> &component,
-           size_t count) {
+        [](Drivers::Digital::DigSimComp *component, size_t count) {
+            ASSERT_NE(component, nullptr);
             auto def = component->getDefinition<Drivers::Digital::DigCompDef>();
             ASSERT_NE(def, nullptr);
 
@@ -598,59 +717,29 @@ endmodule
             .topModuleName = std::string("alu"),
         });
 
-    auto scene = Bess::GAppContext::getInstance()
-                     .getSubSystem<Bess::ProjectSession>()
-                     ->getSubSystem<Bess::SceneDriver>()
-                     ->getActiveScene();
-    ASSERT_NE(scene, nullptr);
-    scene->clear();
-    Bess::Pages::populateSceneFromVerilogImportResult(result, *engine, *scene);
+    auto session =
+        Bess::GAppContext::getInstance().getSubSystem<Bess::ProjectSession>();
+    auto actionSys = ensureActionSubSystem();
+    auto rootScene = resetFreshScene(session);
+    ASSERT_NE(rootScene, nullptr);
+    Bess::Pages::populateSceneFromVerilogImportResult(
+        result, session, *actionSys, rootScene->getSceneId());
 
-    bool foundAluOut = false;
-    bool foundCarryOut = false;
-    const auto &sceneState = scene->getState();
+    auto &sceneState = *rootScene->getSceneState();
+    const entt::entity aluOutEnt = findRootEntityByName(sceneState, "ALU_Out");
+    const entt::entity carryOutEnt =
+        findRootEntityByName(sceneState, "CarryOut");
 
-    auto countRealInputSlots =
-        [&](const std::shared_ptr<Bess::Canvas::SimulationSceneComponent>
-                &simComp) {
-            size_t count = 0;
-            for (const auto &slotId : simComp->getInputSlots()) {
-                const auto slot =
-                    sceneState
-                        .getComponentByUuid<Bess::Canvas::SlotSceneComponent>(
-                            slotId);
-                if (slot && !slot->isResizeSlot()) {
-                    ++count;
-                }
-            }
-            return count;
-        };
-
-    for (const auto &[uuid, component] : sceneState.getAllComponents()) {
-        (void)uuid;
-        if (component->getType() !=
-            Bess::Canvas::SceneComponentType::simulation) {
-            continue;
-        }
-        const auto simComp =
-            component->cast<Bess::Canvas::SimulationSceneComponent>();
-        if (!simComp) {
-            continue;
-        }
-
-        if (simComp->getName() == "ALU_Out") {
-            foundAluOut = true;
-            EXPECT_EQ(countRealInputSlots(simComp), 8u);
-        }
-
-        if (simComp->getName() == "CarryOut") {
-            foundCarryOut = true;
-            EXPECT_EQ(countRealInputSlots(simComp), 1u);
-        }
-    }
-
-    EXPECT_TRUE(foundAluOut);
-    EXPECT_TRUE(foundCarryOut);
+    ASSERT_TRUE(aluOutEnt != entt::null);
+    ASSERT_TRUE(carryOutEnt != entt::null);
+    EXPECT_EQ(countRealPorts(sceneState,
+                               aluOutEnt,
+                               Bess::SimEngine::PortDirection::input),
+              8u);
+    EXPECT_EQ(countRealPorts(sceneState,
+                               carryOutEnt,
+                               Bess::SimEngine::PortDirection::input),
+              1u);
 
     std::filesystem::remove(verilogPath);
 }
@@ -686,144 +775,100 @@ endmodule :half_add
             .topModuleName = std::string("full_add"),
         });
 
-    auto scene = Bess::GAppContext::getInstance()
-                     .getSubSystem<Bess::ProjectSession>()
-                     ->getSubSystem<Bess::SceneDriver>()
-                     ->getActiveScene();
-    ASSERT_NE(scene, nullptr);
-    scene->clear();
-    Bess::Pages::populateSceneFromVerilogImportResult(result, *engine, *scene);
+    auto session =
+        Bess::GAppContext::getInstance().getSubSystem<Bess::ProjectSession>();
+    auto actionSys = ensureActionSubSystem();
+    auto rootScene = resetFreshScene(session);
+    ASSERT_NE(rootScene, nullptr);
+    Bess::Pages::populateSceneFromVerilogImportResult(
+        result, session, *actionSys, rootScene->getSceneId());
 
-    std::vector<std::shared_ptr<Bess::Canvas::SimulationSceneComponent>>
-        rootInputs;
-    std::vector<std::shared_ptr<Bess::Canvas::SimulationSceneComponent>>
-        rootOutputs;
-    std::shared_ptr<Bess::Canvas::ModuleSceneComponent> topModule;
+    auto &rootState = *rootScene->getSceneState();
+    const auto &rootReg = rootState.getRegistry();
 
-    for (const auto &[uuid, component] : scene->getState().getAllComponents()) {
-        (void)uuid;
-        if (component->getParentComponent() != UUID::null) {
-            continue;
-        }
+    const entt::entity topModule =
+        findRootEntityByName(rootState, "full_add", true);
+    ASSERT_TRUE(topModule != entt::null);
 
-        if (component->getType() == Bess::Canvas::SceneComponentType::module) {
-            const auto moduleComponent =
-                std::dynamic_pointer_cast<Bess::Canvas::ModuleSceneComponent>(
-                    component);
-            if (moduleComponent && moduleComponent->getName() == "full_add") {
-                topModule = moduleComponent;
-            }
-            continue;
-        }
-
-        if (component->getType() !=
-            Bess::Canvas::SceneComponentType::simulation) {
-            continue;
-        }
-
-        const auto simComponent =
-            std::dynamic_pointer_cast<Bess::Canvas::SimulationSceneComponent>(
-                component);
-        if (!simComponent) {
-            continue;
-        }
-
-        if (simComponent->getName() == "a" || simComponent->getName() == "b" ||
-            simComponent->getName() == "cin") {
-            rootInputs.push_back(simComponent);
-        } else if (simComponent->getName() == "sum" ||
-                   simComponent->getName() == "cout") {
-            rootOutputs.push_back(simComponent);
-        }
+    std::vector<entt::entity> rootInputs;
+    for (const char *name : {"a", "b", "cin"}) {
+        const entt::entity ent = findRootEntityByName(rootState, name);
+        ASSERT_TRUE(ent != entt::null);
+        rootInputs.push_back(ent);
     }
-
-    ASSERT_EQ(rootInputs.size(), 3u);
-    ASSERT_EQ(rootOutputs.size(), 2u);
-    ASSERT_NE(topModule, nullptr);
+    std::vector<entt::entity> rootOutputs;
+    for (const char *name : {"sum", "cout"}) {
+        const entt::entity ent = findRootEntityByName(rootState, name);
+        ASSERT_TRUE(ent != entt::null);
+        rootOutputs.push_back(ent);
+    }
 
     float maxInputX = std::numeric_limits<float>::lowest();
-    for (const auto &input : rootInputs) {
-        maxInputX = std::max(maxInputX, input->getTransform().position.x);
+    for (const entt::entity input : rootInputs) {
+        maxInputX =
+            std::max(maxInputX, rootReg.get<Comps::Transform>(input).position.x);
     }
 
-    const auto topModuleX = topModule->getTransform().position.x;
+    const float topModuleX =
+        rootReg.get<Comps::Transform>(topModule).position.x;
 
     float minOutputX = std::numeric_limits<float>::max();
-    for (const auto &output : rootOutputs) {
-        minOutputX = std::min(minOutputX, output->getTransform().position.x);
+    for (const entt::entity output : rootOutputs) {
+        minOutputX = std::min(
+            minOutputX, rootReg.get<Comps::Transform>(output).position.x);
     }
 
     EXPECT_LE(maxInputX, topModuleX);
     EXPECT_LT(topModuleX, minOutputX);
 
-    auto sceneDriver =
-        Bess::GAppContext::getInstance().getSubSystem<Bess::ProjectSession>()->getSubSystem<Bess::SceneDriver>();
+    const auto &topModComp = rootReg.get<Comps::Module>(topModule);
     const auto topModuleScene =
-        sceneDriver->getSceneWithId(topModule->getSceneId());
+        session->scenes().getSceneWithId(topModComp.innerSceneId);
     ASSERT_NE(topModuleScene, nullptr);
+    auto &innerState = *topModuleScene->getSceneState();
+    const auto &innerReg = innerState.getRegistry();
 
-    std::shared_ptr<Bess::Canvas::SimulationSceneComponent> moduleInput;
-    std::shared_ptr<Bess::Canvas::SimulationSceneComponent> moduleOutput;
-    std::vector<std::shared_ptr<Bess::Canvas::ModuleSceneComponent>>
-        childModules;
+    entt::entity moduleInput = entt::null;
+    entt::entity moduleOutput = entt::null;
+    std::vector<entt::entity> childModules;
     float minInternalX = std::numeric_limits<float>::max();
     float maxInternalX = std::numeric_limits<float>::lowest();
     size_t internalCount = 0;
 
-    for (const auto &[uuid, component] :
-         topModuleScene->getState().getAllComponents()) {
-        (void)uuid;
-
-        if (component->getParentComponent() != UUID::null) {
-            continue;
-        }
-
-        if (component->getType() == Bess::Canvas::SceneComponentType::module) {
-            const auto moduleComponent =
-                std::dynamic_pointer_cast<Bess::Canvas::ModuleSceneComponent>(
-                    component);
-            if (moduleComponent && (moduleComponent->getName() == "h1" ||
-                                    moduleComponent->getName() == "h2")) {
-                childModules.push_back(moduleComponent);
+    auto innerView = innerReg.view<Comps::SimEngineHandle,
+                                   Comps::Transform,
+                                   Comps::Label>(
+        entt::exclude<Comps::Parent>);
+    for (const entt::entity ent : innerView) {
+        const std::string &name = innerView.get<Comps::Label>(ent).text;
+        if (innerReg.all_of<Comps::Module>(ent)) {
+            if (name == "h1" || name == "h2") {
+                childModules.push_back(ent);
             }
             continue;
         }
-
-        if (component->getType() !=
-            Bess::Canvas::SceneComponentType::simulation) {
+        if (const auto *bnd = innerReg.try_get<Comps::ModuleBoundary>(ent)) {
+            if (bnd->role == Comps::ModuleBoundaryRole::input) {
+                moduleInput = ent;
+            } else {
+                moduleOutput = ent;
+            }
             continue;
         }
-
-        const auto simComponent =
-            std::dynamic_pointer_cast<Bess::Canvas::SimulationSceneComponent>(
-                component);
-        if (!simComponent) {
-            continue;
-        }
-
-        if (simComponent->getName() == "Module Input") {
-            moduleInput = simComponent;
-            continue;
-        }
-
-        if (simComponent->getName() == "Module Output") {
-            moduleOutput = simComponent;
-            continue;
-        }
-
-        minInternalX =
-            std::min(minInternalX, simComponent->getTransform().position.x);
-        maxInternalX =
-            std::max(maxInternalX, simComponent->getTransform().position.x);
+        const float x = innerView.get<Comps::Transform>(ent).position.x;
+        minInternalX = std::min(minInternalX, x);
+        maxInternalX = std::max(maxInternalX, x);
         ++internalCount;
     }
 
-    ASSERT_NE(moduleInput, nullptr);
-    ASSERT_NE(moduleOutput, nullptr);
+    ASSERT_TRUE(moduleInput != entt::null);
+    ASSERT_TRUE(moduleOutput != entt::null);
     ASSERT_EQ(childModules.size(), 2u);
     ASSERT_GT(internalCount, 0u);
-    EXPECT_LT(moduleInput->getTransform().position.x, minInternalX);
-    EXPECT_LT(maxInternalX, moduleOutput->getTransform().position.x);
+    EXPECT_LT(innerReg.get<Comps::Transform>(moduleInput).position.x,
+              minInternalX);
+    EXPECT_LT(maxInternalX,
+              innerReg.get<Comps::Transform>(moduleOutput).position.x);
 
     std::filesystem::remove(verilogPath);
 }
@@ -859,84 +904,48 @@ endmodule :half_add
             .topModuleName = std::string("full_add"),
         });
 
-    auto sceneDriver =
-        Bess::GAppContext::getInstance().getSubSystem<Bess::ProjectSession>()->getSubSystem<Bess::SceneDriver>();
-    auto rootScene = sceneDriver->getActiveScene();
+    auto session =
+        Bess::GAppContext::getInstance().getSubSystem<Bess::ProjectSession>();
+    auto actionSys = ensureActionSubSystem();
+    auto rootScene = resetFreshScene(session);
     ASSERT_NE(rootScene, nullptr);
-    rootScene->clear();
-    Bess::Pages::populateSceneFromVerilogImportResult(result, *engine,
-                                                      *rootScene);
+    Bess::Pages::populateSceneFromVerilogImportResult(
+        result, session, *actionSys, rootScene->getSceneId());
 
-    std::shared_ptr<Bess::Canvas::ModuleSceneComponent> topModule;
-    bool foundTopAsRootComponent = false;
+    auto &rootState = *rootScene->getSceneState();
+    const auto &rootReg = rootState.getRegistry();
 
-    for (const auto &[uuid, component] :
-         rootScene->getState().getAllComponents()) {
-        (void)uuid;
-        if (component->getType() != Bess::Canvas::SceneComponentType::module) {
-            continue;
-        }
+    const entt::entity topModule =
+        findRootEntityByName(rootState, "full_add", true);
+    ASSERT_TRUE(topModule != entt::null);
+    EXPECT_FALSE(rootReg.all_of<Comps::Parent>(topModule));
 
-        const auto moduleComponent =
-            std::dynamic_pointer_cast<Bess::Canvas::ModuleSceneComponent>(
-                component);
-        if (!moduleComponent || moduleComponent->getName() != "full_add") {
-            continue;
-        }
-
-        topModule = moduleComponent;
-        foundTopAsRootComponent =
-            (moduleComponent->getParentComponent() == UUID::null);
-        break;
-    }
-
-    ASSERT_NE(topModule, nullptr);
-    EXPECT_TRUE(foundTopAsRootComponent);
-
+    const UUID topModEntityId = rootReg.get<Comps::Id>(topModule).id;
+    const auto &topModComp = rootReg.get<Comps::Module>(topModule);
     const auto topModuleScene =
-        sceneDriver->getSceneWithId(topModule->getSceneId());
+        session->scenes().getSceneWithId(topModComp.innerSceneId);
     ASSERT_NE(topModuleScene, nullptr);
-    EXPECT_FALSE(topModuleScene->getState().getIsRootScene());
-    EXPECT_EQ(topModuleScene->getState().getParentSceneId(),
-              rootScene->getState().getSceneId());
-    EXPECT_EQ(topModuleScene->getState().getModuleId(), topModule->getUuid());
+    EXPECT_FALSE(topModuleScene->isRootScene());
+    EXPECT_EQ(topModuleScene->getParentSceneId(), rootScene->getSceneId());
+    EXPECT_EQ(topModuleScene->getModuleEntityId(), topModEntityId);
 
-    std::vector<std::shared_ptr<Bess::Canvas::ModuleSceneComponent>>
-        childModules;
-    for (const auto &[uuid, component] :
-         topModuleScene->getState().getAllComponents()) {
-        (void)uuid;
-        if (component->getType() != Bess::Canvas::SceneComponentType::module) {
-            continue;
-        }
+    auto &topModuleState = *topModuleScene->getSceneState();
+    const auto &topModuleReg = topModuleState.getRegistry();
+    const entt::entity h1 = findRootEntityByName(topModuleState, "h1", true);
+    const entt::entity h2 = findRootEntityByName(topModuleState, "h2", true);
+    ASSERT_TRUE(h1 != entt::null);
+    ASSERT_TRUE(h2 != entt::null);
 
-        const auto moduleComponent =
-            std::dynamic_pointer_cast<Bess::Canvas::ModuleSceneComponent>(
-                component);
-        if (!moduleComponent) {
-            continue;
-        }
-
-        if (moduleComponent->getName() == "h1" ||
-            moduleComponent->getName() == "h2") {
-            childModules.push_back(moduleComponent);
-        }
-    }
-
-    ASSERT_EQ(childModules.size(), 2u);
-
-    for (const auto &childModule : childModules) {
-        ASSERT_NE(childModule, nullptr);
-        EXPECT_EQ(childModule->getParentComponent(), UUID::null);
-
-        const auto childModuleScene =
-            sceneDriver->getSceneWithId(childModule->getSceneId());
-        ASSERT_NE(childModuleScene, nullptr);
-        EXPECT_FALSE(childModuleScene->getState().getIsRootScene());
-        EXPECT_EQ(childModuleScene->getState().getParentSceneId(),
-                  topModuleScene->getState().getSceneId());
-        EXPECT_EQ(childModuleScene->getState().getModuleId(),
-                  childModule->getUuid());
+    for (const entt::entity childModule : {h1, h2}) {
+        EXPECT_FALSE(topModuleReg.all_of<Comps::Parent>(childModule));
+        const UUID childEntityId = topModuleReg.get<Comps::Id>(childModule).id;
+        const auto &childModComp = topModuleReg.get<Comps::Module>(childModule);
+        const auto childScene =
+            session->scenes().getSceneWithId(childModComp.innerSceneId);
+        ASSERT_NE(childScene, nullptr);
+        EXPECT_FALSE(childScene->isRootScene());
+        EXPECT_EQ(childScene->getParentSceneId(), topModuleScene->getSceneId());
+        EXPECT_EQ(childScene->getModuleEntityId(), childEntityId);
     }
 
     std::filesystem::remove(verilogPath);
@@ -973,47 +982,29 @@ endmodule :half_add
             .topModuleName = std::string("full_add"),
         });
 
-    auto sceneDriver =
-        Bess::GAppContext::getInstance().getSubSystem<Bess::ProjectSession>()->getSubSystem<Bess::SceneDriver>();
-    auto rootScene = sceneDriver->getActiveScene();
+    auto session =
+        Bess::GAppContext::getInstance().getSubSystem<Bess::ProjectSession>();
+    auto actionSys = ensureActionSubSystem();
+    auto rootScene = resetFreshScene(session);
     ASSERT_NE(rootScene, nullptr);
-    rootScene->clear();
-    Bess::Pages::populateSceneFromVerilogImportResult(result, *engine,
-                                                      *rootScene);
+    Bess::Pages::populateSceneFromVerilogImportResult(
+        result, session, *actionSys, rootScene->getSceneId());
 
-    auto &rootState = rootScene->getState();
+    auto &rootState = *rootScene->getSceneState();
+    const auto &rootReg = rootState.getRegistry();
 
-    std::shared_ptr<Bess::Canvas::ModuleSceneComponent> topModule;
-    std::unordered_map<UUID,
-                       std::shared_ptr<Bess::Canvas::SimulationSceneComponent>>
-        rootSimById;
-    for (const auto &[uuid, component] : rootState.getAllComponents()) {
-        (void)uuid;
-        if (component->getType() == Bess::Canvas::SceneComponentType::module) {
-            const auto moduleComp =
-                std::dynamic_pointer_cast<Bess::Canvas::ModuleSceneComponent>(
-                    component);
-            if (moduleComp && moduleComp->getName() == "full_add") {
-                topModule = moduleComp;
+    const entt::entity topModule =
+        findRootEntityByName(rootState, "full_add", true);
+    ASSERT_TRUE(topModule != entt::null);
+
+    std::unordered_map<UUID, entt::entity> rootEntBySimId;
+    rootReg.view<Comps::SimEngineHandle>(entt::exclude<Comps::Parent>)
+        .each([&](entt::entity ent, const Comps::SimEngineHandle &handle) {
+            if (!rootReg.all_of<Comps::Module>(ent)) {
+                rootEntBySimId[handle.simId] = ent;
             }
-            continue;
-        }
+        });
 
-        if (component->getType() !=
-            Bess::Canvas::SceneComponentType::simulation) {
-            continue;
-        }
-
-        const auto simComp =
-            std::dynamic_pointer_cast<Bess::Canvas::SimulationSceneComponent>(
-                component);
-        if (!simComp) {
-            continue;
-        }
-        rootSimById[simComp->getSimEngineId()] = simComp;
-    }
-
-    ASSERT_NE(topModule, nullptr);
     ASSERT_TRUE(result.topInputComponents.contains("a"));
     ASSERT_TRUE(result.topInputComponents.contains("b"));
     ASSERT_TRUE(result.topInputComponents.contains("cin"));
@@ -1025,61 +1016,36 @@ endmodule :half_add
     const auto topCin = result.topInputComponents.at("cin");
     const auto topSum = result.topOutputComponents.at("sum");
     const auto topCout = result.topOutputComponents.at("cout");
-    const auto topWrapperId = topModule->getSimEngineId();
+    const auto topWrapperId =
+        rootReg.get<Comps::SimEngineHandle>(topModule).simId;
 
+    const auto &topModComp = rootReg.get<Comps::Module>(topModule);
     const auto topModuleScene =
-        sceneDriver->getSceneWithId(topModule->getSceneId());
+        session->scenes().getSceneWithId(topModComp.innerSceneId);
     ASSERT_NE(topModuleScene, nullptr);
-    auto &topModuleState = topModuleScene->getState();
+    auto &topModuleState = *topModuleScene->getSceneState();
+    const auto &topModuleReg = topModuleState.getRegistry();
 
-    std::shared_ptr<Bess::Canvas::SimulationSceneComponent>
-        moduleInputSceneComp;
-    std::shared_ptr<Bess::Canvas::SimulationSceneComponent>
-        moduleOutputSceneComp;
-    std::unordered_map<std::string,
-                       std::shared_ptr<Bess::Canvas::ModuleSceneComponent>>
-        childModules;
-    for (const auto &[uuid, component] : topModuleState.getAllComponents()) {
-        (void)uuid;
-        if (component->getType() == Bess::Canvas::SceneComponentType::module) {
-            const auto moduleComp =
-                std::dynamic_pointer_cast<Bess::Canvas::ModuleSceneComponent>(
-                    component);
-            if (moduleComp && (moduleComp->getName() == "h1" ||
-                               moduleComp->getName() == "h2")) {
-                childModules[moduleComp->getName()] = moduleComp;
-            }
-            continue;
-        }
+    const entt::entity moduleInputEnt =
+        topModuleState.findEntity(topModComp.inputEntityId);
+    const entt::entity moduleOutputEnt =
+        topModuleState.findEntity(topModComp.outputEntityId);
+    const entt::entity h1Ent =
+        findRootEntityByName(topModuleState, "h1", true);
+    const entt::entity h2Ent =
+        findRootEntityByName(topModuleState, "h2", true);
 
-        if (component->getType() !=
-            Bess::Canvas::SceneComponentType::simulation) {
-            continue;
-        }
+    ASSERT_TRUE(moduleInputEnt != entt::null);
+    ASSERT_TRUE(moduleOutputEnt != entt::null);
+    ASSERT_TRUE(h1Ent != entt::null);
+    ASSERT_TRUE(h2Ent != entt::null);
 
-        const auto simComp =
-            std::dynamic_pointer_cast<Bess::Canvas::SimulationSceneComponent>(
-                component);
-        if (!simComp) {
-            continue;
-        }
-
-        if (simComp->getName() == "Module Input") {
-            moduleInputSceneComp = simComp;
-        } else if (simComp->getName() == "Module Output") {
-            moduleOutputSceneComp = simComp;
-        }
-    }
-
-    ASSERT_NE(moduleInputSceneComp, nullptr);
-    ASSERT_NE(moduleOutputSceneComp, nullptr);
-    ASSERT_TRUE(childModules.contains("h1"));
-    ASSERT_TRUE(childModules.contains("h2"));
-
-    const auto moduleInputId = moduleInputSceneComp->getSimEngineId();
-    const auto moduleOutputId = moduleOutputSceneComp->getSimEngineId();
-    const auto h1Id = childModules.at("h1")->getSimEngineId();
-    const auto h2Id = childModules.at("h2")->getSimEngineId();
+    const auto moduleInputId =
+        topModuleReg.get<Comps::SimEngineHandle>(moduleInputEnt).simId;
+    const auto moduleOutputId =
+        topModuleReg.get<Comps::SimEngineHandle>(moduleOutputEnt).simId;
+    const auto h1Id = topModuleReg.get<Comps::SimEngineHandle>(h1Ent).simId;
+    const auto h2Id = topModuleReg.get<Comps::SimEngineHandle>(h2Ent).simId;
 
     auto hasEdge =
         [&](const std::vector<std::vector<std::pair<UUID, int>>> &buckets,
@@ -1104,7 +1070,6 @@ endmodule :half_add
             simId == topSum || simId == topCout) {
             return false;
         }
-
         const auto it = result.componentInstancePathById.find(simId);
         if (it == result.componentInstancePathById.end()) {
             return false;
@@ -1173,77 +1138,26 @@ endmodule :half_add
         EXPECT_TRUE(isInternalToTopModule(srcId));
     }
 
-    auto findNamedSlot = [](const Bess::Canvas::SceneState &state,
-                            const std::vector<UUID> &slotIds,
-                            const std::string &slotName) {
-        for (const auto &slotId : slotIds) {
-            const auto slot =
-                state.getComponentByUuid<Bess::Canvas::SlotSceneComponent>(
-                    slotId);
-            if (!slot || slot->isResizeSlot()) {
-                continue;
-            }
-            if (slot->getName() == slotName) {
-                return slotId;
-            }
-        }
-        return UUID::null;
-    };
+    using SimDir = Bess::SimEngine::PortDirection;
+    const UUID rootAOut =
+        firstRealPort(rootState, rootEntBySimId.at(topA), SimDir::output);
+    const UUID rootBOut =
+        firstRealPort(rootState, rootEntBySimId.at(topB), SimDir::output);
+    const UUID rootCinOut =
+        firstRealPort(rootState, rootEntBySimId.at(topCin), SimDir::output);
+    const UUID rootSumIn =
+        firstRealPort(rootState, rootEntBySimId.at(topSum), SimDir::input);
+    const UUID rootCoutIn =
+        firstRealPort(rootState, rootEntBySimId.at(topCout), SimDir::input);
 
-    auto firstRealSlot = [](const Bess::Canvas::SceneState &state,
-                            const std::vector<UUID> &slotIds) {
-        for (const auto &slotId : slotIds) {
-            const auto slot =
-                state.getComponentByUuid<Bess::Canvas::SlotSceneComponent>(
-                    slotId);
-            if (slot && !slot->isResizeSlot()) {
-                return slotId;
-            }
-        }
-        return UUID::null;
-    };
-
-    auto hasSceneConnection = [](const Bess::Canvas::SceneState &state,
-                                 const UUID &startSlot, const UUID &endSlot) {
-        for (const auto &[uuid, component] : state.getAllComponents()) {
-            (void)uuid;
-            if (component->getType() !=
-                Bess::Canvas::SceneComponentType::connection) {
-                continue;
-            }
-
-            const auto conn = std::dynamic_pointer_cast<
-                Bess::Canvas::ConnectionSceneComponent>(component);
-            if (conn && conn->getStartSlot() == startSlot &&
-                conn->getEndSlot() == endSlot) {
-                return true;
-            }
-        }
-        return false;
-    };
-
-    const auto aComp = rootSimById.at(topA);
-    const auto bComp = rootSimById.at(topB);
-    const auto cinComp = rootSimById.at(topCin);
-    const auto sumComp = rootSimById.at(topSum);
-    const auto coutComp = rootSimById.at(topCout);
-
-    const auto rootAOut = firstRealSlot(rootState, aComp->getOutputSlots());
-    const auto rootBOut = firstRealSlot(rootState, bComp->getOutputSlots());
-    const auto rootCinOut = firstRealSlot(rootState, cinComp->getOutputSlots());
-    const auto rootSumIn = firstRealSlot(rootState, sumComp->getInputSlots());
-    const auto rootCoutIn = firstRealSlot(rootState, coutComp->getInputSlots());
-
-    const auto topAIn =
-        findNamedSlot(rootState, topModule->getInputSlots(), "a");
-    const auto topBIn =
-        findNamedSlot(rootState, topModule->getInputSlots(), "b");
-    const auto topCinIn =
-        findNamedSlot(rootState, topModule->getInputSlots(), "cin");
-    const auto topSumOut =
-        findNamedSlot(rootState, topModule->getOutputSlots(), "sum");
-    const auto topCoutOut =
-        findNamedSlot(rootState, topModule->getOutputSlots(), "cout");
+    const UUID topAIn = findNamedPort(rootState, topModule, SimDir::input, "a");
+    const UUID topBIn = findNamedPort(rootState, topModule, SimDir::input, "b");
+    const UUID topCinIn =
+        findNamedPort(rootState, topModule, SimDir::input, "cin");
+    const UUID topSumOut =
+        findNamedPort(rootState, topModule, SimDir::output, "sum");
+    const UUID topCoutOut =
+        findNamedPort(rootState, topModule, SimDir::output, "cout");
 
     ASSERT_NE(rootAOut, UUID::null);
     ASSERT_NE(rootBOut, UUID::null);
@@ -1262,24 +1176,24 @@ endmodule :half_add
     EXPECT_TRUE(hasSceneConnection(rootState, topSumOut, rootSumIn));
     EXPECT_TRUE(hasSceneConnection(rootState, topCoutOut, rootCoutIn));
 
-    const auto h1AIn = findNamedSlot(
-        topModuleState, childModules.at("h1")->getInputSlots(), "a");
-    const auto h1BIn = findNamedSlot(
-        topModuleState, childModules.at("h1")->getInputSlots(), "b");
-    const auto h2BIn = findNamedSlot(
-        topModuleState, childModules.at("h2")->getInputSlots(), "b");
-    const auto h2SOut = findNamedSlot(
-        topModuleState, childModules.at("h2")->getOutputSlots(), "s");
-    const auto moduleAOut = findNamedSlot(
-        topModuleState, moduleInputSceneComp->getOutputSlots(), "a");
-    const auto moduleBOut = findNamedSlot(
-        topModuleState, moduleInputSceneComp->getOutputSlots(), "b");
-    const auto moduleCinOut = findNamedSlot(
-        topModuleState, moduleInputSceneComp->getOutputSlots(), "cin");
-    const auto moduleSumIn = findNamedSlot(
-        topModuleState, moduleOutputSceneComp->getInputSlots(), "sum");
-    const auto moduleCoutIn = findNamedSlot(
-        topModuleState, moduleOutputSceneComp->getInputSlots(), "cout");
+    const UUID h1AIn =
+        findNamedPort(topModuleState, h1Ent, SimDir::input, "a");
+    const UUID h1BIn =
+        findNamedPort(topModuleState, h1Ent, SimDir::input, "b");
+    const UUID h2BIn =
+        findNamedPort(topModuleState, h2Ent, SimDir::input, "b");
+    const UUID h2SOut =
+        findNamedPort(topModuleState, h2Ent, SimDir::output, "s");
+    const UUID moduleAOut =
+        findNamedPort(topModuleState, moduleInputEnt, SimDir::output, "a");
+    const UUID moduleBOut =
+        findNamedPort(topModuleState, moduleInputEnt, SimDir::output, "b");
+    const UUID moduleCinOut =
+        findNamedPort(topModuleState, moduleInputEnt, SimDir::output, "cin");
+    const UUID moduleSumIn =
+        findNamedPort(topModuleState, moduleOutputEnt, SimDir::input, "sum");
+    const UUID moduleCoutIn =
+        findNamedPort(topModuleState, moduleOutputEnt, SimDir::input, "cout");
 
     ASSERT_NE(h1AIn, UUID::null);
     ASSERT_NE(h1BIn, UUID::null);
@@ -1297,17 +1211,9 @@ endmodule :half_add
     EXPECT_TRUE(hasSceneConnection(topModuleState, h2SOut, moduleSumIn));
 
     bool hasDriverForModuleCout = false;
-    for (const auto &[uuid, component] : topModuleState.getAllComponents()) {
-        (void)uuid;
-        if (component->getType() !=
-            Bess::Canvas::SceneComponentType::connection) {
-            continue;
-        }
-
-        const auto conn =
-            std::dynamic_pointer_cast<Bess::Canvas::ConnectionSceneComponent>(
-                component);
-        if (conn && conn->getEndSlot() == moduleCoutIn) {
+    for (const entt::entity ent : topModuleReg.view<Comps::Connection>()) {
+        if (topModuleReg.get<Comps::Connection>(ent).endPortId ==
+            moduleCoutIn) {
             hasDriverForModuleCout = true;
             break;
         }
@@ -1352,62 +1258,32 @@ endmodule
             .topModuleName = topModuleName,
         });
 
-    auto scene = Bess::GAppContext::getInstance()
-                     .getSubSystem<Bess::ProjectSession>()
-                     ->getSubSystem<Bess::SceneDriver>()
-                     ->getActiveScene();
-    ASSERT_NE(scene, nullptr);
-    scene->clear();
-    Bess::Pages::populateSceneFromVerilogImportResult(result, *engine, *scene);
+    auto session =
+        Bess::GAppContext::getInstance().getSubSystem<Bess::ProjectSession>();
+    auto actionSys = ensureActionSubSystem();
+    auto rootScene = resetFreshScene(session);
+    ASSERT_NE(rootScene, nullptr);
+    Bess::Pages::populateSceneFromVerilogImportResult(
+        result, session, *actionSys, rootScene->getSceneId());
 
-    std::shared_ptr<Bess::Canvas::SimulationSceneComponent> rootInput;
-    std::shared_ptr<Bess::Canvas::SimulationSceneComponent> rootOutput;
-    std::shared_ptr<Bess::Canvas::ModuleSceneComponent> topModule;
+    auto &rootState = *rootScene->getSceneState();
+    const auto &rootReg = rootState.getRegistry();
 
-    for (const auto &[uuid, component] : scene->getState().getAllComponents()) {
-        (void)uuid;
-        if (component->getParentComponent() != UUID::null) {
-            continue;
-        }
+    const entt::entity rootInput =
+        findRootEntityByName(rootState, longInputName);
+    const entt::entity rootOutput =
+        findRootEntityByName(rootState, longOutputName);
+    const entt::entity topModule =
+        findRootEntityByName(rootState, topModuleName, true);
 
-        if (component->getType() == Bess::Canvas::SceneComponentType::module) {
-            const auto moduleComponent =
-                std::dynamic_pointer_cast<Bess::Canvas::ModuleSceneComponent>(
-                    component);
-            if (moduleComponent &&
-                moduleComponent->getName() == topModuleName) {
-                topModule = moduleComponent;
-            }
-            continue;
-        }
+    ASSERT_TRUE(rootInput != entt::null);
+    ASSERT_TRUE(rootOutput != entt::null);
+    ASSERT_TRUE(topModule != entt::null);
 
-        if (component->getType() !=
-            Bess::Canvas::SceneComponentType::simulation) {
-            continue;
-        }
-
-        const auto simComponent =
-            std::dynamic_pointer_cast<Bess::Canvas::SimulationSceneComponent>(
-                component);
-        if (!simComponent) {
-            continue;
-        }
-
-        if (simComponent->getName() == longInputName) {
-            rootInput = simComponent;
-        } else if (simComponent->getName() == longOutputName) {
-            rootOutput = simComponent;
-        }
-    }
-
-    ASSERT_NE(rootInput, nullptr);
-    ASSERT_NE(rootOutput, nullptr);
-    ASSERT_NE(topModule, nullptr);
-
-    // Long IO names should force wider components if scales were computed
-    // before layout.
-    EXPECT_GT(rootInput->getTransform().scale.x, 100.f);
-    EXPECT_GT(rootOutput->getTransform().scale.x, 100.f);
+    // Long IO names should force wider components before layout runs.
+    EXPECT_GT(rootReg.get<Comps::Transform>(rootInput).scale.x, 100.f);
+    EXPECT_GT(rootReg.get<Comps::Transform>(rootOutput).scale.x, 100.f);
+    EXPECT_GT(rootReg.get<Comps::Transform>(topModule).scale.x, 100.f);
 
     std::filesystem::remove(verilogPath);
 }
@@ -1434,36 +1310,20 @@ endmodule
     ASSERT_TRUE(result.topOutputComponents.contains("address"));
     const auto addressOut = result.topOutputComponents.at("address");
 
-    auto sceneDriver =
-        Bess::GAppContext::getInstance().getSubSystem<Bess::ProjectSession>()->getSubSystem<Bess::SceneDriver>();
-    auto rootScene = sceneDriver->getActiveScene();
+    auto session =
+        Bess::GAppContext::getInstance().getSubSystem<Bess::ProjectSession>();
+    auto actionSys = ensureActionSubSystem();
+    auto rootScene = resetFreshScene(session);
     ASSERT_NE(rootScene, nullptr);
-    rootScene->clear();
-    Bess::Pages::populateSceneFromVerilogImportResult(result, *engine,
-                                                      *rootScene);
+    Bess::Pages::populateSceneFromVerilogImportResult(
+        result, session, *actionSys, rootScene->getSceneId());
 
-    std::shared_ptr<Bess::Canvas::ModuleSceneComponent> topModule;
-    for (const auto &[uuid, component] :
-         rootScene->getState().getAllComponents()) {
-        (void)uuid;
-        if (component->getParentComponent() != UUID::null) {
-            continue;
-        }
-        if (component->getType() != Bess::Canvas::SceneComponentType::module) {
-            continue;
-        }
-
-        const auto moduleComp =
-            std::dynamic_pointer_cast<Bess::Canvas::ModuleSceneComponent>(
-                component);
-        if (moduleComp && moduleComp->getName() == "cpu") {
-            topModule = moduleComp;
-            break;
-        }
-    }
-
-    ASSERT_NE(topModule, nullptr);
-    const auto wrapperId = topModule->getSimEngineId();
+    auto &rootState = *rootScene->getSceneState();
+    const auto &rootReg = rootState.getRegistry();
+    const entt::entity topModule = findRootEntityByName(rootState, "cpu", true);
+    ASSERT_TRUE(topModule != entt::null);
+    const auto wrapperId =
+        rootReg.get<Comps::SimEngineHandle>(topModule).simId;
 
     const auto addressConnections = engine->getConnections(addressOut);
     ASSERT_EQ(addressConnections.inputs.size(), 16u);
@@ -1482,6 +1342,298 @@ endmodule
             << "Expected wrapper slot " << dstSlot
             << " to drive address output slot " << dstSlot;
     }
+
+    std::filesystem::remove(verilogPath);
+}
+
+TEST_F(VerilogImportTest,
+       ImportedHierarchicalVerilogSimulatesEndToEndAndSupportsAtomicUndoRedo) {
+    const auto verilogPath = writeTempVerilogFile(
+        buildUniqueTempVerilogFileName("bess_action_sim_undo_test"),
+        R"verilog(
+module full_add(a,b,cin,sum,cout);
+  input a,b,cin;
+  output sum,cout;
+  wire x,y,z;
+
+  half_add h1(.a(a),.b(b),.s(x),.c(y));
+  half_add h2(.a(x),.b(cin),.s(sum),.c(z));
+  or o1(cout,y,z);
+endmodule
+
+module half_add(a,b,s,c);
+  input a,b;
+  output s,c;
+
+  xor x1(s,a,b);
+  and a1(c,a,b);
+endmodule
+)verilog");
+
+    const auto result = importVerilogFileIntoSimulationEngine(
+        verilogPath, *engine,
+        YosysRunnerConfig{
+            .executablePath = "yosys",
+            .topModuleName = std::string("full_add"),
+        });
+
+    auto session =
+        Bess::GAppContext::getInstance().getSubSystem<Bess::ProjectSession>();
+    auto actionSys = ensureActionSubSystem();
+    auto rootScene = resetFreshScene(session);
+    ASSERT_NE(rootScene, nullptr);
+    const UUID rootSceneId = rootScene->getSceneId();
+
+    Bess::Pages::populateSceneFromVerilogImportResult(
+        result, session, *actionSys, rootSceneId);
+
+    auto &rootState = *rootScene->getSceneState();
+    const auto &rootReg = rootState.getRegistry();
+
+    const entt::entity aEnt = findRootEntityByName(rootState, "a");
+    const entt::entity bEnt = findRootEntityByName(rootState, "b");
+    const entt::entity cinEnt = findRootEntityByName(rootState, "cin");
+    ASSERT_TRUE(aEnt != entt::null);
+    ASSERT_TRUE(bEnt != entt::null);
+    ASSERT_TRUE(cinEnt != entt::null);
+
+    const UUID aId = rootReg.get<Comps::Id>(aEnt).id;
+    const UUID bId = rootReg.get<Comps::Id>(bEnt).id;
+    const UUID cinId = rootReg.get<Comps::Id>(cinEnt).id;
+    const UUID sumSimId = result.topOutputComponents.at("sum");
+    const UUID coutSimId = result.topOutputComponents.at("cout");
+
+    auto verifyFullAdderTruthTable = [&]() {
+        namespace Act = Bess::Core::ActionSystem;
+        namespace ActP = Bess::Core::ActionSystem::Actions;
+        auto setBit = [&](const UUID &entId, bool high) {
+            PortState st{};
+            st.signalKind = SignalKind::digital;
+            st.state = high ? LogicState::high : LogicState::low;
+            const auto res = actionSys->executeAction(
+                "sim.set_input_state",
+                Act::ActionExecCtx::forSceneId(session, rootSceneId),
+                ActP::SetInputStatePayload{
+                    .entityId = entId,
+                    .portIdx = 0,
+                    .state = st,
+                });
+            ASSERT_TRUE(res.ok) << res.message;
+        };
+
+        for (int a = 0; a <= 1; ++a) {
+            for (int b = 0; b <= 1; ++b) {
+                for (int cin = 0; cin <= 1; ++cin) {
+                    setBit(aId, a != 0);
+                    setBit(bId, b != 0);
+                    setBit(cinId, cin != 0);
+
+                    const LogicState expectedSum =
+                        ((a ^ b ^ cin) != 0) ? LogicState::high
+                                             : LogicState::low;
+                    const LogicState expectedCout =
+                        (((a & b) | (cin & (a ^ b))) != 0) ? LogicState::high
+                                                           : LogicState::low;
+                    EXPECT_TRUE(waitUntil([&]() {
+                        const auto sumSt = engine->getPortState(digitalPort(
+                            sumSimId,
+                            Bess::SimEngine::PortDirection::input,
+                            0));
+                        const auto coutSt = engine->getPortState(digitalPort(
+                            coutSimId,
+                            Bess::SimEngine::PortDirection::input,
+                            0));
+                        return sumSt.getLogicState() == expectedSum &&
+                               coutSt.getLogicState() == expectedCout;
+                    })) << "Failed for a=" << a << " b=" << b
+                        << " cin=" << cin;
+                }
+            }
+        }
+    };
+
+    verifyFullAdderTruthTable();
+
+    // Verify single-step atomic Undo clears all imported scenes/entities and
+    // Redo restores the full hierarchy with working live simulation.
+    if (session->hasSubSystem<Bess::ProjectTx>()) {
+        auto txn = session->getSubSystem<Bess::ProjectTx>();
+        ASSERT_TRUE(txn->canUndo());
+        const size_t scenesBeforeUndo = session->scenes().getScenes().size();
+        EXPECT_EQ(scenesBeforeUndo, 4u); // root + full_add + h1 + h2
+
+        txn->undo();
+        EXPECT_EQ(session->scenes().getScenes().size(), 1u);
+        EXPECT_TRUE(findRootEntityByName(rootState, "full_add", true) ==
+                    entt::null);
+        EXPECT_TRUE(txn->canRedo());
+
+        txn->redo();
+        EXPECT_EQ(session->scenes().getScenes().size(), 4u);
+        const entt::entity redoneTopMod =
+            findRootEntityByName(rootState, "full_add", true);
+        ASSERT_TRUE(redoneTopMod != entt::null);
+        const UUID redoneTopWrapperSimId =
+            rootReg.get<Comps::SimEngineHandle>(redoneTopMod).simId;
+
+        // Verify chronological sim-op replay left zero phantom edges from topA
+        // directly to inner child wrappers (h1/h2).
+        const auto redoneAConns =
+            engine->getConnections(result.topInputComponents.at("a"));
+        ASSERT_EQ(redoneAConns.outputs.size(), 1u);
+        ASSERT_EQ(redoneAConns.outputs[0].size(), 1u);
+        EXPECT_EQ(redoneAConns.outputs[0][0].first, redoneTopWrapperSimId);
+        EXPECT_EQ(redoneAConns.outputs[0][0].second, 0);
+
+        const auto redoneSumConns = engine->getConnections(sumSimId);
+        ASSERT_EQ(redoneSumConns.inputs.size(), 1u);
+        ASSERT_EQ(redoneSumConns.inputs[0].size(), 1u);
+        EXPECT_EQ(redoneSumConns.inputs[0][0].first, redoneTopWrapperSimId);
+        EXPECT_EQ(redoneSumConns.inputs[0][0].second, 0);
+
+        verifyFullAdderTruthTable();
+    }
+
+    std::filesystem::remove(verilogPath);
+}
+
+TEST_F(VerilogImportTest,
+       ImportsThreeLevelHierarchyWithBatchedPortsAndCleanUndoRedo) {
+    const auto verilogPath = writeTempVerilogFile(
+        buildUniqueTempVerilogFileName("bess_three_level_hierarchy_test"),
+        R"verilog(
+module leaf(input x, input y, output z);
+    assign z = x ^ y;
+endmodule
+
+module mid(input a, input b, input c, output out0, output out1);
+    wire w;
+    leaf u_leaf(.x(a), .y(b), .z(w));
+    assign out0 = w;
+    assign out1 = w & c;
+endmodule
+
+module top3(input p, input q, input r, output y0, output y1);
+    mid u_mid(.a(p), .b(q), .c(r), .out0(y0), .out1(y1));
+endmodule
+)verilog");
+
+    const auto result = importVerilogFileIntoSimulationEngine(
+        verilogPath, *engine,
+        YosysRunnerConfig{
+            .executablePath = "yosys",
+            .topModuleName = std::string("top3"),
+        });
+
+    auto session =
+        Bess::GAppContext::getInstance().getSubSystem<Bess::ProjectSession>();
+    auto actionSys = ensureActionSubSystem();
+    auto rootScene = resetFreshScene(session);
+    ASSERT_NE(rootScene, nullptr);
+    const UUID rootSceneId = rootScene->getSceneId();
+
+    Bess::Pages::populateSceneFromVerilogImportResult(
+        result, session, *actionSys, rootSceneId);
+
+    // root + top3 + u_mid + u_leaf = 4 scenes
+    ASSERT_EQ(session->scenes().getScenes().size(), 4u);
+
+    auto &rootState = *rootScene->getSceneState();
+    const auto &rootReg = rootState.getRegistry();
+    const entt::entity topMod = findRootEntityByName(rootState, "top3", true);
+    ASSERT_TRUE(topMod != entt::null);
+    EXPECT_EQ(countRealPorts(rootState,
+                               topMod,
+                               Bess::SimEngine::PortDirection::input),
+              3u);
+    EXPECT_EQ(countRealPorts(rootState,
+                               topMod,
+                               Bess::SimEngine::PortDirection::output),
+              2u);
+
+    const auto topScene = session->scenes().getSceneWithId(
+        rootReg.get<Comps::Module>(topMod).innerSceneId);
+    ASSERT_NE(topScene, nullptr);
+    const entt::entity midMod =
+        findRootEntityByName(*topScene->getSceneState(), "u_mid", true);
+    ASSERT_TRUE(midMod != entt::null);
+
+    const auto midScene = session->scenes().getSceneWithId(
+        topScene->getSceneState()
+            ->getRegistry()
+            .get<Comps::Module>(midMod)
+            .innerSceneId);
+    ASSERT_NE(midScene, nullptr);
+    const entt::entity leafMod =
+        findRootEntityByName(*midScene->getSceneState(), "u_leaf", true);
+    ASSERT_TRUE(leafMod != entt::null);
+
+    const entt::entity pEnt = findRootEntityByName(rootState, "p");
+    const entt::entity qEnt = findRootEntityByName(rootState, "q");
+    const entt::entity rEnt = findRootEntityByName(rootState, "r");
+    ASSERT_TRUE(pEnt != entt::null);
+    ASSERT_TRUE(qEnt != entt::null);
+    ASSERT_TRUE(rEnt != entt::null);
+
+    const UUID pId = rootReg.get<Comps::Id>(pEnt).id;
+    const UUID qId = rootReg.get<Comps::Id>(qEnt).id;
+    const UUID rId = rootReg.get<Comps::Id>(rEnt).id;
+    const UUID y0SimId = result.topOutputComponents.at("y0");
+    const UUID y1SimId = result.topOutputComponents.at("y1");
+
+    auto checkSignals = [&]() {
+        namespace Act = Bess::Core::ActionSystem;
+        namespace ActP = Bess::Core::ActionSystem::Actions;
+        auto setBit = [&](const UUID &entId, bool high) {
+            PortState st{};
+            st.signalKind = SignalKind::digital;
+            st.state = high ? LogicState::high : LogicState::low;
+            ASSERT_TRUE(actionSys
+                            ->executeAction(
+                                "sim.set_input_state",
+                                Act::ActionExecCtx::forSceneId(session,
+                                                               rootSceneId),
+                                ActP::SetInputStatePayload{
+                                    .entityId = entId,
+                                    .portIdx = 0,
+                                    .state = st,
+                                })
+                            .ok);
+        };
+
+        setBit(pId, true);
+        setBit(qId, false);
+        setBit(rId, true);
+        EXPECT_TRUE(waitUntil([&]() {
+            const auto y0 = engine->getPortState(
+                digitalPort(y0SimId, Bess::SimEngine::PortDirection::input, 0));
+            const auto y1 = engine->getPortState(
+                digitalPort(y1SimId, Bess::SimEngine::PortDirection::input, 0));
+            return y0.getLogicState() == LogicState::high &&
+                   y1.getLogicState() == LogicState::high;
+        }));
+
+        setBit(qId, true);
+        EXPECT_TRUE(waitUntil([&]() {
+            const auto y0 = engine->getPortState(
+                digitalPort(y0SimId, Bess::SimEngine::PortDirection::input, 0));
+            const auto y1 = engine->getPortState(
+                digitalPort(y1SimId, Bess::SimEngine::PortDirection::input, 0));
+            return y0.getLogicState() == LogicState::low &&
+                   y1.getLogicState() == LogicState::low;
+        }));
+    };
+
+    checkSignals();
+
+    auto txn = session->getSubSystem<Bess::ProjectTx>();
+    ASSERT_NE(txn, nullptr);
+    ASSERT_TRUE(txn->canUndo());
+    txn->undo();
+    EXPECT_EQ(session->scenes().getScenes().size(), 1u);
+    txn->redo();
+    EXPECT_EQ(session->scenes().getScenes().size(), 4u);
+    checkSignals();
 
     std::filesystem::remove(verilogPath);
 }

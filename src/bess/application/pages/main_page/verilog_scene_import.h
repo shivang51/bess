@@ -1,19 +1,19 @@
 #pragma once
 
+#include "bess_core/project_session/project_session.h"
+#include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bverilog/sim_engine_importer.h"
+#include "common/bess_api.h"
+#include "common/bess_uuid.h"
 
-namespace Bess {
-    namespace Canvas {
-        class Scene;
-    }
-    namespace SimEngine {
-        class SimulationEngine;
-    }
-} // namespace Bess
+#include <memory>
 
 namespace Bess::Pages {
-    void populateSceneFromVerilogImportResult(
+    // Populates Scene (root scene + nested module scenes, boundary bridges,
+    // visual wires, and hierarchical layouts) strictly through ActionSubSystem.
+    BESS_API void populateSceneFromVerilogImportResult(
         const Verilog::SimEngineImportResult &result,
-        SimEngine::SimulationEngine &simEngine,
-        Canvas::Scene &scene);
-}
+        const std::shared_ptr<ProjectSession> &session,
+        Core::ActionSystem::ActionSubSystem &actionSys,
+        const UUID &rootSceneId = UUID::null);
+} // namespace Bess::Pages

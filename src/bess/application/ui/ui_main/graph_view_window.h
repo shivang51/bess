@@ -1,21 +1,29 @@
 #pragma once
 
 #include "common/bess_api.h"
-
+#include "common/bess_uuid.h"
+#include "sim_driver/sim_driver.h"
 #include "ui/ui_panel.h"
-#include <unordered_map>
+
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace Bess::UI {
-    struct BESS_API LabeledDigitalSignal {
+    struct BESS_API LabeledSignal {
         std::string name;
-        std::vector<std::pair<float, int>> values;
+        SimEngine::SignalKind kind = SimEngine::SignalKind::digital;
+        std::vector<std::pair<double, double>> samples;
+        std::string liveValueText;
     };
 
     struct BESS_API GraphViewWindowData {
-        int offset = 0;
-        std::unordered_map<int, std::pair<std::string, UUID>> graphs;
-        std::unordered_map<UUID, LabeledDigitalSignal> allSignals;
+        int nextTraceId = 0;
+        std::vector<std::pair<int, UUID>> traces;
+        bool autoFollow = true;
+        double xMin = 0.0;
+        double xMax = 10.0;
+        double windowSpan = 10.0;
     };
 
     class BESS_API GraphViewWindow : public Panel {
@@ -28,10 +36,11 @@ namespace Bess::UI {
         void destroy() override;
 
       private:
-        void plotDigitalSignals(
-            const std::string &plotName,
-            const std::unordered_map<UUID, LabeledDigitalSignal> &signals,
-            float plotHeight = 150.0f);
+        void plotSignals(
+            const std::vector<std::pair<int, LabeledSignal>> &signals,
+            double nowSec,
+            bool requestFitAll,
+            float plotHeight = 140.0f);
 
       private:
         static GraphViewWindowData s_data;

@@ -39,7 +39,6 @@ namespace Bess::UI {
     };
 
     struct BESS_API UIState {
-        SceneViewportPanel mainViewport{"MainViewport"};
         InternalData _internalData{};
     };
 
@@ -95,16 +94,10 @@ namespace Bess::UI {
         static void setTargetSceneViewportPanel(
             const std::shared_ptr<SceneViewportPanel> &panel);
 
-        static std::shared_ptr<Canvas::Scene> getHoveredViewportScene();
-        static std::shared_ptr<Canvas::Scene> getFocusedViewportScene();
-        static std::shared_ptr<Canvas::Scene> getActiveViewportScene();
-        static std::shared_ptr<Canvas::Scene> getTargetViewportScene();
-
         static void regExtPanelDock(const std::string &panelName,
                                     const Dock &dock);
 
       private:
-        static void drawProjectExplorer();
         static void drawMenubar();
         static void drawControlsBar();
         static void drawStatusbar();

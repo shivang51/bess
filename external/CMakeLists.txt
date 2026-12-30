@@ -107,6 +107,7 @@ target_include_directories(${PROJECT_NAME} PUBLIC
 		"${CMAKE_SOURCE_DIR}/external/stb_image/include"
 		"${CMAKE_SOURCE_DIR}/external/spdlog/include"
 		"${CMAKE_SOURCE_DIR}/external/libtess2/Include"
+		"${CMAKE_SOURCE_DIR}/external/entt/include"
 )
 
 target_compile_definitions(${PROJECT_NAME} PUBLIC

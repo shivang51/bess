@@ -130,12 +130,29 @@ namespace Bess::Canvas::UI {
     } // namespace
 
     UISceneComponent::UISceneComponent() {
-        GAppContext::getInstance()
-            .getSubSystem<Bess::EventSystem::EventDispatcher>()
-            ->sink<Bess::Events::ThemeChangeEvent>()
-            .connect([this](const Bess::Events::ThemeChangeEvent &e) {
+        auto &appCtx = GAppContext::getInstance();
+        if (!appCtx.hasSubSystem<Bess::EventSystem::EventDispatcher>()) {
+            return;
+        }
+        auto disp = appCtx.getSubSystem<Bess::EventSystem::EventDispatcher>();
+        if (!disp) {
+            return;
+        }
+        std::weak_ptr<bool> alive = m_alive;
+        disp->sink<Bess::Events::ThemeChangeEvent>().connect(
+            [this, alive](const Bess::Events::ThemeChangeEvent &e) {
+                auto guard = alive.lock();
+                if (!guard || !(*guard)) {
+                    return;
+                }
                 prepStyle(e.theme);
             });
+    }
+
+    UISceneComponent::~UISceneComponent() {
+        if (m_alive) {
+            *m_alive = false;
+        }
     }
 
     void applyCompConfig(const std::shared_ptr<UISceneComponent> &component,

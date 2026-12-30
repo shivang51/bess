@@ -1,13 +1,17 @@
 #include "dig_sim_driver.h"
+#include "../../safe_py_callable.h"
 #include "common/bess_assert.h"
+#include "common/logger.h"
 #include "common/types.h"
 #include "expression_evalutator/expr_evaluator.h"
 #include "sim_driver/event_based_sim_driver.h"
 #include "sim_driver/sim_driver.h"
 
+#include <exception>
 #include <pybind11/functional.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <utility>
 
 namespace py = pybind11;
 
@@ -49,6 +53,10 @@ class PyDigCompDef : public Bess::SimEngine::Drivers::Digital::DigCompDef,
     Json::Value toJson() const override {
         PYBIND11_OVERRIDE_NAME(Json::Value, DigCompDef, "to_json", toJson);
     }
+
+    void loadJson(const Json::Value &json) override {
+        PYBIND11_OVERRIDE_NAME(void, DigCompDef, "load_json", loadJson, json);
+    }
 };
 
 typedef std::shared_ptr<Bess::SimEngine::Drivers::Digital::DigCompSimData>
@@ -85,6 +93,40 @@ TSimFnDataPtr exprEvalSimFunc(const TSimFnDataPtr &simData) {
 
     return simData;
 }
+namespace {
+    Bess::SimEngine::Drivers::Digital::DigCompDef::TDigSimFn
+    wrapPyDigSimFn(py::object fn) {
+        if (fn.is_none()) {
+            return nullptr;
+        }
+        Bess::PyBindings::SafePyCallable safeFn(std::move(fn));
+        return [safeFn](const TSimFnDataPtr &simData) -> TSimFnDataPtr {
+            if (!safeFn || !Bess::PyBindings::isPythonRuntimeAlive()) {
+                if (simData) {
+                    simData->simDependants = false;
+                }
+                return simData;
+            }
+            py::gil_scoped_acquire gil;
+            try {
+                py::object res = (*safeFn.fn)(simData);
+                if (res.is_none()) {
+                    return simData;
+                }
+                return res.cast<TSimFnDataPtr>();
+            } catch (const py::error_already_set &e) {
+                BESS_ERROR("Python dig sim_fn failed: {}", e.what());
+            } catch (const std::exception &e) {
+                BESS_ERROR("Python dig sim_fn failed: {}", e.what());
+            }
+            if (simData) {
+                simData->simDependants = false;
+            }
+            return simData;
+        };
+    }
+} // namespace
+
 void bind_dig_sim_driver(py::module_ &m) {
     using namespace Bess::SimEngine::Drivers;
     using namespace Bess::SimEngine;
@@ -157,7 +199,7 @@ void bind_dig_sim_driver(py::module_ &m) {
         comp_def->setInputSlotsInfo(inputs);
         comp_def->setOutputSlotsInfo(outputs);
         comp_def->setPropDelay(prop_delay);
-        comp_def->setSimFn(sim_function.cast<Digital::DigCompDef::TDigSimFn>());
+        comp_def->setSimFn(wrapPyDigSimFn(sim_function));
         return comp_def;
     };
 
@@ -223,10 +265,12 @@ void bind_dig_sim_driver(py::module_ &m) {
             py::overload_cast<>(&Digital::DigCompDef::getAutoReschedule),
             py::overload_cast<const bool &>(
                 &Digital::DigCompDef::setAutoReschedule))
-        .def_property("sim_fn",
-                      py::overload_cast<>(&Digital::DigCompDef::getSimFn),
-                      py::overload_cast<const Digital::DigCompDef::TDigSimFn &>(
-                          &Digital::DigCompDef::setSimFn))
+        .def_property(
+            "sim_fn",
+            py::overload_cast<>(&Digital::DigCompDef::getSimFn),
+            [](Digital::DigCompDef &self, py::object fn) {
+                self.setSimFn(wrapPyDigSimFn(std::move(fn)));
+            })
         .def_property(
             "keep_io_count_eq",
             py::overload_cast<>(&Digital::DigCompDef::getKeepIOCountEq),
@@ -235,6 +279,7 @@ void bind_dig_sim_driver(py::module_ &m) {
         .def("compute_expressions_if_needed",
              &Digital::DigCompDef::computeExpressionsIfNeeded)
         .def("clone", &Digital::DigCompDef::clone)
+        .def("load_json", &Digital::DigCompDef::loadJson, py::arg("json"))
         .def("get_type_name", &Digital::DigCompDef::getTypeName);
 
     py::class_<Digital::DigSimComp,

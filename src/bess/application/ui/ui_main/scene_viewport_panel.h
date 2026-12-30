@@ -1,9 +1,10 @@
 #pragma once
 
 #include "bess_core/renderer/texture.h"
-#include "bess_core/scene/scene.h"
-#include "bess_core/scene/scene_ui/layout.h"
+#include "bess_core/scene/camera.h"
+#include "bess_core/scene/scene_base.h"
 #include "bess_core/viewport.h"
+#include "bess_core/viewport_client/viewport_client.h"
 #include "common/bess_api.h"
 #include "common/bess_uuid.h"
 #include "common/class_helpers.h"
@@ -13,7 +14,9 @@
 #include "ui/ui_panel.h"
 
 namespace Bess {
-    struct MouseButtonState;
+    namespace Core::Canvas {
+        class SchematicScene;
+    }
 } // namespace Bess
 
 namespace Bess::UI {
@@ -36,13 +39,14 @@ namespace Bess::UI {
         const glm::vec2 &getViewportPos() const;
         bool isHovered() const;
         bool isFocused() const;
-        bool
-        isAttachedToScene(const std::shared_ptr<Canvas::Scene> &scene) const;
+        bool isAttachedToScene(
+            const std::shared_ptr<Core::Canvas::ISceneBase> &scene) const;
         void focusCameraOnSelected();
 
         std::shared_ptr<Camera> getCamera() const;
+        glm::vec2 getSceneMousePos() const;
 
-        MAKE_GETTER_SETTER_WC(std::shared_ptr<Canvas::Scene>,
+        MAKE_GETTER_SETTER_WC(std::shared_ptr<Core::Canvas::ISceneBase>,
                               AttachedScene,
                               m_attachedScene,
                               onSceneAttached);
@@ -60,14 +64,9 @@ namespace Bess::UI {
         void updateAttachedSceneId(const UUID &sceneId);
 
       private:
-        void updateScene(TimeMs ts);
-
-        void updatePickingIds(bool mouseMoved);
-
         void handleMouseMove(const glm::vec2 &mousePos);
-        void releaseMouseButtonOutsideViewport(
-            const MouseButtonState &mouseBtnState);
         void applySceneCursor();
+        void resetSceneCursor();
 
         bool isInsideViewport(const glm::vec2 &pos) const;
         bool hasRenderableViewport() const;
@@ -76,35 +75,14 @@ namespace Bess::UI {
         void drawTopLeftControls();
         void drawBottomControls() const;
 
-        void deleteSelComps();
+        void deleteSelected();
         void selectNets();
 
       private:
-        struct PendingPickingReadback {
-            uint32_t x = 0;
-            uint32_t y = 0;
-            uint32_t width = 0;
-            uint32_t height = 0;
-            bool active = false;
-
-            bool matches(uint32_t otherX,
-                         uint32_t otherY,
-                         uint32_t otherWidth,
-                         uint32_t otherHeight) const {
-                return active && x == otherX && y == otherY &&
-                       width == otherWidth && height == otherHeight;
-            }
-
-            void clear() {
-                *this = {};
-            }
-        };
-
         void onSceneAttached();
 
-        void updateNets();
-
-        glm::vec2 getSceneMousePos();
+        void updatePointer();
+        void setEdgePanCursorHidden(bool hidden);
 
         static constexpr ImGuiWindowFlags NO_MOVE_FLAGS =
             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
@@ -112,19 +90,19 @@ namespace Bess::UI {
             ImGuiWindowFlags_NoDecoration;
 
       private:
-        bool m_isfirstTimeDraw;
         bool m_isViewportHovered = false;
-        ImVec2 m_localPos;
+        bool m_ownsPointer = false;
+        bool m_pointerCaptured = false;
+        bool m_edgePanCursorHidden = false;
         std::string m_viewportName;
         bool m_isResized = false;
-        UUID m_nextSceneId = UUID::null;
-        std::shared_ptr<Canvas::Scene> m_attachedScene;
+        glm::vec2 m_contextPopupWorldPos{0.f};
+        std::shared_ptr<Core::Canvas::ISceneBase> m_attachedScene;
+        std::shared_ptr<Core::Canvas::SchematicScene> m_schematicScene;
         std::shared_ptr<Core::Renderer::ITexture> m_sceneTexture = nullptr;
         std::shared_ptr<Core::Renderer::ITexture> m_pickingTexture = nullptr;
         std::shared_ptr<Camera> m_camera = nullptr;
-        uint32_t m_gridShader = 0;
         std::shared_ptr<Core::Viewport::ViewportContext> m_viewportCtx;
-        PendingPickingReadback m_pendingSelectionReadback;
-        std::vector<const Canvas::SceneState *> m_rootToSceneStatePtrs;
+        Core::ViewportClient m_client;
     };
 } // namespace Bess::UI

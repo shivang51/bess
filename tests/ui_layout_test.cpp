@@ -14,8 +14,6 @@
 #include "bess_core/scene/scene_ui/controls/text_box_comp.h"
 #include "bess_core/scene/scene_ui/layout.h"
 #include "bess_core/scene/scene_ui/ui_view.h"
-#include "bess_core/scene/widgets/scene_widgets.h"
-#include "bess_core/scene/widgets/scene_widgets_internal.h"
 #include "bess_core/style/bess_theme.h"
 #include "common/bess_uuid.h"
 #include "common/logger.h"
@@ -102,6 +100,7 @@ namespace {
             const Bess::Core::Renderer::TextureReadbackRegion &) override {
         }
         [[nodiscard]] bool tryGetPickingIds(
+            Bess::Core::Renderer::TextureHandle,
             Bess::Core::Renderer::PickingReadbackResult &) override {
             return false;
         }
@@ -215,17 +214,6 @@ namespace {
         };
     }
 
-    Bess::SceneDrawContext textBoxDrawContext(
-        Bess::Canvas::SceneState &sceneState,
-        const std::shared_ptr<LayoutTestRenderer2D> &renderer,
-        Bess::Canvas::SceneWidgets::SceneWidgetsState &widgetsState) {
-        return {
-            .sceneState = &sceneState,
-            .renderer = renderer,
-            .sceneWidgetsState = &widgetsState,
-        };
-    }
-
     Bess::SceneDrawContext
     uiDrawContext(Bess::Canvas::SceneState &sceneState,
                   const std::shared_ptr<LayoutTestRenderer2D> &renderer) {
@@ -233,38 +221,6 @@ namespace {
             .sceneState = &sceneState,
             .renderer = renderer,
         };
-    }
-
-    Bess::Canvas::SceneWidgets::TextBoxResult
-    drawTextBox(Bess::SceneDrawContext &context,
-                const Bess::PickingId &id,
-                std::string &value) {
-        return Bess::Canvas::SceneWidgets::textBox(
-            id, &value, {0.f, 0.f, 0.f}, {180.f, 24.f}, context);
-    }
-
-    glm::vec2
-    textBoxCursorPointer(const std::shared_ptr<LayoutTestRenderer2D> &renderer,
-                         std::string_view text,
-                         size_t cursor) {
-        constexpr float textBoxLeft = -90.f + 4.f;
-        cursor = std::min(cursor, text.size());
-        const auto prefix = text.substr(0, cursor);
-        return {
-            textBoxLeft + renderer->measureText(prefix, {.fontSize = 8.f}).x,
-            0.f,
-        };
-    }
-
-    void focusTextBox(Bess::SceneDrawContext &context,
-                      Bess::Canvas::SceneWidgets::SceneWidgetsState &widgets,
-                      const Bess::PickingId &id,
-                      std::string &value) {
-        drawTextBox(context, id, value);
-        Bess::Canvas::SceneWidgets::queuePress(&widgets, id, {86.f, 0.f});
-        drawTextBox(context, id, value);
-        Bess::Canvas::SceneWidgets::queueRelease(&widgets, id, {86.f, 0.f});
-        drawTextBox(context, id, value);
     }
 
     Bess::SceneUIPrepareCtx
@@ -568,8 +524,7 @@ TEST_F(UiLayoutTests, IntTextBoxRejectsOverflowingEdits) {
     input.setValue(5);
 
     int invalidCount = 0;
-    input.setInvalidCallback(
-        [&](const std::string &) { ++invalidCount; });
+    input.setInvalidCallback([&](const std::string &) { ++invalidCount; });
     input.onFocusGained({});
     for (const char32_t codepoint : std::u32string_view(U"2147483648")) {
         EXPECT_TRUE(input.onKeyEvent(textInputEvent(codepoint)));
@@ -906,42 +861,40 @@ TEST_F(UiLayoutTests, ScalarAndTextBoxUseTheSameCursorThickness) {
     textBox.onDraw(drawCtx);
     ASSERT_FALSE(renderer->quads.empty());
 
-    EXPECT_FLOAT_EQ(scalarCursorWidth,
-                    Bess::Canvas::UI::kTextBoxCursorWidth);
+    EXPECT_FLOAT_EQ(scalarCursorWidth, Bess::Canvas::UI::kTextBoxCursorWidth);
     EXPECT_FLOAT_EQ(scalarCursorWidth, renderer->quads.back().size.x);
 }
 
 TEST_F(UiLayoutTests, TextBoxCursorMovesBeforeHorizontalViewportScrolls) {
     const auto renderer = std::make_shared<LayoutTestRenderer2D>();
     const Bess::Core::Renderer::FontProps fontProps{.fontSize = 8.f};
-    const float viewportWidth =
-        renderer->measureText("6789", fontProps).x;
+    const float viewportWidth = renderer->measureText("6789", fontProps).x;
 
     Bess::Canvas::UI::TextBoxContext input;
     input.focus("0123456789", 64);
 
-    const auto initialRange = input.visibleRangeForCursor(
-        renderer, viewportWidth, fontProps);
+    const auto initialRange =
+        input.visibleRangeForCursor(renderer, viewportWidth, fontProps);
     ASSERT_GT(initialRange.first, 0u);
     ASSERT_EQ(input.cursorPos(), 10u);
 
     while (input.cursorPos() > initialRange.first) {
         input.handleEvent(keyEvent(Bess::KeyCode::arrowLeft));
-        const auto range = input.visibleRangeForCursor(
-            renderer, viewportWidth, fontProps);
+        const auto range =
+            input.visibleRangeForCursor(renderer, viewportWidth, fontProps);
         EXPECT_EQ(range.first, initialRange.first);
     }
 
     ASSERT_EQ(input.cursorPos(), initialRange.first);
     input.handleEvent(keyEvent(Bess::KeyCode::arrowLeft));
-    const auto scrolledRange = input.visibleRangeForCursor(
-        renderer, viewportWidth, fontProps);
+    const auto scrolledRange =
+        input.visibleRangeForCursor(renderer, viewportWidth, fontProps);
     EXPECT_LT(scrolledRange.first, initialRange.first);
     EXPECT_EQ(scrolledRange.first, input.cursorPos());
 
     input.handleEvent(keyEvent(Bess::KeyCode::arrowRight));
-    const auto movedRightRange = input.visibleRangeForCursor(
-        renderer, viewportWidth, fontProps);
+    const auto movedRightRange =
+        input.visibleRangeForCursor(renderer, viewportWidth, fontProps);
     EXPECT_EQ(movedRightRange.first, scrolledRange.first);
 }
 
@@ -949,8 +902,7 @@ TEST_F(UiLayoutTests, TextBoxDrawsCaretRelativeToVisibleText) {
     Bess::Canvas::SceneState sceneState;
     const auto renderer = std::make_shared<LayoutTestRenderer2D>();
     const Bess::Core::Renderer::FontProps fontProps{.fontSize = 8.f};
-    const float viewportWidth =
-        renderer->measureText("6789", fontProps).x;
+    const float viewportWidth = renderer->measureText("6789", fontProps).x;
 
     Bess::Canvas::UI::TextBoxComp input;
     input.setValue("0123456789");
@@ -1009,14 +961,14 @@ TEST_F(UiLayoutTests, DropdownChevronRespectsCustomWidth) {
         chevronNode->getDrawPos().x + (chevronNode->getDrawSize().x * 0.5f);
     EXPECT_LE(chevronRight, dropdownRight - dropdownNode->getPadding().right);
 
-    const float dropdownTop = dropdownNode->getDrawPos().y -
-                              (dropdownNode->getDrawSize().y * 0.5f);
-    const float dropdownBottom = dropdownNode->getDrawPos().y +
-                                 (dropdownNode->getDrawSize().y * 0.5f);
-    const float chevronTop = chevronNode->getDrawPos().y -
-                             (chevronNode->getDrawSize().y * 0.5f);
-    const float chevronBottom = chevronNode->getDrawPos().y +
-                                (chevronNode->getDrawSize().y * 0.5f);
+    const float dropdownTop =
+        dropdownNode->getDrawPos().y - (dropdownNode->getDrawSize().y * 0.5f);
+    const float dropdownBottom =
+        dropdownNode->getDrawPos().y + (dropdownNode->getDrawSize().y * 0.5f);
+    const float chevronTop =
+        chevronNode->getDrawPos().y - (chevronNode->getDrawSize().y * 0.5f);
+    const float chevronBottom =
+        chevronNode->getDrawPos().y + (chevronNode->getDrawSize().y * 0.5f);
     EXPECT_GE(chevronTop, dropdownTop + dropdownNode->getPadding().top);
     EXPECT_LE(chevronBottom,
               dropdownBottom - dropdownNode->getPadding().bottom);
@@ -1209,14 +1161,13 @@ TEST_F(UiLayoutTests, UIStyleShadowAppliesToBaseAndCustomFrameControls) {
                             Bess::Canvas::UI::UIElementStyle{
                                 .shadow = shadow,
                             });
-    auto progress =
-        ui.progressBar("load",
-                       0.5f,
-                       0.f,
-                       1.f,
-                       Bess::Canvas::UI::UIElementStyle{
-                           .shadow = shadow,
-                       });
+    auto progress = ui.progressBar("load",
+                                   0.5f,
+                                   0.f,
+                                   1.f,
+                                   Bess::Canvas::UI::UIElementStyle{
+                                       .shadow = shadow,
+                                   });
     progress->setShowLabel(false);
     progress->setShowValue(false);
     auto tree = ui.treeNode("tree",
@@ -1268,12 +1219,12 @@ TEST_F(UiLayoutTests, ToggleButtonRespectsConfiguredBorderAndShadowStyle) {
     const auto renderer = std::make_shared<LayoutTestRenderer2D>();
     const auto shadow = testShadow();
 
-    auto toggle = ui.toggleButton("toggle",
-                                  Bess::Canvas::UI::UIElementStyle{
-                                      .shadow = shadow,
-                                      .borderSize =
-                                          Bess::Core::Style::BorderSize(2.f),
-                                  });
+    auto toggle =
+        ui.toggleButton("toggle",
+                        Bess::Canvas::UI::UIElementStyle{
+                            .shadow = shadow,
+                            .borderSize = Bess::Core::Style::BorderSize(2.f),
+                        });
     toggle->setShowLabel(false);
 
     auto prepareCtx = uiPrepareContext(sceneState, renderer);
@@ -1332,8 +1283,7 @@ TEST_F(UiLayoutTests, ToggleButtonTrackStaysAboveTransparentParentRow) {
 
     size_t toggleQuadCount = 0;
     for (const auto &quad : renderer->quads) {
-        if (quad.id.runtimeId != toggle->getRuntimeId() ||
-            quad.id.info != 1u) {
+        if (quad.id.runtimeId != toggle->getRuntimeId() || quad.id.info != 1u) {
             continue;
         }
         ++toggleQuadCount;
@@ -1887,104 +1837,6 @@ TEST_F(UiLayoutTests, EditableLabelCommitsEditOnBlur) {
     EXPECT_EQ(changedCount, 1);
 }
 
-TEST_F(UiLayoutTests, SceneTextBoxSupportsCtrlCopyCutPasteAndSelectAll) {
-    Bess::Canvas::SceneState sceneState;
-    Bess::Canvas::SceneWidgets::SceneWidgetsState widgets;
-    const auto renderer = std::make_shared<LayoutTestRenderer2D>();
-    auto context = textBoxDrawContext(sceneState, renderer, widgets);
-
-    const auto id = Bess::PickingId::forWidget(0x101);
-    std::string value = "alpha beta";
-    focusTextBox(context, widgets, id, value);
-
-    auto evt = keyEvent(Bess::KeyCode::a, true);
-    EXPECT_TRUE(Bess::Canvas::SceneWidgets::queueKey(&widgets, evt));
-
-    evt = keyEvent(Bess::KeyCode::c, true);
-    EXPECT_TRUE(Bess::Canvas::SceneWidgets::queueKey(&widgets, evt));
-
-    evt = keyEvent(Bess::KeyCode::x, true);
-    EXPECT_TRUE(Bess::Canvas::SceneWidgets::queueKey(&widgets, evt));
-    auto result = drawTextBox(context, id, value);
-    EXPECT_TRUE(result.changed);
-    EXPECT_EQ(value, "");
-
-    evt = keyEvent(Bess::KeyCode::v, true);
-    EXPECT_TRUE(Bess::Canvas::SceneWidgets::queueKey(&widgets, evt));
-    result = drawTextBox(context, id, value);
-    EXPECT_TRUE(result.changed);
-    EXPECT_EQ(value, "alpha beta");
-}
-
-TEST_F(UiLayoutTests, SceneTextBoxReplacesKeyboardSelection) {
-    Bess::Canvas::SceneState sceneState;
-    Bess::Canvas::SceneWidgets::SceneWidgetsState widgets;
-    const auto renderer = std::make_shared<LayoutTestRenderer2D>();
-    auto context = textBoxDrawContext(sceneState, renderer, widgets);
-
-    const auto id = Bess::PickingId::forWidget(0x102);
-    std::string value = "abcd";
-    focusTextBox(context, widgets, id, value);
-
-    auto evt = keyEvent(Bess::KeyCode::arrowLeft, false, true);
-    EXPECT_TRUE(Bess::Canvas::SceneWidgets::queueKey(&widgets, evt));
-    EXPECT_TRUE(Bess::Canvas::SceneWidgets::queueKey(&widgets, evt));
-
-    auto textEvt = textInputEvent(U'X');
-    EXPECT_TRUE(Bess::Canvas::SceneWidgets::queueKey(&widgets, textEvt));
-
-    const auto result = drawTextBox(context, id, value);
-    EXPECT_TRUE(result.changed);
-    EXPECT_EQ(value, "abX");
-}
-
-TEST_F(UiLayoutTests, SceneTextBoxReplacesPointerSelection) {
-    Bess::Canvas::SceneState sceneState;
-    Bess::Canvas::SceneWidgets::SceneWidgetsState widgets;
-    const auto renderer = std::make_shared<LayoutTestRenderer2D>();
-    auto context = textBoxDrawContext(sceneState, renderer, widgets);
-
-    const auto id = Bess::PickingId::forWidget(0x104);
-    std::string value = "abcdef";
-    focusTextBox(context, widgets, id, value);
-
-    auto pointer = textBoxCursorPointer(renderer, value, 1);
-    Bess::Canvas::SceneWidgets::queuePress(&widgets, id, pointer);
-    drawTextBox(context, id, value);
-
-    pointer = textBoxCursorPointer(renderer, value, 4);
-    Bess::Canvas::SceneWidgets::queuePointerMove(&widgets, pointer);
-    drawTextBox(context, id, value);
-
-    Bess::Canvas::SceneWidgets::queueRelease(&widgets, id, pointer);
-    drawTextBox(context, id, value);
-
-    auto textEvt = textInputEvent(U'Z');
-    EXPECT_TRUE(Bess::Canvas::SceneWidgets::queueKey(&widgets, textEvt));
-
-    const auto result = drawTextBox(context, id, value);
-    EXPECT_TRUE(result.changed);
-    EXPECT_EQ(value, "aZef");
-}
-
-TEST_F(UiLayoutTests, SceneTextBoxSupportsCtrlWordDeletion) {
-    Bess::Canvas::SceneState sceneState;
-    Bess::Canvas::SceneWidgets::SceneWidgetsState widgets;
-    const auto renderer = std::make_shared<LayoutTestRenderer2D>();
-    auto context = textBoxDrawContext(sceneState, renderer, widgets);
-
-    const auto id = Bess::PickingId::forWidget(0x103);
-    std::string value = "alpha beta";
-    focusTextBox(context, widgets, id, value);
-
-    auto evt = keyEvent(Bess::KeyCode::backspace, true);
-    EXPECT_TRUE(Bess::Canvas::SceneWidgets::queueKey(&widgets, evt));
-
-    const auto result = drawTextBox(context, id, value);
-    EXPECT_TRUE(result.changed);
-    EXPECT_EQ(value, "alpha ");
-}
-
 TEST_F(UiLayoutTests, UINodeLayout) {
     Bess::Canvas::UI::UINodeRegistry registry;
 
@@ -2514,4 +2366,65 @@ TEST_F(UiLayoutTests, UINodeSameValueSettersDoNotInvalidateCleanTree) {
 
     EXPECT_FALSE(rootNode->getSizeDirty());
     EXPECT_FALSE(rootNode->getPosDirty());
+}
+
+TEST_F(UiLayoutTests, UINodeRootWorldPositionDoesNotOscillateFractionalLayout) {
+    Bess::Canvas::UI::UINodeRegistry registry;
+
+    auto *rootNode = registry.addNode(Bess::UUID());
+    auto *rowNode = registry.addNode(Bess::UUID());
+    auto *childNode = registry.addNode(Bess::UUID());
+    ASSERT_NE(rootNode, nullptr);
+    ASSERT_NE(rowNode, nullptr);
+    ASSERT_NE(childNode, nullptr);
+
+    rootNode->setDirection(Bess::Canvas::UI::LayoutDirection::vertical);
+    setFitContent(*rootNode);
+    rowNode->setDirection(Bess::Canvas::UI::LayoutDirection::horizontal);
+    setFitContent(*rowNode);
+    setPointSize(*childNode, glm::vec2(113.4f, 64.4f));
+
+    rowNode->addChild(childNode);
+    rootNode->addChild(rowNode);
+
+    rootNode->measure(registry, Bess::UUID::null);
+    const glm::vec2 baselineSize = rootNode->getDrawSize();
+    EXPECT_NEAR(baselineSize.x, 113.4f, 1e-3f);
+    EXPECT_NEAR(baselineSize.y, 64.4f, 1e-3f);
+
+    const std::array<glm::vec2, 12> basePositions = {
+        glm::vec2{100.0f, 50.0f},
+        glm::vec2{100.1f, 50.1f},
+        glm::vec2{100.2f, 50.2f},
+        glm::vec2{100.3f, 50.3f},
+        glm::vec2{100.4f, 50.4f},
+        glm::vec2{100.5f, 50.5f},
+        glm::vec2{100.6f, 50.6f},
+        glm::vec2{100.7f, 50.7f},
+        glm::vec2{100.8f, 50.8f},
+        glm::vec2{100.9f, 50.9f},
+        glm::vec2{-50.37f, -12.63f},
+        glm::vec2{-0.8f, 342.8f},
+    };
+
+    for (const glm::vec2 &base : basePositions) {
+        glm::vec2 anchor = base + (rootNode->getDrawSize() * 0.5f);
+        rootNode->setPos(anchor);
+        rootNode->measure(registry, Bess::UUID::null);
+
+        const glm::vec2 settledSize = rootNode->getDrawSize();
+        const glm::vec2 settledPos = rootNode->getCachedPos();
+        EXPECT_NEAR(settledSize.x, baselineSize.x, 1e-4f);
+        EXPECT_NEAR(settledSize.y, baselineSize.y, 1e-4f);
+
+        for (int frame = 0; frame < 20; ++frame) {
+            anchor = base + (rootNode->getDrawSize() * 0.5f);
+            rootNode->setPos(anchor);
+            rootNode->measure(registry, Bess::UUID::null);
+            EXPECT_FLOAT_EQ(rootNode->getDrawSize().x, settledSize.x);
+            EXPECT_FLOAT_EQ(rootNode->getDrawSize().y, settledSize.y);
+            EXPECT_FLOAT_EQ(rootNode->getCachedPos().x, settledPos.x);
+            EXPECT_FLOAT_EQ(rootNode->getCachedPos().y, settledPos.y);
+        }
+    }
 }

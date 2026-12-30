@@ -78,6 +78,15 @@ namespace Bess::Wgpu {
             return instance;
         }
 
+        bool samePathInstance(const PathInstance &a,
+                              const PathInstance &b) noexcept {
+            return a.position[0] == b.position[0] &&
+                   a.position[1] == b.position[1] &&
+                   a.position[2] == b.position[2] &&
+                   a.scale[0] == b.scale[0] && a.scale[1] == b.scale[1] &&
+                   a.rotation == b.rotation && a.flags == b.flags;
+        }
+
         float pathObjectScale(const PathProps &props) {
             return std::max(std::abs(props.scale.x), std::abs(props.scale.y));
         }
@@ -731,7 +740,8 @@ namespace Bess::Wgpu {
                             const glm::vec2 &capDirection,
                             const PathProps &props,
                             const StrokeMeshParams &mesh,
-                            float halfWidth) {
+                            float halfWidth,
+                            std::vector<PathCoverVertex> *fringeVertices = nullptr) {
             constexpr float pi = std::numbers::pi_v<float>;
             const glm::vec2 dir = safeNormalize(capDirection);
             const int segments =
@@ -740,6 +750,8 @@ namespace Bess::Wgpu {
                 return;
             }
 
+            std::vector<PathCoverVertex> &fringeOut =
+                fringeVertices ? *fringeVertices : vertices;
             glm::vec2 normal = -perpendicular(dir);
             const glm::vec2 finalNormal = perpendicular(dir);
             const float step = pi / static_cast<float>(segments);
@@ -756,7 +768,7 @@ namespace Bess::Wgpu {
                     center + normal * (halfWidth + mesh.fringe);
                 appendStrokeTriangle(
                     vertices, center, prevInner, nextInner, props);
-                appendStrokeTriangle(vertices,
+                appendStrokeTriangle(fringeOut,
                                      prevInner,
                                      prevOuter,
                                      nextInner,
@@ -764,71 +776,7 @@ namespace Bess::Wgpu {
                                      1.f,
                                      0.f,
                                      1.f);
-                appendStrokeTriangle(vertices,
-                                     nextInner,
-                                     prevOuter,
-                                     nextOuter,
-                                     props,
-                                     1.f,
-                                     0.f,
-                                     0.f);
-                prevInner = nextInner;
-                prevOuter = nextOuter;
-            }
-        }
-
-        void appendRoundCap(std::vector<PathCoverVertex> &vertices,
-                            const glm::vec2 &center,
-                            const glm::vec2 &capDirection,
-                            const PathProps &props,
-                            const StrokeMeshParams &mesh) {
-            appendRoundCap(
-                vertices, center, capDirection, props, mesh, mesh.halfWidth);
-        }
-
-        void appendRoundJoin(std::vector<PathCoverVertex> &vertices,
-                             const glm::vec2 &center,
-                             const glm::vec2 &prevOuterNormal,
-                             const glm::vec2 &nextOuterNormal,
-                             const PathProps &props,
-                             const StrokeMeshParams &mesh) {
-            float delta =
-                std::atan2((prevOuterNormal.x * nextOuterNormal.y) -
-                               (prevOuterNormal.y * nextOuterNormal.x),
-                           glm::dot(prevOuterNormal, nextOuterNormal));
-            if (std::abs(delta) < 0.0001f) {
-                return;
-            }
-
-            const int segments =
-                roundArcSegmentCount(delta, mesh.halfWidth, mesh, 1, 96);
-            if (segments == 0) {
-                return;
-            }
-            const float step = delta / static_cast<float>(segments);
-            const float stepSin = std::sin(step);
-            const float stepCos = std::cos(step);
-            glm::vec2 normal = prevOuterNormal;
-            glm::vec2 prevInner = center + prevOuterNormal * mesh.halfWidth;
-            glm::vec2 prevOuter =
-                center + prevOuterNormal * (mesh.halfWidth + mesh.fringe);
-            for (int i = 1; i <= segments; ++i) {
-                normal = i == segments ? nextOuterNormal
-                                       : rotateVector(normal, stepSin, stepCos);
-                glm::vec2 nextInner = center + normal * mesh.halfWidth;
-                glm::vec2 nextOuter =
-                    center + normal * (mesh.halfWidth + mesh.fringe);
-                appendStrokeTriangle(
-                    vertices, center, prevInner, nextInner, props);
-                appendStrokeTriangle(vertices,
-                                     prevInner,
-                                     prevOuter,
-                                     nextInner,
-                                     props,
-                                     1.f,
-                                     0.f,
-                                     1.f);
-                appendStrokeTriangle(vertices,
+                appendStrokeTriangle(fringeOut,
                                      nextInner,
                                      prevOuter,
                                      nextOuter,
@@ -848,7 +796,8 @@ namespace Bess::Wgpu {
                              float prevHalfWidth,
                              float nextHalfWidth,
                              const PathProps &props,
-                             const StrokeMeshParams &mesh) {
+                             const StrokeMeshParams &mesh,
+                             std::vector<PathCoverVertex> *fringeVertices = nullptr) {
             float delta =
                 std::atan2((prevOuterNormal.x * nextOuterNormal.y) -
                                (prevOuterNormal.y * nextOuterNormal.x),
@@ -863,6 +812,8 @@ namespace Bess::Wgpu {
             if (segments == 0) {
                 return;
             }
+            std::vector<PathCoverVertex> &fringeOut =
+                fringeVertices ? *fringeVertices : vertices;
             const float step = delta / static_cast<float>(segments);
             const float stepSin = std::sin(step);
             const float stepCos = std::cos(step);
@@ -882,7 +833,7 @@ namespace Bess::Wgpu {
                     center + normal * (halfWidth + mesh.fringe);
                 appendStrokeTriangle(
                     vertices, center, prevInner, nextInner, props);
-                appendStrokeTriangle(vertices,
+                appendStrokeTriangle(fringeOut,
                                      prevInner,
                                      prevOuter,
                                      nextInner,
@@ -890,7 +841,7 @@ namespace Bess::Wgpu {
                                      1.f,
                                      0.f,
                                      1.f);
-                appendStrokeTriangle(vertices,
+                appendStrokeTriangle(fringeOut,
                                      nextInner,
                                      prevOuter,
                                      nextOuter,
@@ -903,289 +854,386 @@ namespace Bess::Wgpu {
             }
         }
 
-        void appendStrokeJoin(std::vector<PathCoverVertex> &vertices,
-                              const glm::vec2 &center,
-                              const glm::vec2 &prevDir,
-                              const glm::vec2 &nextDir,
-                              const PathProps &props,
-                              const StrokeMeshParams &mesh) {
-            const float turn =
-                (prevDir.x * nextDir.y) - (prevDir.y * nextDir.x);
-            if (std::abs(turn) < 0.0001f) {
+        struct RibbonSegmentQuad {
+            glm::vec2 dir{1.f, 0.f};
+            glm::vec2 normal{0.f, 1.f};
+            float length = 0.f;
+            glm::vec2 startLeft{0.f};
+            glm::vec2 startRight{0.f};
+            glm::vec2 endLeft{0.f};
+            glm::vec2 endRight{0.f};
+            glm::vec2 startOuterLeft{0.f};
+            glm::vec2 startOuterRight{0.f};
+            glm::vec2 endOuterLeft{0.f};
+            glm::vec2 endOuterRight{0.f};
+        };
+
+        void appendRibbonStroke(std::vector<PathCoverVertex> &vertices,
+                                std::vector<StyledStrokeSegment> &segments,
+                                bool closed,
+                                const PathProps &props,
+                                const StrokeMeshParams &mesh) {
+            constexpr float epsilon = 0.0001f;
+            if (segments.empty()) {
                 return;
             }
 
-            const glm::vec2 prevNormal = perpendicular(prevDir);
-            const glm::vec2 nextNormal = perpendicular(nextDir);
-            const glm::vec2 prevLeft = center + prevNormal * mesh.halfWidth;
-            const glm::vec2 prevRight = center - prevNormal * mesh.halfWidth;
-            const glm::vec2 nextLeft = center + nextNormal * mesh.halfWidth;
-            const glm::vec2 nextRight = center - nextNormal * mesh.halfWidth;
-
-            appendStrokeTriangle(vertices, center, prevLeft, nextLeft, props);
-            appendStrokeTriangle(vertices, center, nextRight, prevRight, props);
-
-            const float side = turn > 0.f ? -1.f : 1.f;
-            const glm::vec2 prevOuterNormal = prevNormal * side;
-            const glm::vec2 nextOuterNormal = nextNormal * side;
-            const glm::vec2 prevOuter =
-                center + prevOuterNormal * mesh.halfWidth;
-            const glm::vec2 nextOuter =
-                center + nextOuterNormal * mesh.halfWidth;
-
-            if (props.lineJoin == Core::Renderer::PathLineJoin::Round) {
-                appendRoundJoin(vertices,
-                                center,
-                                prevOuterNormal,
-                                nextOuterNormal,
-                                props,
-                                mesh);
-                return;
+            if (closed && segments.size() < 2) {
+                closed = false;
             }
 
-            if (props.lineJoin == Core::Renderer::PathLineJoin::Miter) {
-                glm::vec2 miter = prevOuterNormal + nextOuterNormal;
-                if (glm::length(miter) > 0.0001f) {
-                    miter = safeNormalize(miter);
-                    const float denom = glm::dot(miter, nextOuterNormal);
-                    if (std::abs(denom) > 0.0001f) {
-                        const float miterLength = mesh.halfWidth / denom;
-                        const float limit =
-                            mesh.halfWidth * std::max(props.miterLimit, 1.f);
-                        if (std::abs(miterLength) <= limit) {
-                            const glm::vec2 miterPoint =
-                                center + miter * miterLength;
-                            appendStrokeTriangle(vertices,
-                                                 prevOuter,
-                                                 miterPoint,
-                                                 nextOuter,
-                                                 props);
-                            return;
-                        }
+            const glm::vec2 startCapCenter = segments.front().from;
+            const glm::vec2 endCapCenter = segments.back().to;
+            const glm::vec2 startDir =
+                safeNormalize(segments.front().to - segments.front().from);
+            const glm::vec2 endDir =
+                safeNormalize(segments.back().to - segments.back().from);
+            const float startHalfWidth = segments.front().fromHalfWidth;
+            const float endHalfWidth = segments.back().toHalfWidth;
+
+            if (!closed &&
+                props.lineCap == Core::Renderer::PathLineCap::Square) {
+                segments.front().from -= startDir * startHalfWidth;
+                segments.back().to += endDir * endHalfWidth;
+            }
+
+            const size_t segmentCount = segments.size();
+            const size_t joinCount =
+                closed ? segmentCount
+                       : (segmentCount > 1 ? segmentCount - 1 : 0);
+
+            std::vector<RibbonSegmentQuad> quads(segmentCount);
+            for (size_t i = 0; i < segmentCount; ++i) {
+                const StyledStrokeSegment &seg = segments[i];
+                const glm::vec2 delta = seg.to - seg.from;
+                const float len = glm::length(delta);
+                if (len <= epsilon) {
+                    continue;
+                }
+                RibbonSegmentQuad &q = quads[i];
+                q.length = len;
+                q.dir = delta / len;
+                q.normal = perpendicular(q.dir);
+
+                const glm::vec2 fromIn = q.normal * seg.fromHalfWidth;
+                const glm::vec2 toIn = q.normal * seg.toHalfWidth;
+                const glm::vec2 fromOut =
+                    q.normal * (seg.fromHalfWidth + mesh.fringe);
+                const glm::vec2 toOut =
+                    q.normal * (seg.toHalfWidth + mesh.fringe);
+
+                q.startLeft = seg.from + fromIn;
+                q.startRight = seg.from - fromIn;
+                q.endLeft = seg.to + toIn;
+                q.endRight = seg.to - toIn;
+                q.startOuterLeft = seg.from + fromOut;
+                q.startOuterRight = seg.from - fromOut;
+                q.endOuterLeft = seg.to + toOut;
+                q.endOuterRight = seg.to - toOut;
+            }
+
+            // Emit solid core triangles first and AA fringe triangles after so
+            // stencil-guarded translucent strokes always let the solid core win
+            // over overlapping AA fringes at tight hairpins or crossings.
+            std::vector<PathCoverVertex> fringeVertices;
+            fringeVertices.reserve(segmentCount * 12u);
+
+            // Build non-overlapping joins: smooth bends share a watertight miter
+            // seam; sharper bends share the inner seam and emit disjoint bridge
+            // + outer join triangles so translucent strokes never double-blend.
+            for (size_t join = 0; join < joinCount; ++join) {
+                const size_t prevIdx = join;
+                const size_t nextIdx = (join + 1) % segmentCount;
+                const StyledStrokeSegment &prevSeg = segments[prevIdx];
+                const StyledStrokeSegment &nextSeg = segments[nextIdx];
+                RibbonSegmentQuad &prevQ = quads[prevIdx];
+                RibbonSegmentQuad &nextQ = quads[nextIdx];
+                if (prevQ.length <= epsilon || nextQ.length <= epsilon ||
+                    glm::distance(prevSeg.to, nextSeg.from) > epsilon) {
+                    continue;
+                }
+
+                const glm::vec2 P = prevSeg.to;
+                const glm::vec2 d0 = prevQ.dir;
+                const glm::vec2 d1 = nextQ.dir;
+                const glm::vec2 n0 = prevQ.normal;
+                const glm::vec2 n1 = nextQ.normal;
+                const float w0 = prevSeg.toHalfWidth;
+                const float w1 = nextSeg.fromHalfWidth;
+
+                const float turn = (d0.x * d1.y) - (d0.y * d1.x);
+                const float dot = std::clamp(glm::dot(d0, d1), -1.f, 1.f);
+
+                PathProps prevProps = props;
+                prevProps.id = prevSeg.id;
+                PathProps joinProps = props;
+                joinProps.id = nextSeg.id;
+
+                if (std::abs(turn) < epsilon) {
+                    if (dot <= 0.f &&
+                        props.lineJoin == Core::Renderer::PathLineJoin::Round) {
+                        appendRoundCap(vertices,
+                                       P,
+                                       d0,
+                                       joinProps,
+                                       mesh,
+                                       std::max(w0, w1),
+                                       &fringeVertices);
                     }
+                    continue;
+                }
+
+                const float innerSign = turn > 0.f ? 1.f : -1.f;
+                const float outerSign = -innerSign;
+                const float cosHalf = std::sqrt(std::max((1.f + dot) * 0.5f, 0.f));
+                const float sinHalf = std::sqrt(std::max((1.f - dot) * 0.5f, 0.f));
+                const glm::vec2 innerBisector =
+                    safeNormalize((n0 + n1) * innerSign);
+
+                const float budgetPrev = prevQ.length * 0.45f;
+                const float budgetNext = nextQ.length * 0.45f;
+
+                auto computeInnerSeam = [&](float width0,
+                                            float width1,
+                                            glm::vec2 &outPt) -> bool {
+                    if (width0 <= 0.f && width1 <= 0.f) {
+                        outPt = P;
+                        return true;
+                    }
+                    const glm::vec2 p0 = P + (n0 * (innerSign * width0));
+                    const glm::vec2 p1 = P + (n1 * (innerSign * width1));
+                    const glm::vec2 diff = p1 - p0;
+                    const float t = ((diff.x * d1.y) - (diff.y * d1.x)) / turn;
+                    const float u = ((diff.x * d0.y) - (diff.y * d0.x)) / turn;
+                    if (t <= 0.f && -t <= budgetPrev && u >= 0.f &&
+                        u <= budgetNext) {
+                        outPt = p0 + (d0 * t);
+                        return true;
+                    }
+                    return false;
+                };
+
+                glm::vec2 innerCore = P;
+                glm::vec2 innerFringe = P;
+                const bool exactCore = computeInnerSeam(w0, w1, innerCore);
+                const bool exactFringe = computeInnerSeam(
+                    w0 + mesh.fringe, w1 + mesh.fringe, innerFringe);
+
+                const float safeCos = std::max(cosHalf, 0.05f);
+                const float maxS = std::min(budgetPrev, budgetNext) /
+                                   std::max(sinHalf, epsilon);
+                const float wMin = std::min(w0, w1);
+
+                if (!exactCore) {
+                    const float sCore = std::min(wMin / safeCos, maxS);
+                    innerCore = P + (innerBisector * sCore);
+                }
+                if (!exactFringe) {
+                    const float minFringeS =
+                        exactCore
+                            ? std::max(glm::dot(innerCore - P, innerBisector),
+                                       0.f)
+                            : std::min(wMin / safeCos, maxS);
+                    const float sFringe =
+                        std::max(std::min((wMin + mesh.fringe) / safeCos, maxS),
+                                 minFringeS);
+                    innerFringe = P + (innerBisector * sFringe);
+                }
+
+                const bool sameWidth = std::abs(w0 - w1) < epsilon;
+                const bool allowSharedMiter = [&]() -> bool {
+                    if (!sameWidth || !exactCore || !exactFringe ||
+                        cosHalf < 0.05f) {
+                        return false;
+                    }
+                    const float invCos = 1.f / cosHalf;
+                    if (props.lineJoin == Core::Renderer::PathLineJoin::Miter) {
+                        return invCos <= std::max(props.miterLimit, 1.f);
+                    }
+                    if (props.lineJoin == Core::Renderer::PathLineJoin::Round) {
+                        const float outerDevPx = (w0 + mesh.fringe) *
+                                                 (invCos - 1.f) *
+                                                 mesh.metrics.screenScale;
+                        return cosHalf >= 0.7071f && outerDevPx <= 0.25f;
+                    }
+                    return false;
+                }();
+
+                if (allowSharedMiter) {
+                    const glm::vec2 outerBisector = -innerBisector;
+                    const glm::vec2 outerCore =
+                        P + (outerBisector * (w0 / cosHalf));
+                    const glm::vec2 outerFringe =
+                        P + (outerBisector * ((w0 + mesh.fringe) / cosHalf));
+
+                    if (innerSign > 0.f) {
+                        prevQ.endLeft = innerCore;
+                        prevQ.endOuterLeft = innerFringe;
+                        prevQ.endRight = outerCore;
+                        prevQ.endOuterRight = outerFringe;
+                        nextQ.startLeft = innerCore;
+                        nextQ.startOuterLeft = innerFringe;
+                        nextQ.startRight = outerCore;
+                        nextQ.startOuterRight = outerFringe;
+                    } else {
+                        prevQ.endRight = innerCore;
+                        prevQ.endOuterRight = innerFringe;
+                        prevQ.endLeft = outerCore;
+                        prevQ.endOuterLeft = outerFringe;
+                        nextQ.startRight = innerCore;
+                        nextQ.startOuterRight = innerFringe;
+                        nextQ.startLeft = outerCore;
+                        nextQ.startOuterLeft = outerFringe;
+                    }
+                    continue;
+                }
+
+                if (innerSign > 0.f) {
+                    prevQ.endLeft = innerCore;
+                    prevQ.endOuterLeft = innerFringe;
+                    nextQ.startLeft = innerCore;
+                    nextQ.startOuterLeft = innerFringe;
+                } else {
+                    prevQ.endRight = innerCore;
+                    prevQ.endOuterRight = innerFringe;
+                    nextQ.startRight = innerCore;
+                    nextQ.startOuterRight = innerFringe;
+                }
+
+                const glm::vec2 prevOuterNormal = n0 * outerSign;
+                const glm::vec2 nextOuterNormal = n1 * outerSign;
+                const glm::vec2 prevOuter = P + (prevOuterNormal * w0);
+                const glm::vec2 nextOuter = P + (nextOuterNormal * w1);
+                const glm::vec2 prevOuterFringe =
+                    P + (prevOuterNormal * (w0 + mesh.fringe));
+                const glm::vec2 nextOuterFringe =
+                    P + (nextOuterNormal * (w1 + mesh.fringe));
+
+                if (w0 > 0.f) {
+                    appendStrokeTriangle(
+                        vertices, innerCore, prevOuter, P, prevProps);
+                }
+                if (w1 > 0.f) {
+                    appendStrokeTriangle(
+                        vertices, innerCore, P, nextOuter, joinProps);
+                }
+
+                if (props.lineJoin == Core::Renderer::PathLineJoin::Round) {
+                    appendRoundJoin(vertices,
+                                    P,
+                                    prevOuterNormal,
+                                    nextOuterNormal,
+                                    w0,
+                                    w1,
+                                    joinProps,
+                                    mesh,
+                                    &fringeVertices);
+                } else {
+                    if (w0 > 0.f || w1 > 0.f) {
+                        appendStrokeTriangle(
+                            vertices, P, prevOuter, nextOuter, joinProps);
+                    }
+                    appendStrokeTriangle(fringeVertices,
+                                         prevOuter,
+                                         prevOuterFringe,
+                                         nextOuter,
+                                         joinProps,
+                                         1.f,
+                                         0.f,
+                                         1.f);
+                    appendStrokeTriangle(fringeVertices,
+                                         nextOuter,
+                                         prevOuterFringe,
+                                         nextOuterFringe,
+                                         joinProps,
+                                         1.f,
+                                         0.f,
+                                         0.f);
                 }
             }
 
-            appendStrokeTriangle(vertices, center, prevOuter, nextOuter, props);
-        }
-
-        void appendStyledStrokeJoin(std::vector<PathCoverVertex> &vertices,
-                                    const glm::vec2 &center,
-                                    const glm::vec2 &prevDir,
-                                    const glm::vec2 &nextDir,
-                                    float prevHalfWidth,
-                                    float nextHalfWidth,
-                                    const PickingId &id,
-                                    const PathProps &props,
-                                    const StrokeMeshParams &mesh) {
-            PathProps joinProps = props;
-            joinProps.id = id;
-
-            const float turn =
-                (prevDir.x * nextDir.y) - (prevDir.y * nextDir.x);
-            if (std::abs(turn) < 0.0001f) {
-                return;
-            }
-
-            const glm::vec2 prevNormal = perpendicular(prevDir);
-            const glm::vec2 nextNormal = perpendicular(nextDir);
-            const glm::vec2 prevLeft = center + prevNormal * prevHalfWidth;
-            const glm::vec2 prevRight = center - prevNormal * prevHalfWidth;
-            const glm::vec2 nextLeft = center + nextNormal * nextHalfWidth;
-            const glm::vec2 nextRight = center - nextNormal * nextHalfWidth;
-
-            appendStrokeTriangle(
-                vertices, center, prevLeft, nextLeft, joinProps);
-            appendStrokeTriangle(
-                vertices, center, nextRight, prevRight, joinProps);
-
-            const float side = turn > 0.f ? -1.f : 1.f;
-            const glm::vec2 prevOuterNormal = prevNormal * side;
-            const glm::vec2 nextOuterNormal = nextNormal * side;
-            const glm::vec2 prevOuter =
-                center + prevOuterNormal * prevHalfWidth;
-            const glm::vec2 nextOuter =
-                center + nextOuterNormal * nextHalfWidth;
-
-            if (props.lineJoin == Core::Renderer::PathLineJoin::Round) {
-                appendRoundJoin(vertices,
-                                center,
-                                prevOuterNormal,
-                                nextOuterNormal,
-                                prevHalfWidth,
-                                nextHalfWidth,
-                                joinProps,
-                                mesh);
-                return;
-            }
-
-            if (props.lineJoin == Core::Renderer::PathLineJoin::Miter &&
-                std::abs(prevHalfWidth - nextHalfWidth) < 0.0001f) {
-                glm::vec2 miter = prevOuterNormal + nextOuterNormal;
-                if (glm::length(miter) > 0.0001f) {
-                    miter = safeNormalize(miter);
-                    const float denom = glm::dot(miter, nextOuterNormal);
-                    if (std::abs(denom) > 0.0001f) {
-                        const float miterLength = nextHalfWidth / denom;
-                        const float limit =
-                            nextHalfWidth * std::max(props.miterLimit, 1.f);
-                        if (std::abs(miterLength) <= limit) {
-                            const glm::vec2 miterPoint =
-                                center + miter * miterLength;
-                            appendStrokeTriangle(vertices,
-                                                 prevOuter,
-                                                 miterPoint,
-                                                 nextOuter,
-                                                 joinProps);
-                            return;
-                        }
-                    }
+            for (size_t i = 0; i < segmentCount; ++i) {
+                const StyledStrokeSegment &seg = segments[i];
+                const RibbonSegmentQuad &q = quads[i];
+                if (q.length <= epsilon) {
+                    continue;
                 }
+                PathProps segProps = props;
+                segProps.id = seg.id;
+
+                if (seg.fromHalfWidth > 0.f || seg.toHalfWidth > 0.f) {
+                    appendStrokeTriangle(vertices,
+                                         q.startLeft,
+                                         q.startRight,
+                                         q.endLeft,
+                                         segProps);
+                    appendStrokeTriangle(vertices,
+                                         q.endLeft,
+                                         q.startRight,
+                                         q.endRight,
+                                         segProps);
+                }
+                appendStrokeTriangle(fringeVertices,
+                                     q.startLeft,
+                                     q.startOuterLeft,
+                                     q.endLeft,
+                                     segProps,
+                                     1.f,
+                                     0.f,
+                                     1.f);
+                appendStrokeTriangle(fringeVertices,
+                                     q.endLeft,
+                                     q.startOuterLeft,
+                                     q.endOuterLeft,
+                                     segProps,
+                                     1.f,
+                                     0.f,
+                                     0.f);
+                appendStrokeTriangle(fringeVertices,
+                                     q.startRight,
+                                     q.endRight,
+                                     q.startOuterRight,
+                                     segProps,
+                                     1.f,
+                                     1.f,
+                                     0.f);
+                appendStrokeTriangle(fringeVertices,
+                                     q.endRight,
+                                     q.endOuterRight,
+                                     q.startOuterRight,
+                                     segProps,
+                                     1.f,
+                                     0.f,
+                                     0.f);
             }
 
-            appendStrokeTriangle(
-                vertices, center, prevOuter, nextOuter, joinProps);
-        }
-
-        void appendStrokeSegment(std::vector<PathCoverVertex> &vertices,
-                                 const glm::vec2 &from,
-                                 const glm::vec2 &to,
-                                 const PathProps &props,
-                                 const StrokeMeshParams &mesh,
-                                 bool extendStart,
-                                 bool extendEnd) {
-            const glm::vec2 delta = to - from;
-            if (glm::length(delta) < 0.0001f) {
-                return;
+            if (!closed &&
+                props.lineCap == Core::Renderer::PathLineCap::Round) {
+                PathProps startCapProps = props;
+                startCapProps.id = segments.front().id;
+                PathProps endCapProps = props;
+                endCapProps.id = segments.back().id;
+                appendRoundCap(vertices,
+                               startCapCenter,
+                               -startDir,
+                               startCapProps,
+                               mesh,
+                               startHalfWidth,
+                               &fringeVertices);
+                appendRoundCap(vertices,
+                               endCapCenter,
+                               endDir,
+                               endCapProps,
+                               mesh,
+                               endHalfWidth,
+                               &fringeVertices);
             }
 
-            const glm::vec2 dir = safeNormalize(delta);
-            const glm::vec2 segmentFrom =
-                from - dir * (extendStart ? mesh.overlap : 0.f);
-            const glm::vec2 segmentTo =
-                to + dir * (extendEnd ? mesh.overlap : 0.f);
-            const glm::vec2 normal = perpendicular(dir);
-            const glm::vec2 innerNormal = normal * mesh.halfWidth;
-            const glm::vec2 outerNormal =
-                normal * (mesh.halfWidth + mesh.fringe);
-            const glm::vec2 leftFrom = segmentFrom + innerNormal;
-            const glm::vec2 rightFrom = segmentFrom - innerNormal;
-            const glm::vec2 leftTo = segmentTo + innerNormal;
-            const glm::vec2 rightTo = segmentTo - innerNormal;
-            const glm::vec2 outerLeftFrom = segmentFrom + outerNormal;
-            const glm::vec2 outerLeftTo = segmentTo + outerNormal;
-            const glm::vec2 outerRightFrom = segmentFrom - outerNormal;
-            const glm::vec2 outerRightTo = segmentTo - outerNormal;
-
-            appendStrokeTriangle(vertices, leftFrom, rightFrom, leftTo, props);
-            appendStrokeTriangle(vertices, leftTo, rightFrom, rightTo, props);
-            appendStrokeTriangle(vertices,
-                                 leftFrom,
-                                 outerLeftFrom,
-                                 leftTo,
-                                 props,
-                                 1.f,
-                                 0.f,
-                                 1.f);
-            appendStrokeTriangle(vertices,
-                                 leftTo,
-                                 outerLeftFrom,
-                                 outerLeftTo,
-                                 props,
-                                 1.f,
-                                 0.f,
-                                 0.f);
-            appendStrokeTriangle(vertices,
-                                 rightFrom,
-                                 rightTo,
-                                 outerRightFrom,
-                                 props,
-                                 1.f,
-                                 1.f,
-                                 0.f);
-            appendStrokeTriangle(vertices,
-                                 rightTo,
-                                 outerRightTo,
-                                 outerRightFrom,
-                                 props,
-                                 1.f,
-                                 0.f,
-                                 0.f);
-        }
-
-        void appendStyledStrokeSegment(std::vector<PathCoverVertex> &vertices,
-                                       const StyledStrokeSegment &segment,
-                                       const PathProps &props,
-                                       const StrokeMeshParams &mesh,
-                                       bool extendStart,
-                                       bool extendEnd) {
-            PathProps segmentProps = props;
-            segmentProps.id = segment.id;
-
-            const glm::vec2 delta = segment.to - segment.from;
-            if (glm::length(delta) < 0.0001f || segment.fromHalfWidth <= 0.f ||
-                segment.toHalfWidth <= 0.f) {
-                return;
+            if (!fringeVertices.empty()) {
+                vertices.insert(vertices.end(),
+                                fringeVertices.begin(),
+                                fringeVertices.end());
             }
-
-            const glm::vec2 dir = safeNormalize(delta);
-            const glm::vec2 segmentFrom =
-                segment.from - dir * (extendStart ? mesh.overlap : 0.f);
-            const glm::vec2 segmentTo =
-                segment.to + dir * (extendEnd ? mesh.overlap : 0.f);
-            const glm::vec2 normal = perpendicular(dir);
-            const glm::vec2 fromInnerNormal = normal * segment.fromHalfWidth;
-            const glm::vec2 toInnerNormal = normal * segment.toHalfWidth;
-            const glm::vec2 fromOuterNormal =
-                normal * (segment.fromHalfWidth + mesh.fringe);
-            const glm::vec2 toOuterNormal =
-                normal * (segment.toHalfWidth + mesh.fringe);
-
-            const glm::vec2 leftFrom = segmentFrom + fromInnerNormal;
-            const glm::vec2 rightFrom = segmentFrom - fromInnerNormal;
-            const glm::vec2 leftTo = segmentTo + toInnerNormal;
-            const glm::vec2 rightTo = segmentTo - toInnerNormal;
-            const glm::vec2 outerLeftFrom = segmentFrom + fromOuterNormal;
-            const glm::vec2 outerLeftTo = segmentTo + toOuterNormal;
-            const glm::vec2 outerRightFrom = segmentFrom - fromOuterNormal;
-            const glm::vec2 outerRightTo = segmentTo - toOuterNormal;
-
-            appendStrokeTriangle(
-                vertices, leftFrom, rightFrom, leftTo, segmentProps);
-            appendStrokeTriangle(
-                vertices, leftTo, rightFrom, rightTo, segmentProps);
-            appendStrokeTriangle(vertices,
-                                 leftFrom,
-                                 outerLeftFrom,
-                                 leftTo,
-                                 segmentProps,
-                                 1.f,
-                                 0.f,
-                                 1.f);
-            appendStrokeTriangle(vertices,
-                                 leftTo,
-                                 outerLeftFrom,
-                                 outerLeftTo,
-                                 segmentProps,
-                                 1.f,
-                                 0.f,
-                                 0.f);
-            appendStrokeTriangle(vertices,
-                                 rightFrom,
-                                 rightTo,
-                                 outerRightFrom,
-                                 segmentProps,
-                                 1.f,
-                                 1.f,
-                                 0.f);
-            appendStrokeTriangle(vertices,
-                                 rightTo,
-                                 outerRightTo,
-                                 outerRightFrom,
-                                 segmentProps,
-                                 1.f,
-                                 0.f,
-                                 0.f);
         }
 
         void reserveStrokeVertices(std::vector<PathCoverVertex> &vertices,
@@ -1292,58 +1340,23 @@ namespace Bess::Wgpu {
                                                mesh.halfWidth,
                                                mesh.halfWidth));
 
-            glm::vec2 startCapCenter = strokePoints.front();
-            glm::vec2 endCapCenter = strokePoints.back();
-            glm::vec2 startDir =
-                safeNormalize(strokePoints[1] - strokePoints[0]);
-            glm::vec2 endDir = safeNormalize(strokePoints[count - 1] -
-                                             strokePoints[count - 2]);
-
-            if (!closed &&
-                props.lineCap == Core::Renderer::PathLineCap::Square) {
-                strokePoints.front() -= startDir * mesh.halfWidth;
-                strokePoints.back() += endDir * mesh.halfWidth;
-            }
-
-            auto pointAt = [&](ptrdiff_t index) -> const glm::vec2 & {
-                const auto wrapped = static_cast<size_t>(
-                    (index + static_cast<ptrdiff_t>(count)) %
-                    static_cast<ptrdiff_t>(count));
-                return strokePoints[wrapped];
-            };
-
+            std::vector<StyledStrokeSegment> segments;
+            segments.reserve(segmentCount);
             for (size_t i = 0; i < segmentCount; ++i) {
                 const size_t next = (i + 1) % count;
-                const bool extendStart = closed || i > 0;
-                const bool extendEnd = closed || i + 1 < segmentCount;
-                appendStrokeSegment(vertices,
-                                    strokePoints[i],
-                                    strokePoints[next],
-                                    props,
-                                    mesh,
-                                    extendStart,
-                                    extendEnd);
+                if (glm::distance(strokePoints[i], strokePoints[next]) <=
+                    epsilon) {
+                    continue;
+                }
+                segments.push_back({.from = strokePoints[i],
+                                    .to = strokePoints[next],
+                                    .fromHalfWidth = mesh.halfWidth,
+                                    .toHalfWidth = mesh.halfWidth,
+                                    .id = props.id,
+                                    .roundJoinAfter = false});
             }
 
-            for (size_t join = 0; join < joinCount; ++join) {
-                const size_t i = closed ? join : join + 1;
-                const glm::vec2 prev = pointAt(static_cast<ptrdiff_t>(i) - 1);
-                const glm::vec2 curr = strokePoints[i];
-                const glm::vec2 next = pointAt(static_cast<ptrdiff_t>(i) + 1);
-                appendStrokeJoin(vertices,
-                                 curr,
-                                 safeNormalize(curr - prev),
-                                 safeNormalize(next - curr),
-                                 props,
-                                 mesh);
-            }
-
-            if (!closed &&
-                props.lineCap == Core::Renderer::PathLineCap::Round) {
-                appendRoundCap(
-                    vertices, startCapCenter, -startDir, props, mesh);
-                appendRoundCap(vertices, endCapCenter, endDir, props, mesh);
-            }
+            appendRibbonStroke(vertices, segments, closed, props, mesh);
         }
 
         void appendStrokeContour(std::vector<PathCoverVertex> &vertices,
@@ -1411,12 +1424,6 @@ namespace Bess::Wgpu {
                 }
             }
 
-            const glm::vec2 startCapCenter = segments.front().from;
-            const glm::vec2 endCapCenter = segments.back().to;
-            const glm::vec2 startDir =
-                safeNormalize(segments.front().to - segments.front().from);
-            const glm::vec2 endDir =
-                safeNormalize(segments.back().to - segments.back().from);
             const float startHalfWidth = segments.front().fromHalfWidth;
             const float endHalfWidth = segments.back().toHalfWidth;
             const size_t segmentCount = segments.size();
@@ -1433,58 +1440,7 @@ namespace Bess::Wgpu {
                                                                  startHalfWidth,
                                                                  endHalfWidth));
 
-            if (!closed &&
-                props.lineCap == Core::Renderer::PathLineCap::Square) {
-                segments.front().from -= startDir * startHalfWidth;
-                segments.back().to += endDir * endHalfWidth;
-            }
-
-            for (size_t i = 0; i < segmentCount; ++i) {
-                const bool extendStart = closed || i > 0;
-                const bool extendEnd = closed || i + 1 < segmentCount;
-                appendStyledStrokeSegment(
-                    vertices, segments[i], props, mesh, extendStart, extendEnd);
-            }
-
-            for (size_t join = 0; join < joinCount; ++join) {
-                const size_t prevIndex = join;
-                const size_t nextIndex = (join + 1) % segmentCount;
-                const StyledStrokeSegment &prev = segments[prevIndex];
-                const StyledStrokeSegment &next = segments[nextIndex];
-                if (glm::distance(prev.to, next.from) > epsilon) {
-                    continue;
-                }
-
-                appendStyledStrokeJoin(vertices,
-                                       prev.to,
-                                       safeNormalize(prev.to - prev.from),
-                                       safeNormalize(next.to - next.from),
-                                       prev.toHalfWidth,
-                                       next.fromHalfWidth,
-                                       next.id,
-                                       props,
-                                       mesh);
-            }
-
-            if (!closed &&
-                props.lineCap == Core::Renderer::PathLineCap::Round) {
-                PathProps startCapProps = props;
-                startCapProps.id = segments.front().id;
-                PathProps endCapProps = props;
-                endCapProps.id = segments.back().id;
-                appendRoundCap(vertices,
-                               startCapCenter,
-                               -startDir,
-                               startCapProps,
-                               mesh,
-                               startHalfWidth);
-                appendRoundCap(vertices,
-                               endCapCenter,
-                               endDir,
-                               endCapProps,
-                               mesh,
-                               endHalfWidth);
-            }
+            appendRibbonStroke(vertices, segments, closed, props, mesh);
         }
 
         float halfWidthForCommand(const PathCommand &command,
@@ -2257,6 +2213,7 @@ namespace Bess::Wgpu {
         range.zIndex = props.zIndex;
         range.submitOrder = submitOrder;
         range.scissor = scissor;
+        range.writePicking = props.writePicking;
 
         m_stencilVertices.insert(m_stencilVertices.end(),
                                  path.stencilVertices.begin(),
@@ -2351,9 +2308,30 @@ namespace Bess::Wgpu {
         const std::vector<Piplines::PathCoverVertex> &vertices,
         const PathProps &props,
         uint64_t submitOrder,
-        Core::Renderer::RendererScissorState scissor) {
+        Core::Renderer::RendererScissorState scissor,
+        bool allowCoalesce) {
         if (vertices.empty()) {
             return;
+        }
+
+        const PathInstance instance = makePathInstance(props);
+        if (allowCoalesce && !m_drawRanges.empty()) {
+            PathStrokeDrawRange &last = m_drawRanges.back();
+            const bool consecutive =
+                (submitOrder == 0 && last.lastSubmitOrder == 0) ||
+                (submitOrder == last.lastSubmitOrder + 1);
+            if (consecutive && last.zIndex == props.zIndex &&
+                last.scissor == scissor &&
+                last.writePicking == props.writePicking &&
+                last.firstVertex + last.vertexCount ==
+                    static_cast<uint32_t>(m_vertices.size()) &&
+                samePathInstance(m_instances[last.firstInstance], instance)) {
+                m_vertices.insert(
+                    m_vertices.end(), vertices.begin(), vertices.end());
+                last.vertexCount += static_cast<uint32_t>(vertices.size());
+                last.lastSubmitOrder = submitOrder;
+                return;
+            }
         }
 
         PathStrokeDrawRange range{};
@@ -2362,9 +2340,11 @@ namespace Bess::Wgpu {
         range.firstInstance = static_cast<uint32_t>(m_instances.size());
         range.zIndex = props.zIndex;
         range.submitOrder = submitOrder;
+        range.lastSubmitOrder = submitOrder;
         range.scissor = scissor;
+        range.writePicking = props.writePicking;
         m_vertices.insert(m_vertices.end(), vertices.begin(), vertices.end());
-        m_instances.push_back(makePathInstance(props));
+        m_instances.push_back(instance);
         m_drawRanges.push_back(range);
     }
 
@@ -2372,8 +2352,9 @@ namespace Bess::Wgpu {
     PathStrokeBatch::push(std::vector<Piplines::PathCoverVertex> &&vertices,
                           const PathProps &props,
                           uint64_t submitOrder,
-                          Core::Renderer::RendererScissorState scissor) {
-        push(vertices, props, submitOrder, scissor);
+                          Core::Renderer::RendererScissorState scissor,
+                          bool allowCoalesce) {
+        push(vertices, props, submitOrder, scissor, allowCoalesce);
     }
 
     void PathStrokeBatch::prepareForRendering(bool sortBackToFront) {
@@ -2440,7 +2421,7 @@ namespace Bess::Wgpu {
                 .halfWidth = std::max(requestedHalfWidth, pixelHalfWidth),
                 .fringe = std::max(metrics.pixelWorldSize * 0.75f,
                                    requestedHalfWidth * 0.02f),
-                .overlap = metrics.pixelWorldSize * 0.75f};
+                .overlap = 0.f};
     }
 
     PathBakeMetrics makePathBakeMetrics(const float *cameraTransform,
@@ -2526,10 +2507,13 @@ namespace Bess::Wgpu {
             PathStrokeBatch &strokeBatch = submission.strokeTransparent
                                                ? transparentPathStrokeBatch
                                                : opaquePathStrokeBatch;
+            // Keep translucent strokes in separate ranges so each stroke can
+            // stencil-guard its own self-overlaps independently.
             strokeBatch.push(submission.strokeVertices,
                              makeLinearBakedStrokeSubmitProps(props),
                              submitOrder,
-                             scissor);
+                             scissor,
+                             !submission.strokeTransparent);
         }
     }
 

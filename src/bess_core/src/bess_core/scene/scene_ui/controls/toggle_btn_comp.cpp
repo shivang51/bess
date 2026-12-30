@@ -2,6 +2,8 @@
 #include "bess_core/renderer/renderer_2d.h"
 #include "bess_core/scene/scene_state/scene_state.h"
 
+#include <algorithm>
+
 namespace Bess::Canvas::UI {
     namespace {
         constexpr float kToggleLayerStepZ = 0.01f;
@@ -49,20 +51,48 @@ namespace Bess::Canvas::UI {
 
         state.renderer->drawQuad(trackProps);
 
-        trackProps.position.x += m_toggled
-                                     ? (m_trackNode->getDrawSize().x / 2.f) -
-                                           (m_thumbSize.x / 2.f) -
-                                           (m_style.metrics.borderSize.left)
-                                     : -(m_trackNode->getDrawSize().x / 2.f) +
-                                           ((m_thumbSize.x / 2.f) +
-                                            m_style.metrics.borderSize.right);
+        const glm::vec2 trackSize = m_trackNode->getDrawSize();
+        const float thumbInset =
+            std::max(0.f, (trackSize.y - m_thumbSize.y) * 0.5f);
+        const float borderInset = m_toggled ? m_style.metrics.borderSize.right
+                                            : m_style.metrics.borderSize.left;
+        const float thumbOffsetX = (trackSize.x * 0.5f) - (m_thumbSize.x * 0.5f) -
+                                   thumbInset - borderInset;
+        trackProps.position.x += m_toggled ? thumbOffsetX : -thumbOffsetX;
         trackProps.size = m_thumbSize;
         trackProps.zIndex += kToggleLayerStepZ;
         trackProps.thickness = glm::vec4(0.f);
+        trackProps.radius = glm::min(
+            trackProps.radius,
+            glm::vec4(std::min(m_thumbSize.x, m_thumbSize.y) * 0.5f));
         trackProps.shadow = Core::Renderer::ShadowProps{};
         trackProps.color = m_toggled ? m_thumbOnColor : m_thumbOffColor;
 
         state.renderer->drawQuad(trackProps);
+    }
+
+    void ToggleBtnComp::setCustomTrackColors(const Color &onColor,
+                                             const Color &offColor) {
+        m_customTrackOnColor = onColor;
+        m_customTrackOffColor = offColor;
+        m_trackOnColor = onColor;
+        m_trackOffColor = offColor;
+    }
+
+    void ToggleBtnComp::setCustomThumbColors(const Color &onColor,
+                                             const Color &offColor) {
+        m_customThumbOnColor = onColor;
+        m_customThumbOffColor = offColor;
+        m_thumbOnColor = onColor;
+        m_thumbOffColor = offColor;
+    }
+
+    void ToggleBtnComp::clearCustomColors() {
+        m_customTrackOnColor.reset();
+        m_customTrackOffColor.reset();
+        m_customThumbOnColor.reset();
+        m_customThumbOffColor.reset();
+        makeUIDirty();
     }
 
     bool ToggleBtnComp::onMouseButton(const Events::MouseButtonEvent &e) {
@@ -136,9 +166,12 @@ namespace Bess::Canvas::UI {
         if (m_customStyle.borderSize.has_value()) {
             m_style.metrics.borderSize = m_customStyle.borderSize.value();
         }
-        m_trackOffColor = colors.secondaryContainer;
-        m_trackOnColor = colors.primary;
-        m_thumbOffColor = colors.onSecondaryContainer;
-        m_thumbOnColor = colors.onPrimary;
+        if (!m_customStyle.borderRadius.has_value()) {
+            m_style.metrics.borderRadius = glm::vec4(m_trackSize.y * 0.5f);
+        }
+        m_trackOffColor = m_customTrackOffColor.value_or(colors.secondaryContainer);
+        m_trackOnColor = m_customTrackOnColor.value_or(colors.primary);
+        m_thumbOffColor = m_customThumbOffColor.value_or(colors.onSecondaryContainer);
+        m_thumbOnColor = m_customThumbOnColor.value_or(colors.onPrimary);
     }
 } // namespace Bess::Canvas::UI

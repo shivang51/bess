@@ -13,7 +13,10 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace Bess::SimEngine {
     class ComponentDefinition;
@@ -53,7 +56,23 @@ namespace Bess::SimEngine {
         [[nodiscard]] SimRunCtx getRunCtx() const;
         void setRunCtx(const SimRunCtx &runCtx);
 
+        struct BESS_API ComponentPortSnapshot {
+            std::vector<PortState> inputs;
+            std::vector<PortState> outputs;
+        };
+
         [[nodiscard]] TimeNs getCurrentSimTime() const;
+
+        // Monotonically increases whenever simulation topology or port state
+        // changes, allowing UI systems to skip snapshot syncs when unchanged.
+        [[nodiscard]] uint64_t getLiveRevision() const noexcept;
+
+        // Captures port states for all requested components under a single
+        // execution lock so callers never lock per slot during rendering.
+        void copyComponentPortSnapshots(
+            std::span<const UUID> componentIds,
+            std::unordered_map<UUID, ComponentPortSnapshot> &out,
+            uint64_t &outRevision) const;
 
         class BESS_API StampDataView {
           public:
@@ -85,6 +104,13 @@ namespace Bess::SimEngine {
         const UUID &
         addComponent(const std::shared_ptr<Drivers::CompDef> &definition,
                      bool cloneDef = true);
+
+        // Inserts a component using a caller-supplied UUID so undo/redo and
+        // project loading preserve stable component identities.
+        [[nodiscard]] bool
+        addComponentWithId(const UUID &uuid,
+                           const std::shared_ptr<Drivers::CompDef> &definition,
+                           bool cloneDef = true);
 
         template <typename T>
         std::shared_ptr<T> getComponentSP(const UUID &uuid) const {
@@ -226,6 +252,7 @@ namespace Bess::SimEngine {
         void notifyScheduler();
         void updateElapsedTime(TimeNs simTime);
         void advanceSampleTime(TimeNs processedTime);
+        void bumpLiveRevision() noexcept;
 
         // Capture a stable snapshot from every driver at this global time.
         void stampSim(TimeNs simTime, bool includeUnchanged);
@@ -246,6 +273,8 @@ namespace Bess::SimEngine {
         std::condition_variable m_stateCV;
         uint64_t m_schedulerRevision{0};
         std::atomic<uint64_t> m_runGeneration{0};
+        std::atomic<uint64_t> m_liveRevision{1};
+        mutable std::unordered_set<UUID> m_snapshotActiveIdsScratch;
 
         std::set<UUID> m_pendingSignalSources;
 

@@ -201,6 +201,14 @@ class PyEvtBasedCompDef : public Bess::SimEngine::Drivers::EvtBasedCompDef,
                                "to_json",
                                toJson);
     }
+
+    void loadJson(const Json::Value &json) override {
+        PYBIND11_OVERRIDE_NAME(void,
+                               Bess::SimEngine::Drivers::EvtBasedCompDef,
+                               "load_json",
+                               loadJson,
+                               json);
+    }
 };
 
 void bind_event_based_sim_driver(py::module_ &m) {
@@ -225,7 +233,8 @@ void bind_event_based_sim_driver(py::module_ &m) {
         .def("get_self_sim_delay", &EvtBasedCompDef::getSelfSimDelay)
         .def("get_self_sim_delay_after",
              &EvtBasedCompDef::getSelfSimDelayAfter,
-             py::arg("completed_self_simulations"));
+             py::arg("completed_self_simulations"))
+        .def("load_json", &EvtBasedCompDef::loadJson, py::arg("json"));
 
     py::class_<EvtBasedSimComp, SimComponent, std::shared_ptr<EvtBasedSimComp>>(
         m, "EvtBasedSimComp")

@@ -363,7 +363,6 @@ namespace Bess::Canvas {
             .camera = ctx.camera,
             .viewportId = ctx.viewportCtx->viewportId,
             .isSchematicMode = false,
-            .sceneWidgetsState = ctx.sceneWidgetsState,
             .viewportCtx = ctx.viewportCtx,
         };
 

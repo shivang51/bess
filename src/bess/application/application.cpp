@@ -2,16 +2,18 @@
 #include "bess_core/animator/animator.h"
 #include "bess_core/asset_manager/asset_manager.h"
 #include "bess_core/g_app_context.h"
+#include "bess_core/project_session/project_session.h"
+#include "bess_core/project_session/project_transaction.h"
+#include "bess_core/project_session/status.h"
+#include "bess_core/sub_systems/action_system/action_sub_system.h"
 #include "bess_core/sub_systems/input_sub_system.h"
 #include "common/bess_assert.h"
 #include "common/logger.h"
 #include "common/types.h"
 #include "event_dispatcher.h"
 #include "math_sim_driver.h"
-#include "pages/main_page/project_model.h"
-#include "pages/main_page/services/connection_service.h"
-#include "pages/main_page/services/copy_paste_service.h"
-#include "project_session/project_session.h"
+#include "pages/main_page/main_page.h"
+#include "plugin_manager.h"
 #include "services/plugin_service/plugin_service.h"
 #include "services/window_drop_service/window_drop_service.h"
 #include "sub_systems/renderer_context.h"
@@ -19,6 +21,9 @@
 #include <ratio>
 
 #include "bess_core/settings/settings.h"
+#include "ui/ui_main/component_explorer.h"
+#include "ui/ui_main/scene_viewport_panel.h"
+#include "ui/ui_main/ui_main.h"
 
 namespace Bess {
     Application::Application() = default;
@@ -85,6 +90,9 @@ namespace Bess {
 
         appCtx.addSubSystem<Config::Settings>();
         appCtx.addSubSystem<InputSubSystem>();
+        auto action_system =
+            appCtx.addSubSystem<Core::ActionSystem::ActionSubSystem>();
+
         appCtx.addSubSystem<EventSystem::EventDispatcher>();
         appCtx.addSubSystem<Svc::WindowDropService>();
         m_mainWindow = appCtx.addSubSystem<Window>(800, 660, "Bess");
@@ -99,11 +107,195 @@ namespace Bess {
         }
 
         auto session = appCtx.addSubSystem<ProjectSession>();
-        session->addSubSystem<Svc::CopyPaste::Context>();
-        session->addSubSystem<Svc::SvcConnection>();
-        Pages::initProjectModel(*session);
 
         appCtx.init();
+
+        if (action_system) {
+            using Core::ActionSystem::ActionDesc;
+            using Core::ActionSystem::ActionExecCtx;
+            using Core::ActionSystem::ActionResult;
+            using Core::ActionSystem::ActionScope;
+            using Core::ActionSystem::ActionTrigger;
+            using Core::ActionSystem::MetaKey;
+
+            ActionDesc desc;
+            desc.name = "app.show_comp_explorer";
+            desc.description = "Opens the component explorer window";
+            desc.scope = ActionScope::app;
+            desc.defaultTriggers = {
+                ActionTrigger::newTrigger()
+                    .withMetaKey(MetaKey::shift)
+                    .withKey(KeyCode::a)
+                    .withScope(ActionScope::app),
+            };
+            desc.executeCB = [](ActionExecCtx) -> ActionResult {
+                UI::UIMain::getPanel<UI::ComponentExplorer>()->show();
+                return ActionResult::success();
+            };
+            action_system->registerAction(std::move(desc));
+
+            desc = {};
+            desc.name = "app.hide_comp_explorer";
+            desc.description = "Hides the component explorer window";
+            desc.scope = ActionScope::app;
+            desc.defaultTriggers = {
+                ActionTrigger::newTrigger()
+                    .withKey(KeyCode::escape)
+                    .withScope(ActionScope::app),
+            };
+            desc.executeCB = [](ActionExecCtx) -> ActionResult {
+                UI::UIMain::getPanel<UI::ComponentExplorer>()->hide();
+                return ActionResult::success();
+            };
+            action_system->registerAction(std::move(desc));
+
+            desc = {};
+            desc.name = "app.focus_selected";
+            desc.description = "Focuses the viewport camera on selected items";
+            desc.scope = ActionScope::app;
+            desc.defaultTriggers = {
+                ActionTrigger::newTrigger()
+                    .withKey(KeyCode::f)
+                    .withScope(ActionScope::app),
+            };
+            desc.executeCB = [](ActionExecCtx) -> ActionResult {
+                auto panel = UI::UIMain::getTargetSceneViewportPanel();
+                if (!panel) {
+                    panel = UI::UIMain::getActiveSceneViewportPanel();
+                }
+                if (panel) {
+                    panel->focusCameraOnSelected();
+                }
+                return ActionResult::success();
+            };
+            action_system->registerAction(std::move(desc));
+
+            desc = {};
+            desc.name = "app.toggle_schematic_mode";
+            desc.description =
+                "Toggles between components view and schematic view";
+            desc.scope = ActionScope::app;
+            desc.defaultTriggers = {
+                ActionTrigger::newTrigger()
+                    .withKey(KeyCode::tab)
+                    .withScope(ActionScope::app),
+            };
+            desc.executeCB = [](ActionExecCtx) -> ActionResult {
+                auto panel = UI::UIMain::getTargetSceneViewportPanel();
+                if (!panel) {
+                    panel = UI::UIMain::getActiveSceneViewportPanel();
+                }
+                if (panel) {
+                    panel->toggleSchematicMode();
+                }
+                return ActionResult::success();
+            };
+            action_system->registerAction(std::move(desc));
+
+            desc = {};
+            desc.name = "proj.save";
+            desc.description = "Saves the current project";
+            desc.scope = ActionScope::project;
+            desc.defaultTriggers = {
+                ActionTrigger::newTrigger()
+                    .withMetaKey(MetaKey::ctrl)
+                    .withKey(KeyCode::s)
+                    .withScope(ActionScope::project),
+            };
+            desc.executeCB = [](ActionExecCtx) -> ActionResult {
+                Pages::MainPage::getInstance()
+                    ->getState()
+                    .actionFlags.saveProject = true;
+                return ActionResult::success();
+            };
+            action_system->registerAction(std::move(desc));
+
+            desc = {};
+            desc.name = "proj.open";
+            desc.description = "Opens an existing project";
+            desc.scope = ActionScope::project;
+            desc.defaultTriggers = {
+                ActionTrigger::newTrigger()
+                    .withMetaKey(MetaKey::ctrl)
+                    .withKey(KeyCode::o)
+                    .withScope(ActionScope::project),
+            };
+            desc.executeCB = [](ActionExecCtx) -> ActionResult {
+                Pages::MainPage::getInstance()
+                    ->getState()
+                    .actionFlags.openProject = true;
+                return ActionResult::success();
+            };
+            action_system->registerAction(std::move(desc));
+
+            desc = {};
+            desc.name = "proj.undo";
+            desc.description = "Undoes the last project transaction";
+            desc.scope = ActionScope::project;
+            desc.defaultTriggers = {
+                ActionTrigger::newTrigger()
+                    .withMetaKey(MetaKey::ctrl)
+                    .withKey(KeyCode::z)
+                    .withScope(ActionScope::project),
+            };
+            desc.canExecuteCB = [](const ActionExecCtx &ctx) {
+                auto sess = ctx.resolveSession();
+                if (!sess) {
+                    return false;
+                }
+                auto txn = sess->getSubSystem<ProjectTx>();
+                return txn && !txn->inTransaction() && txn->canUndo();
+            };
+            desc.executeCB = [](ActionExecCtx ctx) -> ActionResult {
+                auto sess = ctx.resolveSession();
+                if (!sess) {
+                    return ActionResult::failure("No active project session");
+                }
+                if (auto txn = sess->getSubSystem<ProjectTx>();
+                    txn && !txn->inTransaction() && txn->canUndo()) {
+                    txn->undo();
+                    return ActionResult::success();
+                }
+                return ActionResult::failure("Nothing to undo");
+            };
+            action_system->registerAction(std::move(desc));
+
+            desc = {};
+            desc.name = "proj.redo";
+            desc.description = "Redoes the last undone project transaction";
+            desc.scope = ActionScope::project;
+            desc.defaultTriggers = {
+                ActionTrigger::newTrigger()
+                    .withMetaKey(MetaKey::ctrl | MetaKey::shift)
+                    .withKey(KeyCode::z)
+                    .withScope(ActionScope::project),
+                ActionTrigger::newTrigger()
+                    .withMetaKey(MetaKey::ctrl)
+                    .withKey(KeyCode::y)
+                    .withScope(ActionScope::project),
+            };
+            desc.canExecuteCB = [](const ActionExecCtx &ctx) {
+                auto sess = ctx.resolveSession();
+                if (!sess) {
+                    return false;
+                }
+                auto txn = sess->getSubSystem<ProjectTx>();
+                return txn && !txn->inTransaction() && txn->canRedo();
+            };
+            desc.executeCB = [](ActionExecCtx ctx) -> ActionResult {
+                auto sess = ctx.resolveSession();
+                if (!sess) {
+                    return ActionResult::failure("No active project session");
+                }
+                if (auto txn = sess->getSubSystem<ProjectTx>();
+                    txn && !txn->inTransaction() && txn->canRedo()) {
+                    txn->redo();
+                    return ActionResult::success();
+                }
+                return ActionResult::failure("Nothing to redo");
+            };
+            action_system->registerAction(std::move(desc));
+        }
 
         if (!path.empty()) {
             const auto status = session->load(path);
@@ -125,6 +317,12 @@ namespace Bess {
         BESS_INFO("[Application] Shutting down application");
 
         GAppContext::getInstance().destroy();
+
+        // Finalize Python only after every subsystem, scene, panel, and action
+        // has dropped its references to Python-backed objects.
+        if (Plugins::PluginManager::isInitialized) {
+            Plugins::PluginManager::getInstance().destroy();
+        }
 
         BESS_INFO("[Application] Application shutdown complete");
     }

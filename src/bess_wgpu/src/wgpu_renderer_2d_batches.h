@@ -11,6 +11,8 @@
 
 namespace Bess::Wgpu::Renderer2DDetail {
 
+    constexpr uint32_t kBatchPrimitiveFlagWritePicking = 1u << 1u;
+
     struct DrawRun {
         Core::Renderer::TextureHandle texture = 0;
         uint32_t firstInstance = 0;
@@ -18,6 +20,7 @@ namespace Bess::Wgpu::Renderer2DDetail {
         float zIndex = 0.f;
         uint64_t submitOrder = 0;
         Core::Renderer::RendererScissorState scissor{};
+        bool writePicking = true;
     };
 
     struct CustomQuadDrawRun {
@@ -79,20 +82,24 @@ namespace Bess::Wgpu::Renderer2DDetail {
         Piplines::PrimitiveInstance &
         push(Core::Renderer::TextureHandle texture,
              uint64_t submitOrder,
-             Core::Renderer::RendererScissorState scissor = {}) {
+             Core::Renderer::RendererScissorState scissor = {},
+             bool writePicking = true) {
             if (m_instanceCount >= m_maxCapacity) {
                 throw std::runtime_error("WGPU quad batch capacity exceeded");
             }
             const uint32_t instanceIndex = m_instanceCount;
             if (m_drawRunsCount == 0 ||
                 m_drawRunsPtr[m_drawRunsCount - 1].texture != texture ||
-                m_drawRunsPtr[m_drawRunsCount - 1].scissor != scissor) {
+                m_drawRunsPtr[m_drawRunsCount - 1].scissor != scissor ||
+                m_drawRunsPtr[m_drawRunsCount - 1].writePicking !=
+                    writePicking) {
                 m_drawRunsPtr[m_drawRunsCount++] = {
                     .texture = texture,
                     .firstInstance = instanceIndex,
                     .instanceCount = 1,
                     .submitOrder = submitOrder,
                     .scissor = scissor,
+                    .writePicking = writePicking,
                 };
             } else {
                 m_drawRunsPtr[m_drawRunsCount - 1].instanceCount++;
@@ -112,6 +119,9 @@ namespace Bess::Wgpu::Renderer2DDetail {
                     m_drawRunsPtr[0].zIndex = m_gpuInstancesPtr[0].position[2];
                     m_drawRunsPtr[0].submitOrder = m_submitOrdersPtr[0];
                     m_drawRunsPtr[0].scissor = m_scissorsPtr[0];
+                    m_drawRunsPtr[0].writePicking =
+                        (m_gpuInstancesPtr[0].flags &
+                         kBatchPrimitiveFlagWritePicking) != 0u;
                 }
                 return;
             }
@@ -164,11 +174,16 @@ namespace Bess::Wgpu::Renderer2DDetail {
                 const float zIndex = sortedPtr[i].position[2];
                 const uint64_t submitOrder = sortedOrdersPtr[i];
                 const auto scissor = sortedScissorsPtr[i];
+                const bool writePicking =
+                    (sortedPtr[i].flags & kBatchPrimitiveFlagWritePicking) !=
+                    0u;
 
                 if (m_drawRunsCount == 0 ||
                     m_drawRunsPtr[m_drawRunsCount - 1].texture != tex ||
                     m_drawRunsPtr[m_drawRunsCount - 1].zIndex != zIndex ||
-                    m_drawRunsPtr[m_drawRunsCount - 1].scissor != scissor) {
+                    m_drawRunsPtr[m_drawRunsCount - 1].scissor != scissor ||
+                    m_drawRunsPtr[m_drawRunsCount - 1].writePicking !=
+                        writePicking) {
                     m_drawRunsPtr[m_drawRunsCount++] = {
                         .texture = tex,
                         .firstInstance = i,
@@ -176,6 +191,7 @@ namespace Bess::Wgpu::Renderer2DDetail {
                         .zIndex = zIndex,
                         .submitOrder = submitOrder,
                         .scissor = scissor,
+                        .writePicking = writePicking,
                     };
                 } else {
                     m_drawRunsPtr[m_drawRunsCount - 1].instanceCount++;

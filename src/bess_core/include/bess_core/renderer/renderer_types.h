@@ -227,6 +227,7 @@ namespace Bess::Core::Renderer {
         glm::vec4 thickness{0.f}; // same order as radius
         Color borderColor{0.f, 0.f, 0.f, 0.f};
         ShadowProps shadow{};
+        bool writePicking = true;
     };
     struct BESS_API CircleProps {
         glm::vec2 position{0.f, 0.f};
@@ -238,6 +239,7 @@ namespace Bess::Core::Renderer {
         QuadRenderPass renderPass = QuadRenderPass::Auto;
         RenderTransformMode transformMode = RenderTransformMode::Camera;
         ShadowProps shadow{};
+        bool writePicking = true;
     };
 
     struct BESS_API LineProps {
@@ -250,6 +252,7 @@ namespace Bess::Core::Renderer {
         QuadRenderPass renderPass = QuadRenderPass::Auto;
         RenderTransformMode transformMode = RenderTransformMode::Camera;
         ShadowProps shadow{};
+        bool writePicking = true;
     };
 
     struct BESS_API PathProps {
@@ -273,6 +276,7 @@ namespace Bess::Core::Renderer {
         float rotation = 0.f;
         bool hasRotationPivot = false;
         glm::vec2 rotationPivot{0.f, 0.f};
+        bool writePicking = true;
     };
 
     struct BESS_API FontProps {
