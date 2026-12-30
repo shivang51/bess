@@ -1123,11 +1123,16 @@ namespace Bess::SimEngine::Drivers::Digital {
 
         outputs[pinIdx] = state;
         outputs[pinIdx].lastChangeTime = getCurrentSimTime();
-        if (!isRunning() && !isPaused()) {
+        const auto def = comp->getDefinition<DigCompDef>();
+        const bool isManualInput =
+            def && def->getBehaviorType() == ComponentBehaviorType::input &&
+            !def->getAutoReschedule();
+        if ((!isRunning() && !isPaused()) || isManualInput) {
             auto &initialOutputs = comp->getInitialOutputStates();
-            if (static_cast<size_t>(pinIdx) < initialOutputs.size()) {
-                initialOutputs[pinIdx] = outputs[pinIdx];
+            if (initialOutputs.size() < outputs.size()) {
+                initialOutputs.resize(outputs.size());
             }
+            initialOutputs[pinIdx] = outputs[pinIdx];
         }
 
         propagateFromComponent(uuid);
@@ -1357,6 +1362,13 @@ namespace Bess::SimEngine::Drivers::Digital {
         if (json.isMember("initialInputStates")) {
             JsonConvert::fromJsonValue(json["initialInputStates"],
                                        m_initialInputStates);
+            if (m_initialInputStates.size() < m_inputStates.size()) {
+                m_initialInputStates.insert(
+                    m_initialInputStates.end(),
+                    m_inputStates.begin() +
+                        static_cast<std::ptrdiff_t>(m_initialInputStates.size()),
+                    m_inputStates.end());
+            }
         } else {
             // Older scene files only stored the live port state. Treat it as
             // the configured restart state so user-edited values survive the
@@ -1367,6 +1379,14 @@ namespace Bess::SimEngine::Drivers::Digital {
         if (json.isMember("initialOutputStates")) {
             JsonConvert::fromJsonValue(json["initialOutputStates"],
                                        m_initialOutputStates);
+            if (m_initialOutputStates.size() < m_outputStates.size()) {
+                m_initialOutputStates.insert(
+                    m_initialOutputStates.end(),
+                    m_outputStates.begin() +
+                        static_cast<std::ptrdiff_t>(
+                            m_initialOutputStates.size()),
+                    m_outputStates.end());
+            }
         } else {
             m_initialOutputStates = m_outputStates;
         }
@@ -1398,6 +1418,18 @@ namespace Bess::SimEngine::Drivers::Digital {
 
     void DigSimComp::resetRuntimeState(TimeNs startTime) {
         EvtBasedSimComp::resetRuntimeState(startTime);
+        const size_t expectedInputs = std::max(
+            m_inputConnections.size(),
+            m_def ? m_def->getInputPortDescriptor().portCount() : size_t{0});
+        const size_t expectedOutputs = std::max(
+            m_outputConnections.size(),
+            m_def ? m_def->getOutputPortDescriptor().portCount() : size_t{0});
+        if (m_initialInputStates.size() < expectedInputs) {
+            m_initialInputStates.resize(expectedInputs);
+        }
+        if (m_initialOutputStates.size() < expectedOutputs) {
+            m_initialOutputStates.resize(expectedOutputs);
+        }
         m_inputStates = m_initialInputStates;
         m_outputStates = m_initialOutputStates;
         for (auto &state : m_inputStates) {

@@ -427,8 +427,9 @@ namespace Bess::SimEngine {
         std::lock_guard executionLock(m_schedulerExecutionMutex);
         for (const auto &driver : m_simDrivers) {
             if (driver->hasComponent(uuid)) {
-                driver->setInputPortState(uuid, pinIdx, state);
-                bumpLiveRevision();
+                if (driver->setInputPortState(uuid, pinIdx, state)) {
+                    bumpLiveRevision();
+                }
                 return;
             }
         }
@@ -443,8 +444,9 @@ namespace Bess::SimEngine {
         std::lock_guard executionLock(m_schedulerExecutionMutex);
         for (const auto &driver : m_simDrivers) {
             if (driver->hasComponent(uuid)) {
-                driver->setOutputPortState(uuid, pinIdx, state);
-                bumpLiveRevision();
+                if (driver->setOutputPortState(uuid, pinIdx, state)) {
+                    bumpLiveRevision();
+                }
                 return;
             }
         }
@@ -784,6 +786,8 @@ namespace Bess::SimEngine {
             m_stateCV.notify_all();
             return;
         }
+
+        bumpLiveRevision();
 
         const auto generation = m_runGeneration.load();
         try {

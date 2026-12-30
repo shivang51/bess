@@ -288,6 +288,7 @@ namespace Bess::Verilog {
             }
 
             component->getOutputStates().resize(count);
+            component->getInitialOutputStates().resize(count);
             component->getOutputConnections().resize(count);
             component->getIsOutputConnected().resize(count, false);
         }
@@ -311,6 +312,7 @@ namespace Bess::Verilog {
             }
 
             component->getInputStates().resize(count);
+            component->getInitialInputStates().resize(count);
             component->getInputConnections().resize(count);
             component->getIsInputConnected().resize(count, false);
         }

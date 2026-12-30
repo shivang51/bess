@@ -2332,3 +2332,338 @@ TEST_F(VerilogImportTest, TemporaryHarvardCpuSmokeExecutesBasicInstructions) {
     clockTick();
     EXPECT_GE(readBus(numInst, 16), static_cast<uint16_t>(3));
 }
+
+TEST_F(VerilogImportTest,
+       MultiBitTopInputsRemainToggleableAndStableAcrossSimRestart) {
+    engine->setSimulationState(SimulationState::stopped);
+
+    const auto verilogPath = writeTempVerilogFile(
+        buildUniqueTempVerilogFileName("multi_bit_top_inputs"),
+        R"verilog(
+module bus_xor (
+    input wire [15:0] data_a,
+    input wire [15:0] data_b,
+    output wire [15:0] out_y
+);
+    assign out_y = data_a ^ data_b;
+endmodule
+)verilog");
+
+    const auto result = importVerilogFileIntoSimulationEngine(
+        verilogPath,
+        *engine,
+        YosysRunnerConfig{
+            .executablePath = "yosys",
+            .topModuleName = std::string("bus_xor"),
+        });
+
+    std::error_code removeEc;
+    std::filesystem::remove(verilogPath, removeEc);
+
+    auto session =
+        Bess::GAppContext::getInstance().getSubSystem<Bess::ProjectSession>();
+    auto actionSys = ensureActionSubSystem();
+    auto rootScene = resetFreshScene(session);
+    ASSERT_NE(rootScene, nullptr);
+    const UUID rootSceneId = rootScene->getSceneId();
+
+    Bess::Pages::populateSceneFromVerilogImportResult(
+        result, session, *actionSys, rootSceneId);
+
+    auto &rootState = *rootScene->getSceneState();
+    const auto &rootReg = rootState.getRegistry();
+    const entt::entity dataAEnt = findRootEntityByName(rootState, "data_a");
+    const entt::entity dataBEnt = findRootEntityByName(rootState, "data_b");
+    ASSERT_TRUE(dataAEnt != entt::null);
+    ASSERT_TRUE(dataBEnt != entt::null);
+
+    const UUID dataAId = rootReg.get<Comps::Id>(dataAEnt).id;
+    const UUID dataBId = rootReg.get<Comps::Id>(dataBEnt).id;
+    const UUID dataASimId = result.topInputComponents.at("data_a");
+    const UUID dataBSimId = result.topInputComponents.at("data_b");
+    const UUID outYSimId = result.topOutputComponents.at("out_y");
+
+    namespace Act = Bess::Core::ActionSystem;
+    namespace ActP = Bess::Core::ActionSystem::Actions;
+
+    auto setInputBit = [&](const UUID &entId, int bitIdx, bool high) {
+        ASSERT_TRUE(actionSys
+                        ->executeAction(
+                            "sim.set_input_state",
+                            Act::ActionExecCtx::forSceneId(session,
+                                                           rootSceneId),
+                            ActP::SetInputStatePayload{
+                                .entityId = entId,
+                                .portIdx = bitIdx,
+                                .state = PortState::digital(
+                                    high ? LogicState::high : LogicState::low),
+                            })
+                        .ok);
+    };
+
+    auto readOutputBus = [&](const UUID &compId) {
+        uint16_t value = 0;
+        for (int i = 0; i < 16; ++i) {
+            if (engine->getPortState(
+                          digitalPort(compId,
+                                      Bess::SimEngine::PortDirection::input,
+                                      i))
+                    .getLogicState() == LogicState::high) {
+                value |= static_cast<uint16_t>(1U << i);
+            }
+        }
+        return value;
+    };
+
+    auto readInputBus = [&](const UUID &compId) {
+        uint16_t value = 0;
+        for (int i = 0; i < 16; ++i) {
+            if (engine->getPortState(
+                          digitalPort(compId,
+                                      Bess::SimEngine::PortDirection::output,
+                                      i))
+                    .getLogicState() == LogicState::high) {
+                value |= static_cast<uint16_t>(1U << i);
+            }
+        }
+        return value;
+    };
+
+    // Toggle bits 0, 1, and 15 while simulation is stopped.
+    setInputBit(dataAId, 0, true);
+    setInputBit(dataAId, 1, true);
+    setInputBit(dataAId, 15, true);
+
+    engine->setSimulationState(SimulationState::running);
+    ASSERT_EQ(engine->getComponentState(dataASimId).outputStates.size(), 16u);
+    ASSERT_EQ(engine->getComponentState(dataBSimId).outputStates.size(), 16u);
+    ASSERT_EQ(engine->getComponentState(outYSimId).inputStates.size(), 16u);
+    EXPECT_EQ(readInputBus(dataASimId), static_cast<uint16_t>(0x8003));
+    ASSERT_TRUE(waitUntil([&] {
+        return readOutputBus(outYSimId) == static_cast<uint16_t>(0x8003);
+    }));
+
+    // Toggle all 16 bits across data_a and data_b while simulation is running.
+    const uint16_t patternA = 0xA55A;
+    const uint16_t patternB = 0x0FF1;
+    for (int i = 0; i < 16; ++i) {
+        setInputBit(dataAId, i, ((patternA >> i) & 1U) != 0U);
+        setInputBit(dataBId, i, ((patternB >> i) & 1U) != 0U);
+    }
+    EXPECT_EQ(readInputBus(dataASimId), patternA);
+    EXPECT_EQ(readInputBus(dataBSimId), patternB);
+    ASSERT_TRUE(waitUntil([&] {
+        return readOutputBus(outYSimId) ==
+               static_cast<uint16_t>(patternA ^ patternB);
+    }));
+
+    // Stopping and starting simulation must keep manually toggled inputs
+    // (including bit 0 and bits 1..15) intact and still toggleable.
+    engine->setSimulationState(SimulationState::stopped);
+    engine->setSimulationState(SimulationState::running);
+    ASSERT_EQ(engine->getComponentState(dataASimId).outputStates.size(), 16u);
+    ASSERT_EQ(engine->getComponentState(dataBSimId).outputStates.size(), 16u);
+    EXPECT_EQ(readInputBus(dataASimId), patternA);
+    EXPECT_EQ(readInputBus(dataBSimId), patternB);
+    ASSERT_TRUE(waitUntil([&] {
+        return readOutputBus(outYSimId) ==
+               static_cast<uint16_t>(patternA ^ patternB);
+    }));
+
+    setInputBit(dataAId, 0, true);
+    setInputBit(dataBId, 0, false);
+    setInputBit(dataBId, 7, false);
+    const uint16_t updatedA = static_cast<uint16_t>(patternA | 0x0001);
+    const uint16_t updatedB = static_cast<uint16_t>(patternB & ~0x0081);
+    ASSERT_TRUE(waitUntil([&] {
+        return readOutputBus(outYSimId) ==
+               static_cast<uint16_t>(updatedA ^ updatedB);
+    }));
+}
+
+TEST_F(VerilogImportTest,
+       SampleGcdEngineMultiBitInputsWorkBeforeDuringAndAfterSim) {
+    const std::filesystem::path verilogPath = "sample_projects/test_verilog.v";
+    if (!std::filesystem::exists(verilogPath)) {
+        GTEST_SKIP() << "Sample Verilog file not found: "
+                     << verilogPath.string();
+    }
+
+    engine->setSimulationState(SimulationState::stopped);
+
+    const auto result = importVerilogFileIntoSimulationEngine(
+        verilogPath,
+        *engine,
+        YosysRunnerConfig{
+            .executablePath = "yosys",
+            .topModuleName = std::string("gcd_engine"),
+        });
+
+    auto session =
+        Bess::GAppContext::getInstance().getSubSystem<Bess::ProjectSession>();
+    auto actionSys = ensureActionSubSystem();
+    auto rootScene = resetFreshScene(session);
+    ASSERT_NE(rootScene, nullptr);
+    const UUID rootSceneId = rootScene->getSceneId();
+
+    Bess::Pages::populateSceneFromVerilogImportResult(
+        result, session, *actionSys, rootSceneId);
+
+    auto &rootState = *rootScene->getSceneState();
+    const auto &rootReg = rootState.getRegistry();
+    const entt::entity clkEnt = findRootEntityByName(rootState, "clk");
+    const entt::entity rstNEnt = findRootEntityByName(rootState, "rst_n");
+    const entt::entity startEnt = findRootEntityByName(rootState, "start");
+    const entt::entity dataAEnt = findRootEntityByName(rootState, "data_a");
+    const entt::entity dataBEnt = findRootEntityByName(rootState, "data_b");
+    ASSERT_TRUE(clkEnt != entt::null);
+    ASSERT_TRUE(rstNEnt != entt::null);
+    ASSERT_TRUE(startEnt != entt::null);
+    ASSERT_TRUE(dataAEnt != entt::null);
+    ASSERT_TRUE(dataBEnt != entt::null);
+
+    const UUID clkId = rootReg.get<Comps::Id>(clkEnt).id;
+    const UUID rstNId = rootReg.get<Comps::Id>(rstNEnt).id;
+    const UUID startId = rootReg.get<Comps::Id>(startEnt).id;
+    const UUID dataAId = rootReg.get<Comps::Id>(dataAEnt).id;
+    const UUID dataBId = rootReg.get<Comps::Id>(dataBEnt).id;
+
+    const UUID dataASimId = result.topInputComponents.at("data_a");
+    const UUID dataBSimId = result.topInputComponents.at("data_b");
+    const UUID gcdOutSimId = result.topOutputComponents.at("gcd_out");
+    const UUID doneSimId = result.topOutputComponents.at("done");
+
+    namespace Act = Bess::Core::ActionSystem;
+    namespace ActP = Bess::Core::ActionSystem::Actions;
+
+    auto setInputBit = [&](const UUID &entId, int bitIdx, bool high) {
+        ASSERT_TRUE(actionSys
+                        ->executeAction(
+                            "sim.set_input_state",
+                            Act::ActionExecCtx::forSceneId(session,
+                                                           rootSceneId),
+                            ActP::SetInputStatePayload{
+                                .entityId = entId,
+                                .portIdx = bitIdx,
+                                .state = PortState::digital(
+                                    high ? LogicState::high : LogicState::low),
+                            })
+                        .ok);
+    };
+
+    auto setInputBus = [&](const UUID &entId, uint16_t value) {
+        for (int i = 0; i < 16; ++i) {
+            setInputBit(entId, i, ((value >> i) & 1U) != 0U);
+        }
+    };
+
+    auto readInputBus = [&](const UUID &compId) {
+        uint16_t value = 0;
+        for (int i = 0; i < 16; ++i) {
+            if (engine->getPortState(
+                          digitalPort(compId,
+                                      Bess::SimEngine::PortDirection::output,
+                                      i))
+                    .getLogicState() == LogicState::high) {
+                value |= static_cast<uint16_t>(1U << i);
+            }
+        }
+        return value;
+    };
+
+    auto readOutputBus = [&](const UUID &compId) {
+        uint16_t value = 0;
+        for (int i = 0; i < 16; ++i) {
+            if (engine->getPortState(
+                          digitalPort(compId,
+                                      Bess::SimEngine::PortDirection::input,
+                                      i))
+                    .getLogicState() == LogicState::high) {
+                value |= static_cast<uint16_t>(1U << i);
+            }
+        }
+        return value;
+    };
+
+    auto isDoneHigh = [&]() {
+        return engine->getPortState(
+                         digitalPort(doneSimId,
+                                     Bess::SimEngine::PortDirection::input,
+                                     0))
+                   .getLogicState() == LogicState::high;
+    };
+
+    auto settle = [&]() {
+        ASSERT_TRUE(waitUntil([&] { return engine->isSimStable(); },
+                              std::chrono::milliseconds(500)));
+    };
+
+    auto pulseClock = [&]() {
+        setInputBit(clkId, 0, true);
+        settle();
+        setInputBit(clkId, 0, false);
+        settle();
+    };
+
+    auto runGcdToDone = [&](int maxCycles) {
+        setInputBit(startId, 0, true);
+        settle();
+        pulseClock();
+        setInputBit(startId, 0, false);
+        settle();
+        for (int cycle = 0; cycle < maxCycles && !isDoneHigh(); ++cycle) {
+            pulseClock();
+        }
+        ASSERT_TRUE(isDoneHigh());
+    };
+
+    // Start simulation first, then drive multi-bit inputs data_a=48, data_b=18.
+    engine->setSimulationState(SimulationState::running);
+    ASSERT_EQ(engine->getComponentState(dataASimId).outputStates.size(), 16u);
+    ASSERT_EQ(engine->getComponentState(dataBSimId).outputStates.size(), 16u);
+    ASSERT_EQ(engine->getComponentState(gcdOutSimId).inputStates.size(), 16u);
+
+    setInputBit(clkId, 0, false);
+    setInputBit(startId, 0, false);
+    setInputBit(rstNId, 0, false);
+    settle();
+    setInputBit(rstNId, 0, true);
+    settle();
+
+    setInputBus(dataAId, 48);
+    setInputBus(dataBId, 18);
+    settle();
+    EXPECT_EQ(readInputBus(dataASimId), static_cast<uint16_t>(48));
+    EXPECT_EQ(readInputBus(dataBSimId), static_cast<uint16_t>(18));
+
+    runGcdToDone(40);
+    EXPECT_EQ(readOutputBus(gcdOutSimId), static_cast<uint16_t>(6));
+
+    // Stop simulation after running once, toggle bits 1..15 while stopped, then
+    // restart and verify those multi-bit values survive and compute gcd(1071,
+    // 462) == 21.
+    engine->setSimulationState(SimulationState::stopped);
+    ASSERT_EQ(engine->getComponentState(dataASimId).outputStates.size(), 16u);
+    ASSERT_EQ(engine->getComponentState(dataBSimId).outputStates.size(), 16u);
+
+    setInputBit(clkId, 0, false);
+    setInputBit(startId, 0, false);
+    setInputBit(rstNId, 0, false);
+    setInputBus(dataAId, 1071);
+    setInputBus(dataBId, 462);
+    EXPECT_EQ(readInputBus(dataASimId), static_cast<uint16_t>(1071));
+    EXPECT_EQ(readInputBus(dataBSimId), static_cast<uint16_t>(462));
+
+    engine->setSimulationState(SimulationState::running);
+    ASSERT_EQ(engine->getComponentState(dataASimId).outputStates.size(), 16u);
+    ASSERT_EQ(engine->getComponentState(dataBSimId).outputStates.size(), 16u);
+    EXPECT_EQ(readInputBus(dataASimId), static_cast<uint16_t>(1071));
+    EXPECT_EQ(readInputBus(dataBSimId), static_cast<uint16_t>(462));
+
+    settle();
+    setInputBit(rstNId, 0, true);
+    settle();
+
+    runGcdToDone(60);
+    EXPECT_EQ(readOutputBus(gcdOutSimId), static_cast<uint16_t>(21));
+}

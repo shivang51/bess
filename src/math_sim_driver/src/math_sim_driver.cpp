@@ -630,6 +630,39 @@ namespace Bess::SimEngine::Drivers::Math {
 
     void MathSimComp::resetRuntimeState(TimeNs startTime) {
         EvtBasedSimComp::resetRuntimeState(startTime);
+        const auto definition = getDefinition<MathCompDef>();
+        const auto padInitialStates =
+            [](std::vector<PortState> &initial,
+               size_t expectedCount,
+               const std::vector<PortState> &defaults) {
+                if (initial.size() >= expectedCount) {
+                    return;
+                }
+                const size_t oldSize = initial.size();
+                initial.reserve(expectedCount);
+                for (size_t i = oldSize; i < expectedCount; ++i) {
+                    initial.push_back(i < defaults.size()
+                                          ? defaults[i]
+                                          : PortState::scalar(0.0));
+                }
+            };
+
+        const auto inputDefaults =
+            definition ? definition->getInputPortDescriptor().makeInitialStates()
+                       : std::vector<PortState>{};
+        const auto outputDefaults =
+            definition
+                ? definition->getOutputPortDescriptor().makeInitialStates()
+                : std::vector<PortState>{};
+        padInitialStates(m_initialInputStates,
+                         std::max(m_inputConnections.size(),
+                                  inputDefaults.size()),
+                         inputDefaults);
+        padInitialStates(m_initialOutputStates,
+                         std::max(m_outputConnections.size(),
+                                  outputDefaults.size()),
+                         outputDefaults);
+
         m_inputStates = m_initialInputStates;
         m_outputStates = m_initialOutputStates;
         for (auto &state : m_inputStates) {
@@ -640,7 +673,6 @@ namespace Bess::SimEngine::Drivers::Math {
         }
 
         m_runtimeState = {};
-        const auto definition = getDefinition<MathCompDef>();
         if (definition && definition->getRuntimeResetFn()) {
             definition->getRuntimeResetFn()(
                 m_runtimeState, m_inputStates, m_outputStates, startTime);
@@ -1425,11 +1457,24 @@ namespace Bess::SimEngine::Drivers::Math {
 
         outputs[pinIdx] = state;
         outputs[pinIdx].lastChangeTime = getCurrentSimTime();
-        if (!isRunning() && !isPaused()) {
+        const bool isManualInput =
+            def->getBehaviorType() == ComponentBehaviorType::input &&
+            !def->getAutoReschedule();
+        if ((!isRunning() && !isPaused()) || isManualInput) {
             auto &initialOutputs = comp->getInitialOutputStates();
-            if (static_cast<size_t>(pinIdx) < initialOutputs.size()) {
-                initialOutputs[pinIdx] = outputs[pinIdx];
+            if (initialOutputs.size() < outputs.size()) {
+                const auto defaults =
+                    def->getOutputPortDescriptor().makeInitialStates();
+                const size_t oldSize = initialOutputs.size();
+                initialOutputs.reserve(outputs.size());
+                for (size_t i = oldSize; i < outputs.size(); ++i) {
+                    initialOutputs.push_back(
+                        i < defaults.size()
+                            ? defaults[i]
+                            : PortState::defaultFor(expectedKind));
+                }
             }
+            initialOutputs[pinIdx] = outputs[pinIdx];
         }
         comp->setFnDefs(collapseDefs(uuid));
         propagateFromComponent(uuid);
